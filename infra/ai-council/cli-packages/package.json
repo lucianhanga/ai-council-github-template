@@ -10,9 +10,9 @@
   "author": "",
   "license": "ISC",
   "dependencies": {
-    "@anthropic-ai/claude-code": "2.1.330",
-    "@moonshot-ai/kimi-code": "2.7.3",
+    "@anthropic-ai/claude-code": "2.1.335",
+    "@moonshot-ai/kimi-code": "2.9.0",
     "@open-mercato/cezar": "0.20.0",
-    "@openai/codex": "0.171.0"
+    "@openai/codex": "0.173.0"
   }
 }
