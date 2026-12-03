@@ -123,11 +123,11 @@ Initialize OpenSpec once in each project after starting the updated container:
 ```bash
 ./ai-council shell
 cd /workspace
-openspec init --tools kimi,codex,claude
+openspec init --tools kimi,codex,claude --scope project
 openspec validate --all --strict
 ```
 
-This generates project-owned skills and commands for all three agents. In Kimi, invoke them with `/skill:openspec-*` (for example `/skill:openspec-propose`). Codex uses `$openspec-*`; Claude uses `/opsx:*`. Keep one focused change per branch and review the proposal, specifications, design, and tasks before authorizing implementation.
+This generates project-owned skills in `.agents/skills/` and `.claude/skills/` for the three agents. In Kimi, invoke them with `/skill:openspec-*` (for example `/skill:openspec-propose`). Codex uses `$openspec-*`; the OpenSpec 2.3.0 initializer prints `/openspec-*` for Claude. Keep one focused change per branch and review the proposal, specifications, design, and tasks before authorizing implementation.
 
 For a small Post-it wall, a first proposal could be:
 

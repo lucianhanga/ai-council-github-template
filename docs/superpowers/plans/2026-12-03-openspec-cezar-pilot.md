@@ -64,7 +64,7 @@ Run `npm ci --dry-run --ignore-scripts --omit=dev`, `docker compose config --qui
 
 - [ ] **Step 1: Add concise usage documentation**
 
-Document `openspec init --tools kimi,codex,claude`, `openspec validate --all --strict`, the three layer responsibilities, two independent parallel tasks, and a live question followed by recording significant decisions in OpenSpec. Include Kimi `/skill:openspec-*` syntax and state that the core profile is intentional.
+Document `openspec init --tools kimi,codex,claude --scope project`, `openspec validate --all --strict`, the three layer responsibilities, two independent parallel tasks, and a live question followed by recording significant decisions in OpenSpec. Include Kimi `/skill:openspec-*` syntax and state that the core profile is intentional.
 
 - [ ] **Step 2: Review and commit the branch**
 
@@ -85,7 +85,7 @@ Copy only the changed dependency and Compose files, then run `./ai-council up`. 
 
 - [ ] **Step 2: Initialize and validate OpenSpec**
 
-Inside the smoke container, run `openspec --version`, `openspec init --tools kimi,codex,claude`, and `openspec validate --all --strict`. Verify the expected Kimi, shared-agent/Codex, and Claude files exist and no provider credential files were created in the checkout.
+Inside the smoke container, run `openspec --version`, `openspec init --tools kimi,codex,claude --scope project`, and `openspec validate --all --strict`. Verify the expected shared-agent/Codex and Claude skill files exist and no provider credential files were created in the checkout.
 
 - [ ] **Step 3: Verify Cezar and parallel visibility**
 
