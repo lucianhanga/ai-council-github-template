@@ -27,10 +27,10 @@ MSG
   ui)
     echo "Starting the repo's Cezar cockpit (this will keep your terminal open)."
     echo "Use './ai-council url' in a second terminal to see the URL."
-    dc exec council bash -lc 'cd /workspace && exec cezar' ;;
+    dc exec council bash -lc 'cd /workspace && export CEZ_INSTANCE_ID="$HOSTNAME" && exec cezar' ;;
   ui-background)
     # Detached command; CEZAR attaches to the current project only (no other repo mounts).
-    dc exec -d council bash -lc 'cd /workspace && exec cezar > "$HOME/cezar.log" 2>&1'
+    dc exec -d council bash -lc 'cd /workspace && export CEZ_INSTANCE_ID="$HOSTNAME" && exec cezar > "$HOME/cezar.log" 2>&1'
     sleep 2
     "$0" url ;;
   url)
