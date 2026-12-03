@@ -10,6 +10,7 @@ PY
 )"
 COMPOSE="$ROOT/infra/ai-council/compose.yaml"
 dc() { docker compose --project-name "$PROJECT" --file "$COMPOSE" "$@"; }
+update_usage() { echo 'Usage: ./ai-council update [TEMPLATE_PATH] [--apply]' >&2; }
 command="${1:-help}"
 case "$command" in
   up) dc up --detach --build ;;
@@ -45,6 +46,55 @@ MSG
     echo "Repo: $ROOT" ;;
   stop) dc stop ;;
   down) dc down ;;
+  update)
+    shift
+    template=""
+    apply=0
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --apply)
+          [ "$apply" -eq 0 ] || { update_usage; exit 2; }
+          apply=1 ;;
+        -*) update_usage; exit 2 ;;
+        *)
+          [ -z "$template" ] || { update_usage; exit 2; }
+          template="$1" ;;
+      esac
+      shift
+    done
+    if [ -z "$template" ]; then
+      template="$(python3 - "$ROOT/.ai/council/template-manifest.json" <<'PY'
+import json, pathlib, sys
+path = pathlib.Path(sys.argv[1])
+try:
+    data = json.loads(path.read_text())
+except FileNotFoundError:
+    sys.exit(0)
+except (OSError, ValueError) as e:
+    sys.exit(f'Cannot read {path}: {e}')
+if not isinstance(data, dict):
+    sys.exit(f'Cannot read {path}: expected a JSON object')
+source = data.get('source')
+if source is None or source == '':
+    sys.exit(0)
+if not isinstance(source, str):
+    sys.exit(f'Cannot read {path}: source must be a string')
+print(source)
+PY
+)"
+    fi
+    if [ -z "$template" ]; then
+      echo 'Provide the newer template checkout on the first update.' >&2
+      update_usage
+      exit 2
+    fi
+    [ -d "$template" ] || { echo "Template directory not found: $template" >&2; exit 2; }
+    template="$(cd "$template" && pwd -P)"
+    updater="$template/tools/adopt.py"
+    [ -f "$updater" ] || { echo "Template updater not found: $updater" >&2; exit 2; }
+    args=("$ROOT")
+    [ "$apply" -eq 0 ] || args+=(--apply)
+    exec python3 "$updater" "${args[@]}" ;;
   destroy)
     echo "WARNING: this permanently deletes this repository's CLI login and Cezar state volumes."
     echo "Type DELETE to proceed:"
@@ -54,6 +104,7 @@ MSG
   *)
     cat <<'MSG'
 Usage: ./ai-council up | shell | login | ui | ui-background | url | logs | doctor | stop | down | destroy
+       ./ai-council update [TEMPLATE_PATH] [--apply]
 Each checkout gets an independently named Docker Compose project, network and persistent home volume.
 Do not mount your host Docker socket or another project directory into agent containers.
 MSG
