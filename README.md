@@ -4,6 +4,8 @@
 
 It includes three official coding CLIs (Claude Code, Codex, Kimi Code), Cezar workflow orchestration, portable skills, native review agents, isolated Docker Compose resources, a Dev Container, PR CI, and a safe copier/updater.
 
+![Two repositories with independent AI Council containers, coding agents, persistent volumes, and a shared pull-request quality workflow](docs/images/ai-council-architecture.svg)
+
 > This is an initial development scaffold, not a deployed service or a guaranteed security sandbox. Separate repositories cannot see one another through the standard container mounts. The three agents **within the same repo container share its login volume** and must still be treated as trusted. Worktrees provide Git isolation, not credential or process isolation.
 
 ## Architecture: copy the entire environment with each project
@@ -74,11 +76,18 @@ The existing project's source, Git history, branch configuration, `AGENTS.md`, `
 
 1. Work on the central `ai-council-template` repo and tag a release (e.g. `v0.1.1`).
 2. Check out the new release in the template directory.
-3. Re-run `python3 tools/adopt.py /path/to/existing --apply`.
-4. The manifest records SHA-256 hashes of installed files. An untouched managed file can update, but a customized file triggers `CONFLICT` and is never overwritten.
-5. Review and commit each update as an ordinary PR. No hidden pushes/merges.
+3. From the project being updated, run the first update with an explicit source:
 
-Projects created using **Use this template** do not automatically receive new skeleton updates. You can use the same overlay updater from a newer template checkout; it preserves collisions and local customizations.
+   ```bash
+   ./ai-council update /path/to/ai-council-template          # preview only
+   ./ai-council update /path/to/ai-council-template --apply  # apply + remember source
+   ```
+
+   Later updates can use `./ai-council update` and `./ai-council update --apply`. The ignored manifest records the absolute source path and SHA-256 hashes of installed files.
+4. An untouched managed file can update, but a customized file triggers `CONFLICT` and is never overwritten. Review and resolve conflicts manually.
+5. Review and commit each update as an ordinary PR. No hidden pushes/merges. Run `./ai-council up` separately to rebuild the container; this preserves the persistent provider logins.
+
+Projects created using **Use this template** do not automatically receive new skeleton updates. You can use the same overlay updater from a newer template checkout; it preserves collisions and local customizations. Without an existing manifest, the first overlay may require manual conflict resolution. Direct `python3 /path/to/template/tools/adopt.py /path/to/project --apply` usage remains available.
 
 ## Configure tests and GitHub policies
 
@@ -92,7 +101,7 @@ In `.ai/council/project.json`:
 }
 ```
 
-For Python use your project's own environment and tests, e.g. `python -m pytest -q`; for Go `go test ./...`. The default empty command deliberately **fails closed**, including on GitHub Actions. Update `.ai/council/ci-setup.sh` if CI needs extra runtimes or dependencies.
+For Python use your project's own environment and tests, e.g. `python -m pytest -q`; for Go `go test ./...`. Newly adopted projects start with an empty command that deliberately **fails closed**, including on GitHub Actions. This template configures its own Python and static checks. Update `.ai/council/ci-setup.sh` if CI needs extra runtimes or dependencies.
 
 GitHub Settings → Rules → Rulesets: require a PR to `main`, required `quality-gate` CI status, resolved conversations, and disallow force pushes and branch deletion. For solo development, GitHub does not count approving your own PR as a required review; manually inspect and merge passing PRs. With another human reviewer, require that person's approval. Protect changes to CI, Compose permissions, quality checks and `.ai/council/project.json`.
 

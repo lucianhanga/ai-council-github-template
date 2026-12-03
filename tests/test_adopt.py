@@ -34,6 +34,7 @@ class AdoptionTests(unittest.TestCase):
         r = self.run_adopt()
         self.assertEqual(r.returncode, 1)  # collision: existing devcontainer
         self.assertFalse((self.dest / 'ai-council').exists())
+        self.assertFalse((self.dest / '.ai/council/template-manifest.json').exists())
         self.assertEqual((self.dest / 'AGENTS.md').read_text(), '# Existing important rules\n')
 
     def test_adopt_preserves_existing_and_idempotent(self):
@@ -72,6 +73,7 @@ class AdoptionTests(unittest.TestCase):
         self.assertEqual(self.run_adopt(True).returncode, 0)
         self.assertEqual(json.loads(cfg.read_text())['test_command'], 'npm test')
         m = json.loads((self.dest / '.ai/council/template-manifest.json').read_text())
+        self.assertEqual(m.get('source'), str(TEMPLATE.resolve()))
         self.assertIn('.ai/cezar/workflows/build-cross-review.yaml', m['files'])
         for workflow in ('kimi-fast.yaml', 'three-model-council.yaml'):
             relative = f'.ai/cezar/workflows/{workflow}'

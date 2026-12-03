@@ -180,9 +180,13 @@ def main() -> int:
 
     if args.apply:
         manifest_path.parent.mkdir(parents=True, exist_ok=True)
-        manifest_path.write_text(json.dumps({'schema': 1, 'files': updated}, indent=2, sort_keys=True) + '\n')
+        manifest_path.write_text(json.dumps(
+            {'schema': 1, 'source': str(SRC), 'files': updated}, indent=2, sort_keys=True
+        ) + '\n')
     print(f'Finished: {changes} proposed changes; {conflict_count} conflicts. '
           + ('Files written.' if args.apply else 'No files changed (dry run).'))
+    if args.apply:
+        print("Review the changes, then run './ai-council up' when ready to rebuild.")
     return 1 if conflict_count else 0
 
 

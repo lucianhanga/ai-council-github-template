@@ -1,0 +1,165 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" role="img" aria-labelledby="title description">
+  <title id="title">AI Council isolated repository architecture</title>
+  <desc id="description">Two project repositories each have an isolated Docker container, Claude, Codex and Kimi coding agents, a Cezar cockpit, worktrees, and a persistent authentication volume. Tasks flow through isolated worktrees, agent workflows, review and quality gates, and pull requests.</desc>
+  <defs>
+    <linearGradient id="background" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#101d2c"/>
+      <stop offset="0.55" stop-color="#111d2c"/>
+      <stop offset="1" stop-color="#0b1420"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0" r="0.9">
+      <stop offset="0" stop-color="#375572" stop-opacity="0.35"/>
+      <stop offset="1" stop-color="#142032" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="mintLine" x1="0" x2="1">
+      <stop offset="0" stop-color="#8ee6c2"/>
+      <stop offset="1" stop-color="#71c9d4"/>
+    </linearGradient>
+    <linearGradient id="amberLine" x1="0" x2="1">
+      <stop offset="0" stop-color="#f3c77b"/>
+      <stop offset="1" stop-color="#e5aa74"/>
+    </linearGradient>
+    <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto">
+      <path d="M0 0 L10 5 L0 10 Z" fill="#6d8499"/>
+    </marker>
+    <style>
+      .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+      .mono { font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace; }
+      .eyebrow { font-size: 18px; font-weight: 700; letter-spacing: 4px; fill: #8ee6c2; }
+      .title { font-size: 48px; font-weight: 700; fill: #f3f7fa; }
+      .subtitle { font-size: 22px; fill: #9aacbd; }
+      .card-title { font-size: 32px; font-weight: 700; fill: #f2f6f9; }
+      .card-subtitle { font-size: 19px; fill: #9aacbd; }
+      .label { font-size: 15px; font-weight: 700; letter-spacing: 2.5px; fill: #8398ac; }
+      .value { font-size: 20px; fill: #c4d2de; }
+      .chip-text { font-size: 18px; font-weight: 600; fill: #e8f0f5; }
+      .small { font-size: 16px; fill: #8fa4b7; }
+      .flow-title { font-size: 19px; font-weight: 650; fill: #e7eef4; }
+      .flow-subtitle { font-size: 15px; fill: #8fa4b7; }
+    </style>
+  </defs>
+
+  <rect width="1600" height="900" rx="28" fill="url(#background)"/>
+  <rect width="1600" height="900" rx="28" fill="url(#glow)"/>
+
+  <g class="sans">
+    <text x="72" y="70" class="eyebrow">ISOLATED AGENT INFRASTRUCTURE</text>
+    <g transform="translate(72 96)">
+      <rect x="0" y="14" width="48" height="38" rx="9" fill="#7296d8"/>
+      <rect x="10" y="6" width="48" height="38" rx="9" fill="#8ee6c2" opacity="0.9"/>
+      <rect x="20" y="0" width="48" height="38" rx="9" fill="#c2d5f3" opacity="0.85"/>
+    </g>
+    <text x="158" y="137" class="title">AI Council</text>
+    <text x="72" y="178" class="subtitle">One repository, one container, one persistent home for every project.</text>
+
+    <g transform="translate(1230 62)">
+      <rect width="298" height="100" rx="20" fill="#111d2b" stroke="#344659"/>
+      <text x="24" y="39" class="value" font-weight="700">3 agents · 1 cockpit</text>
+      <text x="24" y="70" class="small">per-repository isolation</text>
+    </g>
+
+    <!-- Project one -->
+    <g transform="translate(64 220)">
+      <rect width="720" height="478" rx="28" fill="#142131" stroke="#4a6274" stroke-width="1.5"/>
+      <rect x="1" y="1" width="718" height="5" rx="3" fill="url(#mintLine)"/>
+      <text x="32" y="65" class="card-title">project-one</text>
+      <text x="32" y="99" class="card-subtitle">Application repository · independent council</text>
+      <g transform="translate(548 30)">
+        <rect width="140" height="42" rx="21" fill="#8ee6c2"/>
+        <circle cx="23" cy="21" r="5" fill="#173b38"/>
+        <text x="39" y="27" font-size="14" font-weight="800" letter-spacing="1.5" fill="#173b38">ACTIVE</text>
+      </g>
+
+      <text x="32" y="153" class="label">COMPOSE PROJECT</text>
+      <text x="32" y="187" class="value mono">aicouncil-7f3c…</text>
+      <rect x="32" y="215" width="656" height="58" rx="12" fill="#101b29" stroke="#354b5e"/>
+      <circle cx="56" cy="244" r="6" fill="#8ee6c2"/>
+      <text x="75" y="251" class="chip-text">Docker container</text>
+      <text x="292" y="251" class="small">read-only root · non-root user</text>
+
+      <text x="32" y="318" class="label">AI CODING AGENTS</text>
+      <g transform="translate(32 340)">
+        <rect width="142" height="46" rx="10" fill="#26344b"/>
+        <circle cx="22" cy="23" r="6" fill="#91a9e8"/>
+        <text x="39" y="30" class="chip-text">Claude</text>
+        <rect x="154" width="142" height="46" rx="10" fill="#243e40"/>
+        <circle cx="176" cy="23" r="6" fill="#75d1bf"/>
+        <text x="193" y="30" class="chip-text">Codex</text>
+        <rect x="308" width="142" height="46" rx="10" fill="#3a2f4b"/>
+        <circle cx="330" cy="23" r="6" fill="#c6a1e6"/>
+        <text x="347" y="30" class="chip-text">Kimi</text>
+        <rect x="462" width="194" height="46" rx="10" fill="#253b45"/>
+        <circle cx="484" cy="23" r="6" fill="#75d1df"/>
+        <text x="501" y="30" class="chip-text">Cezar cockpit</text>
+      </g>
+
+      <rect x="32" y="414" width="314" height="42" rx="10" fill="none" stroke="#d4b678" stroke-dasharray="6 5"/>
+      <text x="50" y="442" class="small mono" fill="#e2c78e">council_home volume</text>
+      <rect x="360" y="414" width="328" height="42" rx="10" fill="none" stroke="#d4b678" stroke-dasharray="6 5"/>
+      <text x="378" y="442" class="small mono" fill="#e2c78e">.ai/cezar/worktrees/</text>
+      <rect x="32" y="467" width="656" height="1" fill="#33485a"/>
+    </g>
+
+    <!-- Project two -->
+    <g transform="translate(816 220)">
+      <rect width="720" height="478" rx="28" fill="#142131" stroke="#4a5b6d" stroke-width="1.5"/>
+      <rect x="1" y="1" width="718" height="5" rx="3" fill="url(#amberLine)"/>
+      <text x="32" y="65" class="card-title">project-two</text>
+      <text x="32" y="99" class="card-subtitle">Another repository · another isolated council</text>
+      <g transform="translate(500 30)">
+        <rect width="188" height="42" rx="21" fill="#f3c77b"/>
+        <circle cx="23" cy="21" r="5" fill="#493a26"/>
+        <text x="39" y="27" font-size="14" font-weight="800" letter-spacing="1.3" fill="#493a26">INDEPENDENT</text>
+      </g>
+
+      <text x="32" y="153" class="label">COMPOSE PROJECT</text>
+      <text x="32" y="187" class="value mono">aicouncil-a91e…</text>
+      <rect x="32" y="215" width="656" height="58" rx="12" fill="#101b29" stroke="#354b5e"/>
+      <circle cx="56" cy="244" r="6" fill="#f3c77b"/>
+      <text x="75" y="251" class="chip-text">Docker container</text>
+      <text x="292" y="251" class="small">own image · own network</text>
+
+      <text x="32" y="318" class="label">AI CODING AGENTS</text>
+      <g transform="translate(32 340)">
+        <rect width="142" height="46" rx="10" fill="#26344b"/>
+        <circle cx="22" cy="23" r="6" fill="#91a9e8"/>
+        <text x="39" y="30" class="chip-text">Claude</text>
+        <rect x="154" width="142" height="46" rx="10" fill="#243e40"/>
+        <circle cx="176" cy="23" r="6" fill="#75d1bf"/>
+        <text x="193" y="30" class="chip-text">Codex</text>
+        <rect x="308" width="142" height="46" rx="10" fill="#3a2f4b"/>
+        <circle cx="330" cy="23" r="6" fill="#c6a1e6"/>
+        <text x="347" y="30" class="chip-text">Kimi</text>
+        <rect x="462" width="194" height="46" rx="10" fill="#253b45"/>
+        <circle cx="484" cy="23" r="6" fill="#75d1df"/>
+        <text x="501" y="30" class="chip-text">Cezar cockpit</text>
+      </g>
+
+      <rect x="32" y="414" width="314" height="42" rx="10" fill="none" stroke="#d4b678" stroke-dasharray="6 5"/>
+      <text x="50" y="442" class="small mono" fill="#e2c78e">council_home volume</text>
+      <rect x="360" y="414" width="328" height="42" rx="10" fill="none" stroke="#d4b678" stroke-dasharray="6 5"/>
+      <text x="378" y="442" class="small mono" fill="#e2c78e">.ai/cezar/worktrees/</text>
+      <rect x="32" y="467" width="656" height="1" fill="#33485a"/>
+    </g>
+
+    <!-- Development flow -->
+    <text x="72" y="753" class="label">GITHUB DEVELOPMENT FLOW</text>
+    <line x1="72" y1="778" x2="1528" y2="778" stroke="#304659"/>
+    <g transform="translate(72 808)">
+      <text x="0" y="0" class="flow-title">Task</text>
+      <text x="0" y="28" class="flow-subtitle">human request</text>
+      <line x1="150" y1="-8" x2="240" y2="-8" stroke="#6d8499" marker-end="url(#arrow)"/>
+      <text x="275" y="0" class="flow-title">Worktree</text>
+      <text x="275" y="28" class="flow-subtitle">isolated changes</text>
+      <line x1="425" y1="-8" x2="515" y2="-8" stroke="#6d8499" marker-end="url(#arrow)"/>
+      <text x="550" y="0" class="flow-title">Council</text>
+      <text x="550" y="28" class="flow-subtitle">implement + review</text>
+      <line x1="710" y1="-8" x2="800" y2="-8" stroke="#6d8499" marker-end="url(#arrow)"/>
+      <text x="835" y="0" class="flow-title">Quality gate</text>
+      <text x="835" y="28" class="flow-subtitle">objective checks</text>
+      <line x1="1020" y1="-8" x2="1110" y2="-8" stroke="#6d8499" marker-end="url(#arrow)"/>
+      <text x="1145" y="0" class="flow-title">Pull request</text>
+      <text x="1145" y="28" class="flow-subtitle">human merge decision</text>
+    </g>
+  </g>
+</svg>

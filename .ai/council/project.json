@@ -1,5 +1,5 @@
 {
   "schema": 1,
-  "profile": "unconfigured",
-  "test_command": ""
+  "profile": "python",
+  "test_command": "python3 -m unittest discover -s tests -v && bash -n ai-council .ai/scripts/quality-gate.sh && python3 -m json.tool .devcontainer/devcontainer.json >/dev/null"
 }
