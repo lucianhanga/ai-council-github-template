@@ -1,0 +1,13 @@
+{
+  "name": "AI Council (isolated repository)",
+  "dockerComposeFile": "../infra/ai-council/compose.yaml",
+  "service": "council",
+  "workspaceFolder": "/workspace",
+  "shutdownAction": "stopCompose",
+  "overrideCommand": false,
+  "customizations": {
+    "vscode": {
+      "extensions": ["ms-python.python"]
+    }
+  }
+}

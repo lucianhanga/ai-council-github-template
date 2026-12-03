@@ -1,0 +1,35 @@
+# Bootstrap one isolated project
+
+## New repository
+1. Push this skeleton as `YOUR_ORG/ai-council-template`, then in GitHub enable **Settings → Template repository**.
+2. `gh repo create YOUR_ORG/new-app --private --template YOUR_ORG/ai-council-template --clone`
+3. `cd new-app && ./ai-council up && ./ai-council login`
+4. Authenticate with each official CLI, then `./ai-council ui` and `./ai-council url` from a separate terminal.
+5. Set `.ai/council/project.json` test_command; set up the app's own toolchain in Dockerfile and CI setup script.
+6. Enable a GitHub ruleset for the default branch, require CI and PRs; approve/merge manually.
+
+## Existing repository
+1. Clone the existing repo and create a new branch; do not replace its existing files.
+2. `python3 /path/to/ai-council-template/tools/adopt.py /path/to/existing-repo` (preview).
+3. `python3 /path/to/ai-council-template/tools/adopt.py /path/to/existing-repo --apply`.
+4. Resolve `CONFLICT` output manually; existing configs are never silently overwritten.
+5. Configure project test command, commit changes on a branch, open a PR.
+6. `cd /path/to/existing-repo && ./ai-council up && ./ai-council login`.
+
+## Updating an existing repo
+Run the same `adopt.py` command using the NEWER version of your skeleton. Only files recorded as unchanged since installation are automatically updated. The installer never copies `.git`, app source, or credential data.
+
+## Isolation
+- Each repo path has a unique Docker Compose project name (SHA-256-based), container, network, and named HOME volume.
+- A random loopback-only host port is used for each cockpit. `./ai-council url` prints it.
+- `docker compose down` keeps data; `./ai-council destroy` deletes auth/state volume with confirmation.
+- Cezar manages separate task worktrees inside the repo-specific runtime.
+- All three CLI logins live in the same container for that repository. It is **cross-repo** isolation, not per-provider credential isolation. Hardening requires separate workers per provider.
+- No Docker socket, other project bind mount or host HOME is made available in the container.
+- The root filesystem is read-only; `/tmp` is a bounded `nosuid,nodev` tmpfs, while the repository and per-repository home volume remain writable.
+
+## Dev Containers
+For a fresh project, use "Dev Containers: Reopen in Container". If your existing project already has a `.devcontainer/` configuration, do not overwrite it; use `./ai-council` beside your existing container, or deliberately merge its settings.
+
+## Validation limits
+This scaffold's Python tests validate installer logic and config syntax. Docker builds, non-root locked CLI installation, CLI startup, build-context exclusion, and cockpit startup were verified in this environment; live subscription login and end-to-end GitHub PRs remain untested.

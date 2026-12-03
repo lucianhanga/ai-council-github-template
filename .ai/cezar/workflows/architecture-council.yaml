@@ -1,0 +1,39 @@
+name: architecture-council
+description: Kimi proposes, Codex challenges, Claude critiques, Kimi consolidates for human approval.
+steps:
+  - id: kimi-proposal
+    name: Kimi primary architecture proposal
+    runner: kimi
+    skill: architecture-review
+    prompt: |
+      For {{task}}, write a detailed proposal to
+      .ai/council/reviews/architecture-kimi.md.
+      Include alternatives, tradeoffs, migration risks, and test criteria.
+      Do not implement code.
+  - id: codex-challenge
+    name: Codex alternative architecture and objections
+    runner: codex
+    skill: architecture-review
+    prompt: |
+      For {{task}}, critically examine
+      .ai/council/reviews/architecture-kimi.md.
+      Write a competing design and substantive objections in
+      .ai/council/reviews/architecture-codex.md. Do not implement.
+  - id: claude-challenge
+    name: Claude independent architecture critique
+    runner: claude
+    skill: architecture-review
+    prompt: |
+      For {{task}}, assess both existing proposals from first principles.
+      Identify risks, disagreements, and required evidence in
+      .ai/council/reviews/architecture-claude.md. Do not implement.
+  - id: kimi-synthesis
+    name: Kimi consolidates the decision proposal
+    runner: kimi
+    skill: architecture-review
+    prompt: |
+      For {{task}}, synthesize all three architecture reports into
+      .ai/council/reviews/architecture-decision-draft.md.
+      Preserve unresolved disagreements and evidence gaps.
+      Mark clearly: HUMAN APPROVAL REQUIRED BEFORE IMPLEMENTATION.
+      Do not implement or merge anything.

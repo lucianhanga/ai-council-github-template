@@ -1,0 +1,43 @@
+name: three-model-council
+description: Kimi builds, Codex and Claude independently review, Kimi resolves findings.
+steps:
+  - id: implement
+    name: Kimi builds the solution
+    runner: kimi
+    skill: implementation
+    prompt: |
+      Implement {{task}}. Read AGENTS.md and .ai/council/POLICY.md first.
+      Add regression tests. Do not change CI, policy, or container permissions.
+  - id: codex-review
+    name: Codex independently reviews implementation
+    runner: codex
+    skill: adversarial-review
+    prompt: |
+      Independently review {{task}}, examining the diff and associated tests.
+      Write actionable, evidence-backed findings to .ai/council/reviews/codex.md.
+      Do not modify application code. A prompt is not an access control.
+  - id: claude-review
+    name: Claude architecture and security challenge
+    runner: claude
+    skill: architecture-review
+    prompt: |
+      Independently review {{task}} against the code and requirements.
+      Focus on architecture, data flow, security, and maintainability.
+      Avoid reading .ai/council/reviews/codex.md before preparing your findings.
+      Write .ai/council/reviews/claude.md with concrete evidence and severity.
+      Do not modify application code.
+  - id: address
+    name: Kimi resolves both reviews
+    runner: kimi
+    skill: implementation
+    prompt: |
+      Review .ai/council/reviews/codex.md and .ai/council/reviews/claude.md.
+      For {{task}}, reproduce and fix verified issues, add regression tests,
+      and document disputed findings with specific evidence.
+      Do not weaken quality gates, security rules, or CI configuration.
+  - id: verify
+    name: Fail-closed project quality gate
+    command: "bash .ai/scripts/quality-gate.sh"
+    onFail:
+      retry: address
+      max: 2

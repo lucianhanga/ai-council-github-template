@@ -1,0 +1,7 @@
+**
+!infra/
+!infra/ai-council/
+!infra/ai-council/Dockerfile
+!infra/ai-council/cli-packages/
+!infra/ai-council/cli-packages/package.json
+!infra/ai-council/cli-packages/package-lock.json

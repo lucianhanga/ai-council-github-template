@@ -1,0 +1,9 @@
+{
+  "defaultRunner": "kimi",
+  "worktreeRetention": 5,
+  "worktreeIdleDays": 7,
+  "modelsLocked": true,
+  "requiredChecks": [
+    "bash .ai/scripts/quality-gate.sh"
+  ]
+}

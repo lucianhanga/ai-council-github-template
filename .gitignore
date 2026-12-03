@@ -1,0 +1,14 @@
+# AI Council local state (committed policy, workflows and skills remain versioned)
+.ai/council/reviews/
+.ai/council/template-manifest.json
+.ai/cezar/runs.json
+.ai/cezar/events/
+.ai/cezar/worktrees/
+.env
+.env.*
+!.env.example
+node_modules/
+__pycache__/
+*.pyc
+.worktrees/
+.superpowers/

@@ -1,0 +1,167 @@
+# AI Development Council — Isolated GitHub Repository Template
+
+**One repository = one independent AI Council instance.** This project is a reusable skeleton for both **new GitHub repositories** (GitHub template repository) and **existing repositories** (non-destructive overlay).
+
+It includes three official coding CLIs (Claude Code, Codex, Kimi Code), Cezar workflow orchestration, portable skills, native review agents, isolated Docker Compose resources, a Dev Container, PR CI, and a safe copier/updater.
+
+> This is an initial development scaffold, not a deployed service or a guaranteed security sandbox. Separate repositories cannot see one another through the standard container mounts. The three agents **within the same repo container share its login volume** and must still be treated as trusted. Worktrees provide Git isolation, not credential or process isolation.
+
+## Architecture: copy the entire environment with each project
+
+```text
+GitHub: YOUR_ORG/ai-council-template  (marked "Template repository")
+  │
+  ├── Use this template -> YOUR_ORG/app-one
+  │     ├── isolated Compose project + network + home/login volume
+  │     ├── Cezar + Claude + Codex + Kimi
+  │     ├── repo-specific agent instructions / skills / workflows
+  │     ├── task worktrees + code reviews
+  │     └── its own PRs, tests and GitHub ruleset
+  │
+  ├── Use this template -> YOUR_ORG/app-two (independent)
+  │
+  └── tools/adopt.py -> EXISTING repo (preserves original code)
+        └── the same isolated local deployment
+```
+
+**No common controller, no mounted directory of all projects, and no shared Docker home volume.** The root `./ai-council` launcher names each Compose project using a stable digest of its absolute checkout path. This also allows multiple repositories with the same folder name to coexist. Each project gets a random `127.0.0.1` cockpit port; use `./ai-council url` to display it.
+
+## Step 1: Publish this skeleton to GitHub
+
+From the cloned skeleton folder, use GitHub CLI (requires `gh auth login` on host):
+
+```bash
+# If you downloaded the ZIP, `git init` and make the first commit first.
+git init -b main
+git add .
+git commit -m 'Initial isolated AI Council template'
+gh repo create YOUR_ORG/ai-council-template --private --source=. --remote=origin --push
+```
+
+On GitHub, open the skeleton repo **Settings → General → Template repository** and enable the template checkbox. This setup action happens once. GitHub templates are initial copies, NOT normal forks; new projects have independent Git history and can evolve independently.
+
+## Step 2A: New repository
+
+```bash
+gh repo create YOUR_ORG/my-new-app --private --template YOUR_ORG/ai-council-template --clone
+cd my-new-app
+./ai-council up
+./ai-council login         # interactive sign-in using your three subscriptions
+./ai-council ui-background
+./ai-council url           # open the returned localhost URL
+```
+
+**Important:** The example does not configure a test stack. Set your app's actual checks in `.ai/council/project.json` before running a PR. Customize `infra/ai-council/Dockerfile` and `.ai/council/ci-setup.sh` for your language/toolchain.
+
+## Step 2B: Existing repository
+
+```bash
+# From this skeleton's checkout (or point at its script from any location):
+python3 tools/adopt.py ~/projects/my-existing-repo             # dry run
+python3 tools/adopt.py ~/projects/my-existing-repo --apply     # copy safe paths
+
+cd ~/projects/my-existing-repo
+# Review and commit changes to a feature branch. Resolve CONFLICTS manually.
+./ai-council up
+./ai-council login
+./ai-council ui-background
+./ai-council url
+```
+
+The existing project's source, Git history, branch configuration, `AGENTS.md`, `CLAUDE.md`, `.gitignore`, `.dockerignore`, and existing Dev Container remain intact. The installer appends a clearly marked policy pointer to instruction files and `.gitignore`. It will NOT overwrite a preexisting `.devcontainer/devcontainer.json`; a project with its own Dev Container can still use `./ai-council` independently.
+
+## Updating the skeleton and adopted projects
+
+1. Work on the central `ai-council-template` repo and tag a release (e.g. `v0.1.1`).
+2. Check out the new release in the template directory.
+3. Re-run `python3 tools/adopt.py /path/to/existing --apply`.
+4. The manifest records SHA-256 hashes of installed files. An untouched managed file can update, but a customized file triggers `CONFLICT` and is never overwritten.
+5. Review and commit each update as an ordinary PR. No hidden pushes/merges.
+
+Projects created using **Use this template** do not automatically receive new skeleton updates. You can use the same overlay updater from a newer template checkout; it preserves collisions and local customizations.
+
+## Configure tests and GitHub policies
+
+In `.ai/council/project.json`:
+
+```json
+{
+  "schema": 1,
+  "profile": "node",
+  "test_command": "npm ci && npm test && npm run build --if-present"
+}
+```
+
+For Python use your project's own environment and tests, e.g. `python -m pytest -q`; for Go `go test ./...`. The default empty command deliberately **fails closed**, including on GitHub Actions. Update `.ai/council/ci-setup.sh` if CI needs extra runtimes or dependencies.
+
+GitHub Settings → Rules → Rulesets: require a PR to `main`, required `quality-gate` CI status, resolved conversations, and disallow force pushes and branch deletion. For solo development, GitHub does not count approving your own PR as a required review; manually inspect and merge passing PRs. With another human reviewer, require that person's approval. Protect changes to CI, Compose permissions, quality checks and `.ai/council/project.json`.
+
+## Council workflows
+
+- `build-cross-review`: Kimi implements, Codex challenges, Kimi fixes, and quality checks gate completion.
+- `kimi-fast`: Kimi implements and retries failing checks without calling another provider.
+- `three-model-council`: Kimi implements and repairs, with separate Codex and Claude reviews.
+- `architecture-council`: Kimi proposes, Codex challenges, Claude critiques, and Kimi writes a draft decision for human approval.
+
+Use Cezar's built-in **`review-council` graph** for true fresh parallel reviewers plus a judge and human decision gate; do not assume sequential workflow YAML establishes isolation or blind review.
+
+## Create a local test or project repository
+
+Use the spawner from this template checkout:
+
+```bash
+./tools/spawn.sh smoke                         # unique disposable sibling repository
+./tools/spawn.sh smoke /path/to/parent         # disposable repository elsewhere
+./tools/spawn.sh new /path/to/new-project      # named repository from current files
+./tools/spawn.sh adopt /path/to/existing-repo  # preview an existing-repo overlay
+./tools/spawn.sh adopt /path/to/existing-repo --apply
+```
+
+`smoke` and `new` copy current working files, including uncommitted template changes, but exclude Git history, environment files, credentials, dependencies, caches, and ignored runtime state. They initialize `main` with one local commit and no remotes. `adopt` delegates to the non-destructive overlay installer, preserves existing customizations, and never commits.
+
+No spawner command pushes to GitHub or starts Docker. Each new repository path gets independent Docker resources and an empty credential volume, so run `./ai-council login` inside that environment before using provider workflows.
+
+## Docker / Dev Container operations
+
+```bash
+./ai-council up             # build + run this repo's isolated council container
+./ai-council login          # interactive login in container
+./ai-council shell          # shell in same container
+./ai-council ui             # start UI in foreground
+./ai-council ui-background  # start UI in background
+./ai-council url            # find the random loopback cockpit port
+./ai-council logs           # show cockpit log
+./ai-council doctor         # compose config and running services
+./ai-council down           # stop/remove containers, PRESERVE auth volume
+./ai-council destroy        # ask for confirmation before deleting this repo's auth/state volume
+```
+
+VS Code users can choose **Dev Containers → Reopen in Container**; on an existing repo with a custom Dev Container, keep its original configuration and use the standalone launcher instead. A Dev Container extension may create a different Compose namespace from the launcher; avoid running both until you intentionally align the configuration.
+
+## Security and usage caveats
+
+- **Cross-repository isolation:** individual project containers, volumes, networks, and limited bind mounts. If one process can access the Docker daemon or host checkout directories outside this config, Docker alone does not remove that host-level access.
+- **Not per-model isolation:** Claude/Codex/Kimi in one project can potentially read each other's tokens if given shell access. The next hardening step is per-provider worker containers and an API-key/broker architecture for unattended tasks.
+- **Subscription limits and terms:** official CLIs are installed unmodified; sign in directly with each provider's supported flow. Do not copy OAuth tokens into the repository or proxy subscription credentials through your own service. Current plan quotas/policies still apply.
+- **Trust boundaries:** the cockpit is accessible only through an ephemeral localhost port. Never expose to the public Internet without proper authentication; don't mount `/var/run/docker.sock` or your personal `$HOME`.
+- **Runtime filesystem:** the container root is read-only, with a bounded `nosuid,nodev` tmpfs at `/tmp`. The repository bind mount and per-repository home volume remain writable.
+- **Dependency pinning:** the Docker base image is pinned by digest, and AI CLI dependencies are locked with integrity hashes. Review dependency changes and update pins deliberately; npm lifecycle scripts still execute code during image builds.
+- **CI isolation:** GitHub Actions never receives your three provider credentials. Keep PR workflows read-only; PR checks alone are not a substitute for a protected branch.
+
+## Validate scaffold
+
+```bash
+python3 -m unittest discover -s tests -v
+python3 -m json.tool .devcontainer/devcontainer.json >/dev/null
+bash -n ai-council .ai/scripts/quality-gate.sh
+```
+
+See [docs/BOOTSTRAP.md](docs/BOOTSTRAP.md). Docker builds, locked CLI installation and startup, container user/home checks, build-context exclusion, and cockpit startup pass in this environment; the providers' sign-in systems and an actual GitHub project have not been tested here.
+
+## Official references
+
+- Cezar: https://github.com/open-mercato/cezar
+- GitHub template repositories: https://docs.github.com/en/repositories/creating-and-managing-repositories/creating-a-template-repository
+- Codex CLI: https://learn.chatgpt.com/docs/codex/cli
+- Claude Code: https://code.claude.com/docs/en/overview
+- Kimi Code CLI: https://www.kimi.com/code/docs/en/kimi-code-cli/guides/getting-started

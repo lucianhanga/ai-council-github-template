@@ -1,0 +1,18 @@
+{
+  "name": "work",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "@anthropic-ai/claude-code": "2.1.330",
+    "@moonshot-ai/kimi-code": "2.7.3",
+    "@open-mercato/cezar": "0.20.0",
+    "@openai/codex": "0.171.0"
+  }
+}

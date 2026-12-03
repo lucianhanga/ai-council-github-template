@@ -1,0 +1,19 @@
+name: AI Council quality
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  quality-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Project CI preparation
+        run: bash .ai/council/ci-setup.sh
+      - name: Run configured quality checks
+        run: bash .ai/scripts/quality-gate.sh
