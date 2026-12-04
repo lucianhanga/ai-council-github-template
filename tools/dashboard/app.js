@@ -28,22 +28,27 @@ function createTerminal(raw) {
   details.dataset.id = raw.id;
   details.dataset.provider = raw.provider;
 
+  details.open = raw.description === 'Storage example' || (!state.terminals.size && !raw.description);
+
   const summary = document.createElement('summary');
+  const title = document.createElement('span');
+  title.className = 'terminal-title';
+  title.textContent = raw.description || raw.name || raw.session_name || raw.id;
   const provider = document.createElement('span');
   provider.className = 'provider';
   provider.textContent = raw.provider || 'agent';
   const status = document.createElement('span');
   status.className = 'status-badge';
   status.dataset.role = 'status';
-  summary.append(provider, status);
+  summary.append(title, provider, status);
   details.append(summary);
 
   const body = document.createElement('div');
   body.className = 'terminal-body';
   body.append(
     field('Model', raw.model),
-    field('Session', raw.sessionName),
-    field('Worktree', raw.worktree || `.cao/worktrees/${raw.id}`),
+    field('Session', raw.sessionName || raw.session_name),
+    field('Worktree', raw.worktree || raw.working_directory || `.cao/worktrees/${raw.id}`),
   );
 
   const outputLabel = document.createElement('p');
