@@ -153,7 +153,7 @@ class DashboardServer:
             self._send_json(handler, 403, {'error': 'invalid origin'})
             return False
         provided = handler.headers.get('X-Council-Token', '')
-        if not provided or not self.action_token or not hmac.compare_digest(provided, self.action_token):
+        if not provided or not self.action_token or not hmac.compare_digest(provided.encode('utf-8'), self.action_token.encode('utf-8')):
             self._send_json(handler, 403, {'error': 'invalid action token'})
             return False
         return True

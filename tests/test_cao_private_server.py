@@ -1,22 +1,45 @@
-import importlib.util
 import logging
+import logging.config
 import os
 import pathlib
 import stat
 import subprocess
 import tempfile
 import unittest
+import urllib.parse
+
+from tools.cao_private_server import RedactFollowupFilter, install_followup_redaction
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 
+def write_fake_python(root):
+    bin_dir = root / 'bin'
+    bin_dir.mkdir()
+    fake_python = bin_dir / 'python3'
+    fake_python.write_text('''#!/usr/bin/env bash
+set -eu
+if [[ "$*" == *"cao-token"* && "$*" == *"token_hex"* ]]; then
+  printf 'fake-cao-token' > "$HOME/.cao-token"
+  chmod 600 "$HOME/.cao-token"
+elif [[ "$*" == *"token_hex"* ]]; then
+  printf 'fake-action-token'
+else
+  printf 'startup\\n' > "$HOME/cao.log"
+  printf 'startup\\n' > "$HOME/council-dashboard.log"
+  mkdir -p "$HOME/.aws/cli-agent-orchestrator/logs"
+  printf 'startup\\n' > "$HOME/.aws/cli-agent-orchestrator/logs/cao_test.log"
+  printf '%s' "${CAO_AUTH_LOCAL_TOKEN:-}" > "$HOME/cao-token-value"
+  printf '%s' "${COUNCIL_ACTION_TOKEN:-}" > "$HOME/action-token-value"
+fi
+''')
+    fake_python.chmod(0o755)
+    return fake_python
+
+
 class CAOPrivacyTests(unittest.TestCase):
     def test_followup_filter_redacts_message_and_credentials(self):
-        spec = importlib.util.find_spec('tools.cao_private_server')
-        self.assertIsNotNone(spec, 'private CAO wrapper is missing')
-        from tools.cao_private_server import RedactFollowupFilter
-
         record = logging.LogRecord('uvicorn.access', logging.INFO, '', 0, '%s', (
             'POST /terminals/abc12345/input?%6Dessage=confidential-draft&token=secret-token&sender_id=dashboard',
         ), None)
@@ -27,30 +50,52 @@ class CAOPrivacyTests(unittest.TestCase):
         self.assertEqual(rendered.count('[REDACTED]'), 2)
         self.assertIn('sender_id=dashboard', rendered)
 
+    def test_installed_filters_redact_uvicorn_records_in_new_log_file(self):
+        sensitive = 'Draft with spaces & 中文 token=inside-text'
+        encoded = urllib.parse.quote(sensitive, safe='')
+        path = '/terminals/abc12345/input?' + urllib.parse.urlencode({
+            'message': sensitive,
+            'token': 'fake-cao-token',
+            'access_token': 'fake-action-token',
+            'ticket': 'fake-ticket',
+            'sender_id': 'dashboard',
+        })
+        with tempfile.TemporaryDirectory() as temporary:
+            log_path = pathlib.Path(temporary) / 'uvicorn.log'
+            install_followup_redaction()
+            logging.config.dictConfig({
+                'version': 1,
+                'disable_existing_loggers': False,
+                'handlers': {'test_file': {'class': 'logging.FileHandler', 'filename': str(log_path)}},
+                'loggers': {
+                    'uvicorn.access': {'handlers': ['test_file'], 'level': 'INFO', 'propagate': False},
+                    'uvicorn.error': {'handlers': ['test_file'], 'level': 'INFO', 'propagate': False},
+                },
+            })
+            access = logging.getLogger('uvicorn.access')
+            error = logging.getLogger('uvicorn.error')
+            access.info('%s - "%s %s %s" %s', '127.0.0.1', 'POST', path, 'HTTP/1.1', 200)
+            error.error('WebSocket %s [accepted]', path)
+            for handler in access.handlers + error.handlers:
+                handler.flush()
+                handler.close()
+            output = log_path.read_text()
+            for logger in (access, error):
+                for handler in logger.handlers[:]:
+                    logger.removeHandler(handler)
+            for secret in (sensitive, encoded, 'fake-cao-token', 'fake-action-token', 'fake-ticket'):
+                self.assertNotIn(secret, output)
+            self.assertIn('[REDACTED]', output)
+            self.assertIn('sender_id=dashboard', output)
+
     def test_startup_separates_tokens_and_secures_controlled_logs(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = pathlib.Path(temporary)
-            bin_dir = root / 'bin'
-            bin_dir.mkdir()
-            fake_python = bin_dir / 'python3'
-            fake_python.write_text('''#!/usr/bin/env bash
-set -eu
-if [[ "$*" == *"cao-token"* && "$*" == *"token_hex"* ]]; then
-  printf 'fake-cao-token' > "$HOME/.cao-token"
-  chmod 600 "$HOME/.cao-token"
-elif [[ "$*" == *"token_hex"* ]]; then
-  printf 'fake-action-token'
-else
-  printf 'startup\\n' > "$HOME/cao.log"
-  printf 'startup\\n' > "$HOME/council-dashboard.log"
-  mkdir -p "$HOME/.cao/logs"
-  printf 'startup\\n' > "$HOME/.cao/logs/cao_test.log"
-  printf '%s' "${CAO_AUTH_LOCAL_TOKEN:-}" > "$HOME/cao-token-value"
-  printf '%s' "${COUNCIL_ACTION_TOKEN:-}" > "$HOME/action-token-value"
-fi
-''')
-            fake_python.chmod(0o755)
-            for relative in ('cao.log', 'council-dashboard.log', '.cao/logs/cao_test.log'):
+            fake_python = write_fake_python(root)
+            for relative in (
+                'cao.log', 'council-dashboard.log',
+                '.aws/cli-agent-orchestrator/logs/cao_test.log',
+            ):
                 path = root / relative
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text('existing\n')
@@ -58,7 +103,7 @@ fi
             env = os.environ.copy()
             env.update({
                 'HOME': str(root),
-                'PATH': f'{bin_dir}:{env["PATH"]}',
+                'PATH': f'{fake_python.parent}:{env["PATH"]}',
                 'COUNCIL_WORKSPACE': str(root),
                 'CAO_PYTHON': str(fake_python),
             })
@@ -69,8 +114,33 @@ fi
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual((root / 'cao-token-value').read_text(), 'fake-cao-token')
             self.assertEqual((root / 'action-token-value').read_text(), 'fake-action-token')
-            for relative in ('cao.log', 'council-dashboard.log', '.cao/logs/cao_test.log'):
+            for relative in (
+                'cao.log', 'council-dashboard.log',
+                '.aws/cli-agent-orchestrator/logs/cao_test.log',
+            ):
                 self.assertEqual(stat.S_IMODE((root / relative).stat().st_mode), 0o600, relative)
+
+    def test_startup_refuses_symlink_token_and_log_paths(self):
+        for relative in ('.cao-token', 'cao.log', 'council-dashboard.log'):
+            with self.subTest(relative=relative), tempfile.TemporaryDirectory() as temporary:
+                root = pathlib.Path(temporary)
+                fake_python = write_fake_python(root)
+                target = root / 'target'
+                target.write_text('unchanged\n')
+                (root / relative).symlink_to(target)
+                env = os.environ.copy()
+                env.update({
+                    'HOME': str(root),
+                    'PATH': f'{fake_python.parent}:{env["PATH"]}',
+                    'COUNCIL_WORKSPACE': str(root),
+                    'CAO_PYTHON': str(fake_python),
+                })
+                result = subprocess.run(
+                    ['bash', str(ROOT / 'tools/start_council.sh')],
+                    cwd=root, env=env, capture_output=True, text=True,
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(target.read_text(), 'unchanged\n')
 
 
 if __name__ == '__main__':

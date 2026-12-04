@@ -98,7 +98,7 @@ Each checkout receives independent:
 - Network.
 - Named `council_home` volume.
 - Provider CLI login state.
-- CAO/dashboard token.
+- CAO bearer token and independent dashboard action credential.
 
 Container mounts and paths:
 
@@ -155,12 +155,13 @@ The dashboard URL changes when Docker recreates the container. Always use `./ai-
 
 `tools/start_council.sh` performs the actual startup:
 
-1. Sets `CAO_MEMORY_ENABLED=false`.
-2. Creates `/home/council/.cao-token` if absent, with mode `0600`.
-3. Exports `CAO_AUTH_LOCAL_TOKEN`.
-4. Starts `cao-server` on container `127.0.0.1:9889`.
-5. Starts the dashboard on container `0.0.0.0:4322`.
-6. Writes logs into the persistent home volume.
+1. Sets `CAO_MEMORY_ENABLED=false` and umask `077`.
+2. Refuses symlink/non-regular token and dashboard log paths.
+3. Creates `/home/council/.cao-token` if absent, with mode `0600`, and exports `CAO_AUTH_LOCAL_TOKEN` only for server-side CAO use.
+4. Generates an independent 256-bit `COUNCIL_ACTION_TOKEN` for dashboard startup without logging it.
+5. Starts CAO through `tools.cao_private_server` on container `127.0.0.1:9889`, adding follow-up/credential redaction to Uvicorn request logs.
+6. Restricts controlled CAO logs under `${CAO_HOME_DIR:-$HOME/.aws/cli-agent-orchestrator}/logs` and dashboard logs to `0600`.
+7. Starts the dashboard on container `0.0.0.0:4322` and writes logs into the persistent home volume.
 
 Only the dashboard is published to the host, on a random `127.0.0.1` port. CAO's API remains on container loopback.
 
