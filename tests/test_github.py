@@ -2,6 +2,7 @@ import copy
 import json
 import os
 import pathlib
+import stat
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -13,6 +14,9 @@ from tools.council_github import (
     discover,
     check,
     execute_query,
+    read_runtime_json,
+    sync,
+    write_runtime_json,
 )
 
 
@@ -174,6 +178,57 @@ class GitHubCollectorTests(unittest.TestCase):
         with self.assertRaises(GitHubReadError):
             collect(config(), transport)
         self.assertEqual(transport.calls, [])
+
+    def write_project_config(self, root, value=None):
+        path = root / '.ai/council/project.json'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({'delivery': value or config()}))
+
+    def test_sync_writes_complete_private_snapshot(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = pathlib.Path(temporary)
+            self.write_project_config(root)
+            snapshot = sync(root, FakeTransport([fixture('page-1'), fixture('page-2')]))
+            self.assertTrue(snapshot['complete'])
+            path = root / '.ai/council/runtime/github/snapshot.json'
+            self.assertEqual(len(read_runtime_json(root, 'snapshot.json')['items']), 2)
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+            self.assertEqual(stat.S_IMODE(path.parent.stat().st_mode), 0o700)
+            self.assertEqual(stat.S_IMODE(path.parent.parent.stat().st_mode), 0o700)
+            self.assertEqual((root / '.ai/council/runtime/.gitignore').read_text(), '*\n')
+            attempt = read_runtime_json(root, 'last-attempt.json')
+            self.assertEqual(attempt['state'], 'fresh')
+
+    def test_partial_sync_preserves_last_complete_bytes(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = pathlib.Path(temporary)
+            self.write_project_config(root)
+            sync(root, FakeTransport([fixture('page-1'), fixture('page-2')]))
+            path = root / '.ai/council/runtime/github/snapshot.json'
+            original = path.read_bytes()
+            result = sync(root, FakeTransport([fixture('partial-error')]))
+            self.assertEqual(result['state'], 'partial')
+            self.assertEqual(path.read_bytes(), original)
+            self.assertEqual(read_runtime_json(root, 'last-attempt.json')['state'], 'partial')
+
+    def test_runtime_symlink_is_refused(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = pathlib.Path(temporary)
+            outside = root / 'outside'
+            outside.mkdir()
+            (root / '.ai/council').mkdir(parents=True)
+            (root / '.ai/council/runtime').symlink_to(outside, target_is_directory=True)
+            with self.assertRaises(ValueError):
+                write_runtime_json(root, 'github/snapshot.json', {'safe': True})
+            self.assertEqual(list(outside.iterdir()), [])
+
+    def test_sync_requires_configuration(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = pathlib.Path(temporary)
+            with self.assertRaises(GitHubReadError) as caught:
+                sync(root, FakeTransport([]))
+            self.assertEqual(caught.exception.code, 'config-invalid')
+            self.assertIsNone(read_runtime_json(root, 'snapshot.json'))
 
 
 if __name__ == '__main__':

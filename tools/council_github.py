@@ -1,15 +1,19 @@
+import argparse
 import http.client
 import json
 import os
 import pathlib
 import re
 import stat
+import sys
+import tempfile
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from tools.council_delivery import bounded_errors, normalize_project, validate_delivery_config
+from tools.council_delivery import bounded_errors, load_delivery_config, normalize_project, validate_delivery_config
+from tools.council_workflow import safe_path
 
 
 API_URL = 'https://api.github.com/graphql'
@@ -307,3 +311,125 @@ def collect(config, transport):
     }
     observed_at = datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z')
     return normalize_project(payload, config, observed_at)
+
+
+def runtime_path(root, name):
+    relative = name if name.startswith('github/') else f'github/{name}'
+    return safe_path(root, f'.ai/council/runtime/{relative}')
+
+
+def atomic_write(path, body):
+    if len(body) > MAX_RESPONSE_BYTES:
+        raise ValueError('Runtime JSON exceeds the 1 MiB limit')
+    path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+    path.parent.chmod(0o700)
+    temporary = tempfile.NamedTemporaryFile('wb', dir=path.parent, delete=False)
+    try:
+        temporary.write(body)
+        temporary.flush()
+        os.fsync(temporary.fileno())
+        temporary.close()
+        os.chmod(temporary.name, 0o600)
+        os.replace(temporary.name, path)
+        path.chmod(0o600)
+    finally:
+        if not temporary.closed:
+            temporary.close()
+        if os.path.exists(temporary.name):
+            os.unlink(temporary.name)
+
+
+def write_runtime_json(root, name, data):
+    root = pathlib.Path(root).resolve()
+    path = runtime_path(root, name)
+    ignore = safe_path(root, '.ai/council/runtime/.gitignore')
+    atomic_write(ignore, b'*\n')
+    ignore.parent.chmod(0o700)
+    atomic_write(path, json.dumps(data, separators=(',', ':'), sort_keys=True).encode() + b'\n')
+
+
+def read_runtime_json(root, name):
+    path = runtime_path(root, name)
+    try:
+        with path.open('rb') as source:
+            body = source.read(MAX_RESPONSE_BYTES + 1)
+    except FileNotFoundError:
+        return None
+    if len(body) > MAX_RESPONSE_BYTES:
+        raise ValueError('Runtime JSON exceeds the 1 MiB limit')
+    data = json.loads(body)
+    if not isinstance(data, dict):
+        raise ValueError('Runtime JSON must be an object')
+    return data
+
+
+def sync(root, transport=None):
+    root = pathlib.Path(root).resolve()
+    config = load_delivery_config(root)
+    if config is None:
+        raise GitHubReadError('config-invalid', 'Add a delivery section to .ai/council/project.json before sync')
+    try:
+        snapshot = collect(config, transport or https_transport)
+    except GitHubReadError as error:
+        observed_at = datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z')
+        attempt = {
+            'schema': 1,
+            'state': error.code,
+            'observedAt': observed_at,
+            'errors': bounded_errors([str(error)]),
+        }
+        if error.retry_after is not None:
+            attempt['retryAfter'] = error.retry_after
+        write_runtime_json(root, 'last-attempt.json', attempt)
+        return attempt
+    except ValueError as error:
+        observed_at = datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z')
+        attempt = {'schema': 1, 'state': 'error', 'observedAt': observed_at, 'errors': bounded_errors([str(error)])}
+        write_runtime_json(root, 'last-attempt.json', attempt)
+        return attempt
+    write_runtime_json(root, 'snapshot.json', snapshot)
+    write_runtime_json(root, 'last-attempt.json', {
+        'schema': 1,
+        'state': 'fresh',
+        'observedAt': snapshot['observedAt'],
+        'errors': [],
+    })
+    return snapshot
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--root', default='.')
+    subparsers = parser.add_subparsers(dest='command', required=True)
+    for command in ('discover', 'check', 'sync'):
+        subparsers.add_parser(command)
+    args = parser.parse_args()
+    root = pathlib.Path(args.root).resolve()
+    try:
+        config = load_delivery_config(root)
+        if config is None:
+            raise GitHubReadError('config-invalid', 'Add a delivery section to .ai/council/project.json first')
+        if args.command == 'discover':
+            print(json.dumps(discover(config, https_transport), indent=2))
+            return 0
+        if args.command == 'check':
+            errors = check(config, https_transport)
+            print(json.dumps({'errors': errors}, indent=2))
+            return 1 if errors else 0
+        result = sync(root, https_transport)
+        state = 'fresh' if result.get('complete') else result.get('state', 'error')
+        print(json.dumps({
+            'state': state,
+            'observedAt': result.get('observedAt'),
+            'items': len(result.get('items', [])),
+            'errors': result.get('errors', []),
+        }, indent=2))
+        return 0 if state == 'fresh' else 1
+    except (GitHubReadError, ValueError, OSError) as error:
+        message = bounded_errors([str(error)])[0]
+        print(f'ERROR: {message}', file=sys.stderr)
+        return 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

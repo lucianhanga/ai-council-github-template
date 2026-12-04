@@ -16,9 +16,9 @@ Implementation remains blocked until M1 (#15) is integrated. Follow `docs/superp
 
 ## 3. Runtime persistence and dashboard endpoint
 
-- [ ] 3.1 Write failing tests for atomic complete/attempt writes, restrictive modes, symlink refusal, stale preservation, identity invalidation, restart, and side-effect-free GET
-- [ ] 3.2 Implement `sync` and the confined `GET /api/delivery`; verify GET never calls the collector and no mutation/generic proxy route exists
-- [ ] 3.3 Run runtime, endpoint, Workflow, and CAO regression tests
+- [x] 3.1 Write failing tests for atomic complete/attempt writes, restrictive modes, symlink refusal, stale preservation, identity invalidation, restart, and side-effect-free GET
+- [x] 3.2 Implement `sync` and the confined `GET /api/delivery`; verify GET never calls the collector and no mutation/generic proxy route exists
+- [x] 3.3 Run runtime, endpoint, Workflow, and CAO regression tests
 
 ## 4. Accessible Progress and Backlog views
 
