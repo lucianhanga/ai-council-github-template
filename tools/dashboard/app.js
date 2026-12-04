@@ -1,4 +1,4 @@
-const state = { actionToken: '', terminals: new Map(), terminalOutput: new Map(), workflowNodes: new Map(), timer: null, request: null };
+const state = { actionToken: '', terminals: new Map(), terminalIdentities: new Map(), terminalOutput: new Map(), workflowNodes: new Map(), timer: null, request: null };
 
 const byId = (id) => document.getElementById(id);
 
@@ -6,6 +6,7 @@ async function fetchJSON(path, options = {}) {
   const response = await fetch(path, { cache: 'no-store', ...options });
   if (!response.ok) {
     const error = new Error(`Request failed (${response.status})`);
+    error.status = response.status;
     try {
       const payload = await response.json();
       error.details = Array.isArray(payload.details)
@@ -74,6 +75,21 @@ function createTerminal(raw) {
   body.append(outputLabel, output);
 
   const form = document.createElement('form');
+  const intentLabel = document.createElement('label');
+  intentLabel.textContent = 'Intent';
+  const intent = document.createElement('select');
+  intent.name = 'intent';
+  for (const [value, text] of [
+    ['ask', 'Ask a question'],
+    ['guide', 'Give guidance'],
+    ['answer', 'Answer a verified provider prompt'],
+  ]) {
+    const option = document.createElement('option');
+    option.value = value;
+    option.textContent = text;
+    intent.append(option);
+  }
+  intentLabel.append(intent);
   const label = document.createElement('label');
   label.textContent = 'Follow-up message';
   const textarea = document.createElement('textarea');
@@ -88,31 +104,66 @@ function createTerminal(raw) {
   formStatus.className = 'form-status';
   formStatus.setAttribute('role', 'status');
   formStatus.setAttribute('aria-live', 'polite');
-  form.append(label, submit, formStatus);
-  form.addEventListener('submit', (event) => sendFollowup(event, raw.id, textarea, submit, formStatus));
+  form.append(intentLabel, label, submit, formStatus);
+  form.addEventListener('submit', (event) => sendFollowup(event, raw.id, intent, textarea, submit, formStatus));
   body.append(form);
   details.append(body);
   return details;
 }
 
-async function sendFollowup(event, terminalId, textarea, submit, status) {
+async function sendFollowup(event, terminalId, intent, textarea, submit, status) {
   event.preventDefault();
   const message = textarea.value.trim();
+  const intentValue = intent.value;
   if (!message) return;
   submit.disabled = true;
-  status.textContent = 'Sending…';
+  textarea.disabled = true;
+  intent.disabled = true;
+  status.textContent = 'Checking current run state…';
+  let submitted = false;
   try {
-    await fetchJSON(`/api/terminals/${terminalId}/messages`, {
+    const current = await fetchJSON(`/api/terminals/${terminalId}`);
+    const binding = state.terminalIdentities.get(terminalId);
+    if (!binding || binding.incarnation !== current.session_incarnation_id
+        || (binding.sessionName && binding.sessionName !== current.session_name)) {
+      status.textContent = 'Not sent: the displayed run was replaced. Your old draft is preserved; copy it and reload to use the new run.';
+      return;
+    }
+    if (current.status === 'processing') {
+      status.textContent = 'Not sent: agent is processing. Your draft is preserved.';
+      return;
+    }
+    if (!current.session_incarnation_id || !Number.isInteger(current.status_generation)) {
+      status.textContent = 'Not sent: current run identity is unverified. Your draft is preserved.';
+      return;
+    }
+    submitted = true;
+    const result = await fetchJSON(`/api/terminals/${terminalId}/messages`, {
       method: 'POST',
-      headers: { 'Content-Type': 'text/plain', 'X-Council-Token': state.actionToken },
+      headers: {
+        'Content-Type': 'text/plain',
+        'X-Council-Token': state.actionToken,
+        'X-Council-Intent': intentValue,
+        'X-Council-Session-Incarnation': current.session_incarnation_id,
+        'X-Council-Status-Generation': String(current.status_generation),
+      },
       body: message,
     });
-    status.textContent = 'Follow-up delivered.';
+    if (result.success !== true || !Number.isInteger(result.dispatch_boundary) || result.dispatch_boundary < 0) {
+      status.textContent = 'Delivery uncertain: CAO did not confirm acceptance. Reconcile before retrying; your draft is preserved.';
+      return;
+    }
+    status.textContent = 'Accepted by CAO; response not yet observed. No automatic retry.';
     textarea.value = '';
-  } catch {
-    status.textContent = 'Follow-up failed. Try again.';
+  } catch (error) {
+    const detail = error.details?.join('; ') || error.message;
+    status.textContent = !submitted || [400, 403, 409, 413, 422].includes(error.status)
+      ? `Not sent: ${detail}. Your draft is preserved.`
+      : `Delivery uncertain: ${detail}. Reconcile before retrying; your draft is preserved.`;
   } finally {
     submit.disabled = false;
+    textarea.disabled = false;
+    intent.disabled = false;
   }
 }
 
@@ -122,6 +173,18 @@ function updateTerminal(raw) {
     details = createTerminal(raw);
     state.terminals.set(raw.id, details);
     byId('terminals').append(details);
+  }
+  const identity = state.terminalIdentities.get(raw.id);
+  const incarnation = raw.session_incarnation_id || '';
+  const sessionName = raw.sessionName || raw.session_name || '';
+  if (!identity && incarnation) {
+    state.terminalIdentities.set(raw.id, { incarnation, sessionName });
+  } else if (identity && incarnation) {
+    const replaced = identity.incarnation !== incarnation || (identity.sessionName && identity.sessionName !== sessionName);
+    if (replaced && details.dataset.runReplaced !== 'true') {
+      details.querySelector('.form-status').textContent = 'Run changed; previous drafts will not be sent. Copy the draft and reload to use the new run.';
+    }
+    details.dataset.runReplaced = String(Boolean(replaced));
   }
   details.querySelector('[data-role="status"]').textContent = raw.status || 'unknown';
   details.querySelector('[data-role="output-state"]').textContent = raw.outputState || 'Latest output (tail only)';
