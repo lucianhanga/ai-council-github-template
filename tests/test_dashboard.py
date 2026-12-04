@@ -21,6 +21,8 @@ class UpstreamHandler(BaseHTTPRequestHandler):
             body = b'{"status":"ok"}'
         elif self.path == '/sessions':
             body = b'[{"id":"session-1","name":"demo"}]'
+        elif self.path == '/sessions/demo/terminals':
+            body = b'[{"id":"abc12345","provider":"kimi_cli"}]'
         elif self.path == '/terminals/abc12345':
             body = b'{"id":"abc12345","status":"completed"}'
         elif self.path == '/terminals/abc12345/output?mode=last':
@@ -88,6 +90,11 @@ class DashboardTests(unittest.TestCase):
         payload = [{'id': 'one'}, {'id': 'two'}]
         self.assertEqual(len(normalize_terminals(payload)), 2)
         self.assertEqual(len(normalize_terminals({'terminals': payload})), 2)
+
+    def test_session_terminals_route_proxies(self):
+        status, body = self.request('/api/sessions/demo/terminals')
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)[0]['id'], 'abc12345')
 
     def test_health_and_terminal_routes_proxy_with_upstream_auth(self):
         self.assertEqual(self.request('/api/health')[0], 200)

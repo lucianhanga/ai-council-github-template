@@ -117,7 +117,7 @@ async function refresh() {
     const sessions = await fetchJSON('/api/sessions', { signal: state.request.signal });
     const seen = new Set();
     for (const session of sessions) {
-      const terminals = await fetchJSON(`/sessions/${encodeURIComponent(session.name)}/terminals`, { signal: state.request.signal });
+      const terminals = await fetchJSON(`/api/sessions/${encodeURIComponent(session.name)}/terminals`, { signal: state.request.signal });
       for (const terminal of terminals) {
         const current = await fetchJSON(`/api/terminals/${terminal.id}`, { signal: state.request.signal });
         let output = '';

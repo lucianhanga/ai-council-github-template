@@ -70,6 +70,8 @@ class DashboardServer:
                     })
                 elif self.path == '/api/health':
                     dashboard._proxy(self, 'GET', '/health')
+                elif self.path.startswith('/api/sessions/') and self.path.endswith('/terminals'):
+                    dashboard._proxy_session_terminals(self)
                 elif self.path == '/api/sessions':
                     dashboard._proxy(self, 'GET', '/sessions')
                 elif self.path == '/api/agents/providers':
@@ -149,6 +151,13 @@ class DashboardServer:
         handler.send_header('Content-Security-Policy', "default-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'")
         handler.end_headers()
         handler.wfile.write(body)
+
+    def _proxy_session_terminals(self, handler):
+        session_name = handler.path[len('/api/sessions/'):-len('/terminals')]
+        if not re.fullmatch(r'[A-Za-z0-9_-]+', session_name):
+            self._send_json(handler, 404, {'error': 'not found'})
+            return
+        self._proxy(handler, 'GET', f'/sessions/{urllib.parse.quote(session_name)}/terminals')
 
     def _proxy_terminal(self, handler):
         suffix = handler.path[len('/api/terminals/'):]
