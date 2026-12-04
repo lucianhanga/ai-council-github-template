@@ -5,7 +5,7 @@ RUN apt-get update && \
     DEBIAN_FRONTEND=noninteractive \
     apt-get install -y --no-install-recommends \
       bash ca-certificates curl git gh jq \
-      python3 python3-venv ripgrep socat procps \
+      python3 python3-venv ripgrep socat procps tmux \
     && rm -rf /var/lib/apt/lists/*
 
 # Use the existing non-root node user (UID 1000).
@@ -16,15 +16,24 @@ RUN mkdir -p /opt/ai-tools /home/council && \
 COPY --chown=node:node \
   infra/ai-council/cli-packages/package*.json \
   /opt/ai-tools/
+COPY --chown=node:node \
+  infra/ai-council/cao-requirements.txt \
+  /opt/cao-requirements.txt
+
+RUN python3 -m venv /opt/cao && \
+    /opt/cao/bin/python -m pip install --no-cache-dir uv==0.13.12 && \
+    /opt/cao/bin/uv pip install --python /opt/cao/bin/python \
+      -r /opt/cao-requirements.txt && \
+    chown -R node:node /opt/cao
 
 # Preserve the tool path in login shells after /etc/profile resets PATH.
-RUN printf '%s\n' 'export PATH="/opt/ai-tools/node_modules/.bin:$PATH"' \
+RUN printf '%s\n' 'export PATH="/opt/cao/bin:/opt/ai-tools/node_modules/.bin:$PATH"' \
     > /etc/profile.d/ai-tools.sh
 
 USER node
 
 ENV HOME=/home/council
-ENV PATH="/opt/ai-tools/node_modules/.bin:${PATH}"
+ENV PATH="/opt/cao/bin:/opt/ai-tools/node_modules/.bin:${PATH}"
 
 # Install locked versions, without root privileges.
 RUN cd /opt/ai-tools && \
