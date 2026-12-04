@@ -2,6 +2,7 @@ import json
 import pathlib
 import shutil
 import subprocess
+import tempfile
 import threading
 import unittest
 import urllib.error
@@ -48,12 +49,22 @@ class DashboardTests(unittest.TestCase):
         cls.upstream = ThreadingHTTPServer(('127.0.0.1', 0), UpstreamHandler)
         cls.upstream_thread = threading.Thread(target=cls.upstream.serve_forever, daemon=True)
         cls.upstream_thread.start()
+        cls.workflow_tmp = tempfile.TemporaryDirectory()
+        cls.workflow_root = pathlib.Path(cls.workflow_tmp.name)
+        workflow_path = cls.workflow_root / '.ai/council/workflow.json'
+        workflow_path.parent.mkdir(parents=True)
+        workflow_path.write_text(json.dumps({
+            'schema': 1,
+            'project': {'name': 'demo', 'issue': None, 'change': 'demo'},
+            'stages': [], 'handoffs': [], 'gates': [], 'checks': [],
+        }))
         cls.dashboard = DashboardServer(
             host='127.0.0.1',
             port=0,
             upstream_url=f'http://127.0.0.1:{cls.upstream.server_port}',
             dashboard_token='secret',
             static_dir=pathlib.Path(__file__).resolve().parents[1] / 'tools' / 'dashboard',
+            project_root=cls.workflow_root,
         )
         cls.dashboard_thread = threading.Thread(target=cls.dashboard.serve_forever, daemon=True)
         cls.dashboard_thread.start()
@@ -65,6 +76,7 @@ class DashboardTests(unittest.TestCase):
         cls.upstream.shutdown()
         cls.dashboard_thread.join()
         cls.upstream_thread.join()
+        cls.workflow_tmp.cleanup()
 
     def request(self, path, headers=None):
         request = urllib.request.Request(self.base + path, headers=headers or {})
@@ -97,6 +109,20 @@ class DashboardTests(unittest.TestCase):
         status, body = self.request('/api/sessions/demo/terminals')
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(body)[0]['id'], 'abc12345')
+
+    def test_workflow_endpoint_returns_bounded_manifest(self):
+        status, body = self.request('/api/workflow')
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)['project']['name'], 'demo')
+
+    def test_workflow_endpoint_rejects_malformed_manifest(self):
+        path = self.workflow_root / '.ai/council/workflow.json'
+        original = path.read_bytes()
+        path.write_text('{invalid')
+        try:
+            self.assertEqual(self.request('/api/workflow')[0], 422)
+        finally:
+            path.write_bytes(original)
 
     def test_health_and_terminal_routes_proxy_with_upstream_auth(self):
         self.assertEqual(self.request('/api/health')[0], 200)

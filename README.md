@@ -147,6 +147,25 @@ Compare localStorage with IndexedDB for this MVP and explain the trade-off.
 
 Make the decision yourself, record it in the change's `design.md`, then continue with an updated instruction. Do not leave significant decisions only in chat history. Validate OpenSpec and project tests again before review and human PR approval.
 
+### Complete workflow visualization
+
+M1 adds a versioned workflow read model at `.ai/council/workflow.json`, validated by `.ai/council/workflow.schema.json` and `tools/council_workflow.py`. It references canonical OpenSpec artifacts, CAO sessions, GitHub issues, exact artifact revisions, handoffs, gate decisions, and quality-check evidence without duplicating their content.
+
+Use the utility from the project root:
+
+```bash
+python3 tools/council_workflow.py init --change <focused-change>
+python3 tools/council_workflow.py set-stage D1 --status in-progress --owner kimi
+python3 tools/council_workflow.py record-gate G1 --artifact docs/product/vision.md --decision approved --approver <human>
+python3 tools/council_workflow.py handoff D1 D2 --artifact docs/product/vision.md --reason 'Approved product intent'
+python3 tools/council_workflow.py record-check quality-gate --status passed --command 'bash .ai/scripts/quality-gate.sh' --evidence '<result>'
+python3 tools/council_workflow.py validate
+```
+
+The dashboard renders every manifest stage, handoff, gate, and quality check alongside live CAO terminals. Gate approval is bound to the current artifact hash; later edits make it stale. The dashboard does not infer approval or serve arbitrary repository files.
+
+Shared templates and role guidance live under `.ai/council/`; generated product, architecture, OpenSpec, and workflow state documents are project-owned and survive template updates.
+
 ## Create a local test or project repository
 
 Use the spawner from this template checkout:

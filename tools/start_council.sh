@@ -12,4 +12,4 @@ export DASHBOARD_HOST=0.0.0.0
 export DASHBOARD_PORT=4322
 
 cao-server --host 127.0.0.1 --port 9889 > "$HOME/cao.log" 2>&1 &
-exec python3 tools/council_dashboard.py > "$HOME/council-dashboard.log" 2>&1
+exec python3 -m tools.council_dashboard > "$HOME/council-dashboard.log" 2>&1

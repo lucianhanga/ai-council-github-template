@@ -289,8 +289,18 @@ The dashboard is implemented in:
 
 It uses Python standard-library HTTP facilities and vanilla HTML/CSS/JavaScript. There is no frontend framework, npm build, database, or second orchestration engine.
 
+### Workflow read model
+
+M1 adds `.ai/council/workflow.json` and `.ai/council/workflow.schema.json`. The manifest is a versioned read model for stages, handoffs, exact-revision gate decisions, and quality-check evidence. `tools/council_workflow.py` initializes and validates it and records stage, gate, handoff, and check transitions using atomic writes and confined paths.
+
+The manifest does not duplicate canonical OpenSpec, CAO, GitHub, or test content. Artifact edits invalidate stale approvals, and invalid transitions, self-links, cycles, missing references, and path escapes fail validation. `GET /api/workflow` returns only this bounded, validated manifest; it does not serve arbitrary repository files.
+
 ### Current workflow nodes
 
+- **Manifest stages:** every D0–D6 stage, owner, artifact, exact revision, dependency, and CAO session reference.
+- **Handoffs:** source, destination, reason, artifact, and revision.
+- **Decision gates:** G1–G5 status, artifact, revision, approver, decision, and timestamp.
+- **Quality checks:** command, status, revision, and evidence.
 - **OpenSpec:** informational; requirements and decisions remain in OpenSpec.
 - **Human approval:** informational; approval remains external and human-owned.
 - **Implementation:** real CAO terminal nodes with provider, model, status, session, worktree, output, and follow-up form.

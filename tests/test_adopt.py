@@ -66,6 +66,20 @@ class AdoptionTests(unittest.TestCase):
         self.assertEqual(p.read_text(), 'my custom policy\n')
         self.assertIn('CONFLICT', r.stdout)
 
+    def test_inception_guidance_is_propagated(self):
+        (self.dest / '.devcontainer/devcontainer.json').unlink()
+        result = self.run_adopt(True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for relative in (
+            '.ai/council/workflow.schema.json',
+            '.ai/council/roles/discovery.md',
+            '.ai/council/workflows/inception.md',
+            '.ai/council/templates/product/vision.md',
+            '.ai/council/templates/architecture/blueprint.md',
+            'tools/council_workflow.py',
+        ):
+            self.assertTrue((self.dest / relative).is_file(), relative)
+
     def test_obsolete_managed_file_is_removed_only_when_unmodified(self):
         (self.dest / '.devcontainer/devcontainer.json').unlink()
         self.assertEqual(self.run_adopt(True).returncode, 0)

@@ -1,4 +1,4 @@
-const state = { actionToken: '', terminals: new Map(), timer: null, request: null };
+const state = { actionToken: '', terminals: new Map(), workflowNodes: new Map(), timer: null, request: null };
 
 const byId = (id) => document.getElementById(id);
 
@@ -115,6 +115,100 @@ function updateTerminal(raw) {
   details.querySelector('pre code').textContent = raw.output || 'No output yet.';
 }
 
+function workflowNode(key, title, status, lines) {
+  let details = state.workflowNodes.get(key);
+  if (!details) {
+    details = document.createElement('details');
+    details.className = 'stage workflow-node';
+    const summary = document.createElement('summary');
+    const titleElement = document.createElement('span');
+    titleElement.className = 'workflow-node-title';
+    const statusElement = document.createElement('span');
+    statusElement.className = 'status-badge';
+    statusElement.dataset.role = 'status';
+    summary.append(titleElement, statusElement);
+    const body = document.createElement('div');
+    body.className = 'stage-body';
+    const list = document.createElement('dl');
+    body.append(list);
+    details.append(summary, body);
+    state.workflowNodes.set(key, details);
+  }
+  details.querySelector('.workflow-node-title').textContent = title;
+  details.querySelector('[data-role="status"]').textContent = status || 'not-started';
+  const list = details.querySelector('dl');
+  list.replaceChildren();
+  for (const [label, value] of lines) {
+    if (value === null || value === undefined || value === '') continue;
+    const term = document.createElement('dt');
+    term.textContent = label;
+    const description = document.createElement('dd');
+    description.textContent = String(value);
+    list.append(term, description);
+  }
+  return details;
+}
+
+function renderWorkflow(workflow) {
+  const container = byId('workflow-stages');
+  const nodes = [];
+  for (const stage of workflow?.stages || []) {
+    nodes.push(workflowNode(`stage-${stage.id}`, `${stage.id} · ${stage.kind}`, stage.status, [
+      ['Owner', stage.owner],
+      ['Artifacts', (stage.artifacts || []).join(', ')],
+      ['Revision', stage.revision],
+      ['CAO session', stage.session],
+      ['Depends on', (stage.dependsOn || []).join(', ')],
+    ]));
+  }
+  for (const handoff of workflow?.handoffs || []) {
+    nodes.push(workflowNode(`handoff-${handoff.from}-${handoff.to}`, `Handoff · ${handoff.from} → ${handoff.to}`, 'recorded', [
+      ['Artifact', handoff.artifact],
+      ['Revision', handoff.revision],
+      ['Reason', handoff.reason],
+    ]));
+  }
+  for (const gate of workflow?.gates || []) {
+    nodes.push(workflowNode(`gate-${gate.id}`, `${gate.id} · ${gate.kind} gate`, gate.status, [
+      ['Artifact', gate.artifact],
+      ['Revision', gate.revision],
+      ['Decision', gate.decision],
+      ['Approver', gate.approver],
+      ['Decided at', gate.decidedAt],
+    ]));
+  }
+  for (const check of workflow?.checks || []) {
+    nodes.push(workflowNode(`check-${check.id}`, `Quality · ${check.id}`, check.status, [
+      ['Command', check.command],
+      ['Revision', check.revision],
+      ['Evidence', check.evidence],
+    ]));
+  }
+  const current = Array.from(container.children);
+  if (current.length !== nodes.length || current.some((node, index) => node !== nodes[index])) {
+    container.replaceChildren(...nodes);
+  }
+  container.hidden = nodes.length === 0;
+}
+
+async function refreshWorkflow() {
+  const status = byId('workflow-status');
+  try {
+    const workflow = await fetchJSON('/api/workflow', { signal: state.request?.signal });
+    renderWorkflow(workflow);
+    status.textContent = '';
+  } catch (error) {
+    if (error.message.includes('404')) {
+      renderWorkflow(null);
+      status.textContent = 'No workflow manifest yet. Initialize .ai/council/workflow.json to visualize inception.';
+      return;
+    }
+    if (error.name === 'AbortError') throw error;
+    renderWorkflow(null);
+    status.textContent = 'Workflow is invalid, stale, or unavailable. Run python3 tools/council_workflow.py validate for details.';
+  }
+}
+
 async function refresh() {
   if (state.request) return;
   state.request = new AbortController();
@@ -136,6 +230,7 @@ async function refresh() {
         updateTerminal({ ...terminal, ...current, output });
       }
     }
+    await refreshWorkflow();
     byId('empty-state').hidden = seen.size > 0;
     setConnection(`Updated ${new Date().toLocaleTimeString()}`);
   } catch (error) {

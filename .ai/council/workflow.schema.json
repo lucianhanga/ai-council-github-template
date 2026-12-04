@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AI Council workflow read model",
+  "type": "object",
+  "required": ["schema", "project", "stages", "handoffs", "gates", "checks"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": 1},
+    "project": {
+      "type": "object",
+      "required": ["name", "change"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string", "minLength": 1},
+        "issue": {"type": ["string", "null"]},
+        "change": {"type": "string", "minLength": 1}
+      }
+    },
+    "stages": {"type": "array", "items": {"$ref": "#/$defs/stage"}},
+    "handoffs": {"type": "array", "items": {"$ref": "#/$defs/handoff"}},
+    "gates": {"type": "array", "items": {"$ref": "#/$defs/gate"}},
+    "checks": {"type": "array", "items": {"$ref": "#/$defs/check"}}
+  },
+  "$defs": {
+    "stage": {
+      "type": "object",
+      "required": ["id", "kind", "status", "owner", "artifacts", "dependsOn"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"type": "string", "pattern": "^D[0-6]$"},
+        "kind": {"type": "string"},
+        "status": {"enum": ["not-started", "ready", "in-progress", "blocked", "waiting-approval", "done", "stale", "failed"]},
+        "owner": {"type": "string"},
+        "artifacts": {"type": "array", "items": {"type": "string"}},
+        "revision": {"type": "string"},
+        "session": {"type": "string"},
+        "dependsOn": {"type": "array", "items": {"type": "string", "pattern": "^D[0-6]$"}}
+      }
+    },
+    "handoff": {
+      "type": "object",
+      "required": ["from", "to", "artifact", "revision", "reason"],
+      "additionalProperties": false,
+      "properties": {
+        "from": {"type": "string", "pattern": "^D[0-6]$"},
+        "to": {"type": "string", "pattern": "^D[0-6]$"},
+        "artifact": {"type": "string"},
+        "revision": {"type": "string"},
+        "reason": {"type": "string"}
+      }
+    },
+    "gate": {
+      "type": "object",
+      "required": ["id", "kind", "status", "artifact", "revision", "decision", "approver", "decidedAt"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"type": "string", "pattern": "^G[1-5]$"},
+        "kind": {"enum": ["decision", "quality", "publication", "implementation", "review"]},
+        "status": {"enum": ["pending", "approved", "rejected", "stale", "blocked"]},
+        "artifact": {"type": "string"},
+        "revision": {"type": "string"},
+        "decision": {"type": ["string", "null"]},
+        "approver": {"type": ["string", "null"]},
+        "decidedAt": {"type": ["string", "null"]}
+      }
+    },
+    "check": {
+      "type": "object",
+      "required": ["id", "status", "command", "revision", "evidence"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"type": "string", "minLength": 1},
+        "status": {"enum": ["not-run", "running", "passed", "failed", "stale"]},
+        "command": {"type": "string"},
+        "revision": {"type": "string"},
+        "evidence": {"type": ["string", "null"]}
+      }
+    }
+  }
+}

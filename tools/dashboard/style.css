@@ -39,6 +39,13 @@ summary:focus-visible, button:focus-visible, textarea:focus-visible, a:focus-vis
 .section-heading h2 { margin-bottom: 0; }
 .section-heading p { color: var(--muted); margin-top: 0.25rem; }
 .terminal-list { display: grid; gap: 1rem; }
+.workflow-node summary { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+.workflow-node-title { flex: 1; }
+.workflow-node dl { display: grid; grid-template-columns: minmax(7rem, auto) 1fr; gap: 0.4rem 1rem; margin: 0; }
+.workflow-node dt { font-weight: 600; }
+.workflow-node dd { margin: 0; color: var(--muted); overflow-wrap: anywhere; }
+.workflow-stages { display: grid; gap: 1rem; margin-block-end: 1rem; }
+.workflow-stages[hidden] { display: none; }
 .terminal summary { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; }
 .terminal-title { flex: 1; min-inline-size: 10rem; }
 .provider { color: var(--mint); }
