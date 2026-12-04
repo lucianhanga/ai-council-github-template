@@ -1,7 +1,10 @@
+import http.client
 import json
+import os
 import pathlib
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -86,6 +89,7 @@ class DashboardTests(unittest.TestCase):
             dashboard_token='secret',
             static_dir=pathlib.Path(__file__).resolve().parents[1] / 'tools' / 'dashboard',
             project_root=cls.workflow_root,
+            action_token='action-secret',
         )
         cls.dashboard_thread = threading.Thread(target=cls.dashboard.serve_forever, daemon=True)
         cls.dashboard_thread.start()
@@ -210,7 +214,7 @@ class DashboardTests(unittest.TestCase):
     def post_followup(self, extra_headers=None):
         headers = {
             'Origin': self.base,
-            'X-Council-Token': 'secret',
+            'X-Council-Token': 'action-secret',
             'X-Council-Intent': 'ask',
             'X-Council-Session-Incarnation': 'inc-1',
             'X-Council-Status-Generation': '7',
@@ -298,6 +302,58 @@ class DashboardTests(unittest.TestCase):
         payload = json.loads(body)
         self.assertTrue(payload['success'])
         self.assertEqual(payload['dispatch_boundary'], 0)
+
+    def test_browser_action_token_is_not_cao_admin_token(self):
+        status, body = self.request('/api/dashboard/config')
+        self.assertEqual(status, 200)
+        config = json.loads(body)
+        action_token = config['actionToken']
+        self.assertNotEqual(action_token, 'secret')
+        self.assertNotIn('secret', json.dumps(config).replace(action_token, ''))
+
+    def test_cao_admin_token_cannot_authorize_dashboard_actions(self):
+        status, _ = self.post_followup({'X-Council-Token': 'secret'})
+        self.assertEqual(status, 403)
+        self.assertEqual(UpstreamHandler.post_paths, [])
+
+    def test_non_ascii_action_token_is_rejected(self):
+        try:
+            status, _ = self.post_followup({'X-Council-Token': 'é'})
+        except (http.client.RemoteDisconnected, ConnectionResetError):
+            self.fail('Non-ASCII action token dropped the connection instead of returning 403')
+        self.assertEqual(status, 403)
+        self.assertEqual(UpstreamHandler.post_paths, [])
+
+    def test_followup_rejects_missing_and_foreign_origin(self):
+        status, _ = self.post_followup({'Origin': 'https://example.com'})
+        self.assertEqual(status, 403)
+        headers = {
+            'X-Council-Token': 'action-secret',
+            'X-Council-Intent': 'ask',
+            'X-Council-Session-Incarnation': 'inc-1',
+            'X-Council-Status-Generation': '7',
+        }
+        request = urllib.request.Request(
+            self.base + '/api/terminals/abc12345/messages',
+            data=b'hello', headers=headers, method='POST',
+        )
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            urllib.request.urlopen(request, timeout=5)
+        self.assertEqual(caught.exception.code, 403)
+        caught.exception.close()
+        self.assertEqual(UpstreamHandler.post_paths, [])
+
+    def test_main_requires_independent_action_token(self):
+        env = os.environ.copy()
+        env['CAO_AUTH_LOCAL_TOKEN'] = 'secret'
+        env.pop('COUNCIL_ACTION_TOKEN', None)
+        result = subprocess.run(
+            [sys.executable, '-m', 'tools.council_dashboard'],
+            cwd=pathlib.Path(__file__).resolve().parents[1], env=env,
+            capture_output=True, text=True,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('COUNCIL_ACTION_TOKEN is required', result.stderr)
 
     def test_followup_requires_origin_and_action_token(self):
         path = '/api/terminals/abc12345/messages'

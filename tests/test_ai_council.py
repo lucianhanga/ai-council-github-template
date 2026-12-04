@@ -48,7 +48,7 @@ class CockpitLauncherTests(unittest.TestCase):
         calls = self.calls.read_text()
         self.assertIn('tools/start_council.sh', calls)
         script = (ROOT / 'tools/start_council.sh').read_text()
-        self.assertIn('cao-server --host 127.0.0.1 --port 9889', script)
+        self.assertIn('tools.cao_private_server --host 127.0.0.1 --port 9889', script)
         self.assertIn('python3 -m tools.council_dashboard', script)
         self.assertIn('CAO_MEMORY_ENABLED=false', script)
 
@@ -58,7 +58,7 @@ class CockpitLauncherTests(unittest.TestCase):
         calls = self.calls.read_text()
         self.assertIn('tools/start_council.sh', calls)
         script = (ROOT / 'tools/start_council.sh').read_text()
-        self.assertIn('cao-server --host 127.0.0.1 --port 9889', script)
+        self.assertIn('tools.cao_private_server --host 127.0.0.1 --port 9889', script)
         self.assertIn('python3 -m tools.council_dashboard', script)
         self.assertIn('CAO_MEMORY_ENABLED=false', script)
         self.assertIn('http://127.0.0.1:49737', result.stdout)

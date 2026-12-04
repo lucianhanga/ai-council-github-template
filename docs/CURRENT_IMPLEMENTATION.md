@@ -98,7 +98,7 @@ Each checkout receives independent:
 - Network.
 - Named `council_home` volume.
 - Provider CLI login state.
-- CAO/dashboard token.
+- CAO bearer token and independent dashboard action credential.
 
 Container mounts and paths:
 
@@ -155,12 +155,13 @@ The dashboard URL changes when Docker recreates the container. Always use `./ai-
 
 `tools/start_council.sh` performs the actual startup:
 
-1. Sets `CAO_MEMORY_ENABLED=false`.
-2. Creates `/home/council/.cao-token` if absent, with mode `0600`.
-3. Exports `CAO_AUTH_LOCAL_TOKEN`.
-4. Starts `cao-server` on container `127.0.0.1:9889`.
-5. Starts the dashboard on container `0.0.0.0:4322`.
-6. Writes logs into the persistent home volume.
+1. Sets `CAO_MEMORY_ENABLED=false` and umask `077`.
+2. Refuses symlink/non-regular token and dashboard log paths.
+3. Creates `/home/council/.cao-token` if absent, with mode `0600`, and exports `CAO_AUTH_LOCAL_TOKEN` only for server-side CAO use.
+4. Generates an independent 256-bit `COUNCIL_ACTION_TOKEN` for dashboard startup without logging it.
+5. Starts CAO through `tools.cao_private_server` on container `127.0.0.1:9889`, adding follow-up/credential redaction to Uvicorn request logs.
+6. Restricts controlled CAO logs under `${CAO_HOME_DIR:-$HOME/.aws/cli-agent-orchestrator}/logs` and dashboard logs to `0600`.
+7. Starts the dashboard on container `0.0.0.0:4322` and writes logs into the persistent home volume.
 
 Only the dashboard is published to the host, on a random `127.0.0.1` port. CAO's API remains on container loopback.
 
@@ -335,12 +336,14 @@ It implements:
 - CAO bearer authentication.
 - Loopback Host checks.
 - Loopback Origin checks.
-- A browser action token that currently shares the CAO local full-scope token; separating it is tracked in #28.
+- An independent random `COUNCIL_ACTION_TOKEN` for dashboard actions, generated per dashboard startup; the CAO bearer token remains server-side.
+- Constant-time action-token comparison using `hmac.compare_digest`.
 - Bounded request time and response size.
 - A maximum follow-up message size.
 - No DELETE/PUT/PATCH proxy surface.
 - No repository-wide static file serving.
-- No token logging by the dashboard; CAO 2.5.5 follow-up message logging and runtime file permissions remain a privacy limitation tracked in #29.
+- A private CAO launcher wrapper that redacts follow-up `message` and credential query parameters from Uvicorn access/error records without modifying CAO source.
+- Controlled runtime logs restricted to 0600 on startup, including existing CAO log files; the startup umask is 077 and the CAO token file is 0600.
 - Content Security Policy for the static site.
 
 ## 11. Current dashboard limitations
@@ -392,6 +395,7 @@ The following has been observed in the disposable smoke repository:
 - Chrome checks covered valid/empty/invalid/stale/failed states, CAO-independent workflow rendering, text-only output, keyboard operation, and focus preservation.
 - A disposable document-manager M1 run produced six committed inception artifacts, exact G1/G2 approvals, a validated handoff, and no application implementation or remote.
 - TD-1 regression tests cover processing, stale incarnation/generation, invalid intent, unsupported Kimi answers, native Claude/Codex answers, precheck outage, and exactly one forwarded POST; real Chrome checks cover zero/positive CAO dispatch boundaries, accepted-versus-observed messaging, replacement-run refusal, and draft preservation.
+- TD-2/TD-3 tests prove the browser action token differs from the CAO admin token, the CAO token cannot authorize dashboard actions, sensitive follow-up text and credentials are redacted, startup uses independent credentials, and controlled logs are 0600.
 
 ## 14. Example usage
 

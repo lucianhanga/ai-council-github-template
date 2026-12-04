@@ -77,6 +77,7 @@ class AdoptionTests(unittest.TestCase):
             '.ai/council/templates/product/vision.md',
             '.ai/council/templates/architecture/blueprint.md',
             'tools/council_workflow.py',
+            'tools/cao_private_server.py',
         ):
             self.assertTrue((self.dest / relative).is_file(), relative)
 
