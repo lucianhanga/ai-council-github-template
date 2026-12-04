@@ -258,7 +258,11 @@ class DashboardServer:
             if status == 'processing':
                 message = 'The agent is processing; your draft was not sent'
             elif status == 'waiting_user_answer':
-                message = 'Use answer intent only after verifying the provider prompt; nothing was sent'
+                message = (
+                    'This provider is waiting, but native answers are unsupported; nothing was sent'
+                    if terminal.get('provider') not in NATIVE_ANSWER_PROVIDERS
+                    else 'Use answer intent only after verifying the provider prompt; nothing was sent'
+                )
             else:
                 message = f'Terminal state {status or "unknown"} is not safe for follow-up; nothing was sent'
             raise FollowupError(409, 'unsafe-state', message)

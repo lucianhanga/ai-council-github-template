@@ -1,4 +1,4 @@
-const state = { actionToken: '', terminals: new Map(), terminalOutput: new Map(), workflowNodes: new Map(), timer: null, request: null };
+const state = { actionToken: '', terminals: new Map(), terminalIdentities: new Map(), terminalOutput: new Map(), workflowNodes: new Map(), timer: null, request: null };
 
 const byId = (id) => document.getElementById(id);
 
@@ -114,12 +114,21 @@ function createTerminal(raw) {
 async function sendFollowup(event, terminalId, intent, textarea, submit, status) {
   event.preventDefault();
   const message = textarea.value.trim();
+  const intentValue = intent.value;
   if (!message) return;
   submit.disabled = true;
+  textarea.disabled = true;
+  intent.disabled = true;
   status.textContent = 'Checking current run state…';
   let submitted = false;
   try {
     const current = await fetchJSON(`/api/terminals/${terminalId}`);
+    const binding = state.terminalIdentities.get(terminalId);
+    if (!binding || binding.incarnation !== current.session_incarnation_id
+        || (binding.sessionName && binding.sessionName !== current.session_name)) {
+      status.textContent = 'Not sent: the displayed run was replaced. Your old draft is preserved; copy it and reload to use the new run.';
+      return;
+    }
     if (current.status === 'processing') {
       status.textContent = 'Not sent: agent is processing. Your draft is preserved.';
       return;
@@ -134,13 +143,13 @@ async function sendFollowup(event, terminalId, intent, textarea, submit, status)
       headers: {
         'Content-Type': 'text/plain',
         'X-Council-Token': state.actionToken,
-        'X-Council-Intent': intent.value,
+        'X-Council-Intent': intentValue,
         'X-Council-Session-Incarnation': current.session_incarnation_id,
         'X-Council-Status-Generation': String(current.status_generation),
       },
       body: message,
     });
-    if (result.success !== true || !result.dispatch_boundary) {
+    if (result.success !== true || !Number.isInteger(result.dispatch_boundary) || result.dispatch_boundary < 0) {
       status.textContent = 'Delivery uncertain: CAO did not confirm acceptance. Reconcile before retrying; your draft is preserved.';
       return;
     }
@@ -148,11 +157,13 @@ async function sendFollowup(event, terminalId, intent, textarea, submit, status)
     textarea.value = '';
   } catch (error) {
     const detail = error.details?.join('; ') || error.message;
-    status.textContent = !submitted || (error.status >= 400 && error.status < 500)
+    status.textContent = !submitted || [400, 403, 409, 413, 422].includes(error.status)
       ? `Not sent: ${detail}. Your draft is preserved.`
       : `Delivery uncertain: ${detail}. Reconcile before retrying; your draft is preserved.`;
   } finally {
     submit.disabled = false;
+    textarea.disabled = false;
+    intent.disabled = false;
   }
 }
 
@@ -162,6 +173,18 @@ function updateTerminal(raw) {
     details = createTerminal(raw);
     state.terminals.set(raw.id, details);
     byId('terminals').append(details);
+  }
+  const identity = state.terminalIdentities.get(raw.id);
+  const incarnation = raw.session_incarnation_id || '';
+  const sessionName = raw.sessionName || raw.session_name || '';
+  if (!identity && incarnation) {
+    state.terminalIdentities.set(raw.id, { incarnation, sessionName });
+  } else if (identity && incarnation) {
+    const replaced = identity.incarnation !== incarnation || (identity.sessionName && identity.sessionName !== sessionName);
+    if (replaced && details.dataset.runReplaced !== 'true') {
+      details.querySelector('.form-status').textContent = 'Run changed; previous drafts will not be sent. Copy the draft and reload to use the new run.';
+    }
+    details.dataset.runReplaced = String(Boolean(replaced));
   }
   details.querySelector('[data-role="status"]').textContent = raw.status || 'unknown';
   details.querySelector('[data-role="output-state"]').textContent = raw.outputState || 'Latest output (tail only)';

@@ -24,7 +24,8 @@ class UpstreamHandler(BaseHTTPRequestHandler):
             self.end_headers()
             return
         type(self).post_paths.append(self.path)
-        body = b'{"success":true,"dispatch_boundary":{"status_generation":8,"output_generation":4}}'
+        boundary = 0 if len(type(self).post_paths) == 1 else 4
+        body = json.dumps({'success': True, 'dispatch_boundary': boundary}).encode()
         self.send_response(200)
         self.send_header('Content-Type', 'application/json')
         self.send_header('Content-Length', str(len(body)))
@@ -276,6 +277,14 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(status, 400)
         self.assertEqual(UpstreamHandler.post_paths, [])
 
+    def test_waiting_kimi_guidance_does_not_recommend_unsupported_answer(self):
+        UpstreamHandler.terminal_state.update(provider='kimi_cli', status='waiting_user_answer')
+        status, body = self.post_followup({'X-Council-Intent': 'ask'})
+        self.assertEqual(status, 409)
+        self.assertNotIn('Use answer intent', body.decode())
+        self.assertIn('unsupported', body.decode().lower())
+        self.assertEqual(UpstreamHandler.post_paths, [])
+
     def test_followup_precheck_outage_is_not_forwarded(self):
         UpstreamHandler.fail_state = True
         status, _ = self.post_followup()
@@ -288,7 +297,7 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(len(UpstreamHandler.post_paths), 1)
         payload = json.loads(body)
         self.assertTrue(payload['success'])
-        self.assertEqual(payload['dispatch_boundary']['status_generation'], 8)
+        self.assertEqual(payload['dispatch_boundary'], 0)
 
     def test_followup_requires_origin_and_action_token(self):
         path = '/api/terminals/abc12345/messages'

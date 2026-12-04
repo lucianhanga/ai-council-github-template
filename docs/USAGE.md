@@ -64,7 +64,7 @@ The dashboard currently visualizes workflow stages, handoffs, gates, quality che
 
 Before a follow-up, choose **Ask**, **Guide**, or **Answer a verified provider prompt**. The dashboard re-checks the exact terminal session incarnation and current status generation before sending. Processing, stale, unknown, and unsupported states are not forwarded. Answer requires native `waiting_user_answer` evidence on Claude Code or Codex; Kimi currently has no verified native answer state.
 
-An accepted CAO response means **accepted, not yet observed**, not that the agent read or complied. Failed prechecks/refusals preserve the draft. Network and 5xx outcomes are uncertain: reconcile the run before explicitly retrying. The dashboard never auto-retries a follow-up.
+An accepted CAO response means **accepted, not yet observed**, not that the agent read or complied. CAO's nonnegative integer dispatch boundary `0` is valid. Failed prechecks/refusals preserve the draft. If a terminal ID is reused for a replacement run, an old draft is refused rather than rebound; copy it and reload before deliberately working with the new run. Network, unknown upstream, and 5xx outcomes are uncertain: reconcile the run before explicitly retrying. The dashboard never auto-retries a follow-up.
 
 ## Initialize OpenSpec
 
