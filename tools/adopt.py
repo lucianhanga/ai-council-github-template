@@ -3,7 +3,8 @@
 
 Usage: python3 tools/adopt.py /path/to/repo [--apply]
 Dry-run is default. Existing application code and custom configs are never overwritten.
-Only paths in MANAGED below are copied from the template.
+Only paths in MANAGED below are copied from the template. Obsolete files in
+REMOVED_MANAGED are deleted only when their hashes match the previous manifest.
 """
 from __future__ import annotations
 import argparse
@@ -22,12 +23,8 @@ MANAGED = (
     'infra/ai-council/cli-packages/package.json',
     'infra/ai-council/cli-packages/package-lock.json',
     'infra/ai-council/compose.yaml',
+    'infra/ai-council/cao-requirements.txt',
     '.devcontainer/devcontainer.json',
-    '.ai/cezar/config.json',
-    '.ai/cezar/workflows/build-cross-review.yaml',
-    '.ai/cezar/workflows/architecture-council.yaml',
-    '.ai/cezar/workflows/kimi-fast.yaml',
-    '.ai/cezar/workflows/three-model-council.yaml',
     '.ai/council/POLICY.md',
     '.ai/council/ci-setup.sh',
     '.ai/scripts/quality-gate.sh',
@@ -37,6 +34,11 @@ MANAGED = (
     '.kimi-code/agents/council-reviewer.md',
     'tools/sync_skills.py',
     'tools/adopt.py',
+    'tools/council_dashboard.py',
+    'tools/start_council.sh',
+    'tools/dashboard/index.html',
+    'tools/dashboard/style.css',
+    'tools/dashboard/app.js',
     'docs/BOOTSTRAP.md',
     '.agents/skills/implementation/SKILL.md',
     '.agents/skills/architecture-review/SKILL.md',
@@ -47,6 +49,13 @@ MANAGED = (
     '.ai/skills/implementation/SKILL.md',
     '.ai/skills/architecture-review/SKILL.md',
     '.ai/skills/adversarial-review/SKILL.md',
+)
+REMOVED_MANAGED = (
+    '.ai/cezar/config.json',
+    '.ai/cezar/workflows/build-cross-review.yaml',
+    '.ai/cezar/workflows/architecture-council.yaml',
+    '.ai/cezar/workflows/kimi-fast.yaml',
+    '.ai/cezar/workflows/three-model-council.yaml',
 )
 MANIFEST = '.ai/council/template-manifest.json'
 MARKERS = {
@@ -111,6 +120,16 @@ def main() -> int:
     conflict_count = 0
     changes = 0
     print(f'{"APPLY" if args.apply else "PREVIEW"}: {dest}')
+
+    for rel in REMOVED_MANAGED:
+        dp = safe_dest(dest, rel)
+        if not dp.is_file() or previous.get(rel) != sha(dp.read_bytes()):
+            continue
+        print(f'  REMOVE (obsolete, unmodified)                       {rel}')
+        if args.apply:
+            dp.unlink()
+        updated.pop(rel, None)
+        changes += 1
 
     for rel in MANAGED:
         sp = SRC / rel

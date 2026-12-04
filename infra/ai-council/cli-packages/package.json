@@ -13,7 +13,6 @@
     "@anthropic-ai/claude-code": "2.1.335",
     "@fission-ai/openspec": "2.3.0",
     "@moonshot-ai/kimi-code": "2.9.0",
-    "@open-mercato/cezar": "0.20.0",
     "@openai/codex": "0.173.0"
   }
 }

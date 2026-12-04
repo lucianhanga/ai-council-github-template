@@ -23,7 +23,7 @@ Run the same `adopt.py` command using the NEWER version of your skeleton. Only f
 - Each repo path has a unique Docker Compose project name (SHA-256-based), container, network, and named HOME volume.
 - A random loopback-only host port is used for each cockpit. `./ai-council url` prints it.
 - `docker compose down` keeps data; `./ai-council destroy` deletes auth/state volume with confirmation.
-- Cezar manages separate task worktrees inside the repo-specific runtime.
+- CAO manages separate task worktrees inside the repo-specific runtime; launcher shutdown never deletes them implicitly.
 - All three CLI logins live in the same container for that repository. It is **cross-repo** isolation, not per-provider credential isolation. Hardening requires separate workers per provider.
 - No Docker socket, other project bind mount or host HOME is made available in the container.
 - The root filesystem is read-only; `/tmp` is a bounded `nosuid,nodev` tmpfs, while the repository and per-repository home volume remain writable.

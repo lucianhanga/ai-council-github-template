@@ -2,7 +2,7 @@
 
 **One repository = one independent AI Council instance.** This project is a reusable skeleton for both **new GitHub repositories** (GitHub template repository) and **existing repositories** (non-destructive overlay).
 
-It includes three official coding CLIs (Claude Code, Codex, Kimi Code), Cezar workflow orchestration, portable skills, native review agents, isolated Docker Compose resources, a Dev Container, PR CI, and a safe copier/updater.
+It includes three official coding CLIs (Claude Code, Codex, Kimi Code), AWS Labs' CLI Agent Orchestrator (CAO), OpenSpec, portable skills, native review agents, isolated Docker Compose resources, a Dev Container, PR CI, and a safe copier/updater.
 
 ![Two repositories with independent AI Council containers, coding agents, persistent volumes, and a shared pull-request quality workflow](docs/images/ai-council-architecture.svg)
 
@@ -15,7 +15,7 @@ GitHub: YOUR_ORG/ai-council-template  (marked "Template repository")
   │
   ├── Use this template -> YOUR_ORG/app-one
   │     ├── isolated Compose project + network + home/login volume
-  │     ├── Cezar + Claude + Codex + Kimi
+  │     ├── CAO + Claude + Codex + Kimi
   │     ├── repo-specific agent instructions / skills / workflows
   │     ├── task worktrees + code reviews
   │     └── its own PRs, tests and GitHub ruleset
@@ -105,18 +105,13 @@ For Python use your project's own environment and tests, e.g. `python -m pytest 
 
 GitHub Settings → Rules → Rulesets: require a PR to `main`, required `quality-gate` CI status, resolved conversations, and disallow force pushes and branch deletion. For solo development, GitHub does not count approving your own PR as a required review; manually inspect and merge passing PRs. With another human reviewer, require that person's approval. Protect changes to CI, Compose permissions, quality checks and `.ai/council/project.json`.
 
-## Council workflows
+## Agent orchestration
 
-- `build-cross-review`: Kimi implements, Codex challenges, Kimi fixes, and quality checks gate completion.
-- `kimi-fast`: Kimi implements and retries failing checks without calling another provider.
-- `three-model-council`: Kimi implements and repairs, with separate Codex and Claude reviews.
-- `architecture-council`: Kimi proposes, Codex challenges, Claude critiques, and Kimi writes a draft decision for human approval.
+CAO supplies provider-specific execution, parallel tmux terminals, isolated worktrees, live output, and follow-up messages. The thin dashboard visualizes these terminals without becoming another source of truth. CAO is multi-provider, not infinitely extensible through Agent Plugins: new provider drivers require an upstream contribution or a maintained fork. CAO memory, fleet management, learning, and scheduled flows are intentionally disabled.
 
-Use Cezar's built-in **`review-council` graph** for true fresh parallel reviewers plus a judge and human decision gate; do not assume sequential workflow YAML establishes isolation or blind review.
+## OpenSpec with focused CAO execution
 
-## OpenSpec with focused Cezar execution
-
-The layers have deliberately small roles: GitHub tracks work and approvals, OpenSpec stores requirements and decisions, Cezar shows live execution and conversations, and Docker isolates each repository. The container includes pinned `@fission-ai/openspec` 2.3.0. Cezar runs in single-project mode with managers and automations disabled; the default OpenSpec `core` profile is intentional.
+The layers have deliberately small roles: GitHub tracks work and approvals, OpenSpec stores requirements and decisions, CAO executes and shows live agent activity, and Docker isolates each repository. The container includes pinned `@fission-ai/openspec` 2.3.0. CAO memory is disabled and the default OpenSpec `core` profile is intentional.
 
 Initialize OpenSpec once in each project after starting the updated container:
 
@@ -138,7 +133,7 @@ Use localStorage, with no backend or login. Include create, edit, delete,
 color selection, mobile layout and focused tests.
 ```
 
-After approving the planning artifacts, create two independent Cezar tasks:
+After approving the planning artifacts, create two independent CAO terminals:
 
 - **Storage:** implement only the approved note-storage tasks and tests; do not edit rendering files.
 - **UI:** implement only the approved wall rendering and responsive styling; do not edit storage files.
@@ -207,7 +202,7 @@ See [docs/BOOTSTRAP.md](docs/BOOTSTRAP.md). Docker builds, locked CLI installati
 
 ## Official references
 
-- Cezar: https://github.com/open-mercato/cezar
+- CAO: https://github.com/awslabs/cli-agent-orchestrator
 - GitHub template repositories: https://docs.github.com/en/repositories/creating-and-managing-repositories/creating-a-template-repository
 - Codex CLI: https://learn.chatgpt.com/docs/codex/cli
 - Claude Code: https://code.claude.com/docs/en/overview

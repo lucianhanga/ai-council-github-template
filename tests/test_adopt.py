@@ -1,4 +1,5 @@
 """Offline tests for non-destructive overlays; run `python3 -m unittest discover -s tests -v`."""
+import hashlib
 import json
 import pathlib
 import shutil
@@ -65,6 +66,23 @@ class AdoptionTests(unittest.TestCase):
         self.assertEqual(p.read_text(), 'my custom policy\n')
         self.assertIn('CONFLICT', r.stdout)
 
+    def test_obsolete_managed_file_is_removed_only_when_unmodified(self):
+        (self.dest / '.devcontainer/devcontainer.json').unlink()
+        self.assertEqual(self.run_adopt(True).returncode, 0)
+        relative = '.ai/cezar/workflows/kimi-fast.yaml'
+        legacy = self.dest / relative
+        legacy.parent.mkdir(parents=True, exist_ok=True)
+        legacy.write_text('legacy workflow\n')
+        manifest = self.dest / '.ai/council/template-manifest.json'
+        manifest.write_text(json.dumps({'schema': 1, 'files': {relative: hashlib.sha256(legacy.read_bytes()).hexdigest()}}))
+        customized = self.dest / '.ai/cezar/workflows/build-cross-review.yaml'
+        customized.parent.mkdir(parents=True, exist_ok=True)
+        customized.write_text('custom workflow\n')
+        result = self.run_adopt(True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(legacy.exists())
+        self.assertEqual(customized.read_text(), 'custom workflow\n')
+
     def test_manifest_tracks_managed_files_and_project_config_stays_private(self):
         (self.dest / '.devcontainer/devcontainer.json').unlink()
         self.assertEqual(self.run_adopt(True).returncode, 0)
@@ -74,58 +92,17 @@ class AdoptionTests(unittest.TestCase):
         self.assertEqual(json.loads(cfg.read_text())['test_command'], 'npm test')
         m = json.loads((self.dest / '.ai/council/template-manifest.json').read_text())
         self.assertEqual(m.get('source'), str(TEMPLATE.resolve()))
-        self.assertIn('.ai/cezar/workflows/build-cross-review.yaml', m['files'])
-        for workflow in ('kimi-fast.yaml', 'three-model-council.yaml'):
-            relative = f'.ai/cezar/workflows/{workflow}'
+        self.assertIn('tools/council_dashboard.py', m['files'])
+        for workflow in ('app.js', 'index.html'):
+            relative = f'tools/dashboard/{workflow}'
             self.assertIn(relative, m['files'])
             self.assertTrue((self.dest / relative).is_file())
 
 
-def workflow_runners(path):
-    runners = []
-    step_id = None
-    for line in path.read_text().splitlines():
-        stripped = line.strip()
-        if stripped.startswith('- id: '):
-            step_id = stripped.removeprefix('- id: ')
-        elif stripped.startswith('runner: ') and step_id is not None:
-            runners.append((step_id, stripped.removeprefix('runner: ')))
-            step_id = None
-    return runners
-
-
-class KimiFirstWorkflowTests(unittest.TestCase):
-    def test_default_runner_is_kimi(self):
-        config = json.loads((TEMPLATE / '.ai/cezar/config.json').read_text())
-        self.assertEqual(config['defaultRunner'], 'kimi')
-
-    def test_workflows_assign_implementation_and_repairs_to_kimi(self):
-        expected = {
-            'build-cross-review.yaml': [
-                ('implement', 'kimi'),
-                ('codex-review', 'codex'),
-                ('address', 'kimi'),
-            ],
-            'kimi-fast.yaml': [('implement', 'kimi')],
-            'three-model-council.yaml': [
-                ('implement', 'kimi'),
-                ('codex-review', 'codex'),
-                ('claude-review', 'claude'),
-                ('address', 'kimi'),
-            ],
-            'architecture-council.yaml': [
-                ('kimi-proposal', 'kimi'),
-                ('codex-challenge', 'codex'),
-                ('claude-challenge', 'claude'),
-                ('kimi-synthesis', 'kimi'),
-            ],
-        }
-        for filename, expected_runners in expected.items():
-            with self.subTest(workflow=filename):
-                path = TEMPLATE / '.ai/cezar/workflows' / filename
-                if not path.is_file():
-                    self.fail(f'Missing workflow: {filename}')
-                self.assertEqual(workflow_runners(path), expected_runners)
+class OpenSpecTests(unittest.TestCase):
+    def test_openspec_is_pinned(self):
+        package = json.loads((TEMPLATE / 'infra/ai-council/cli-packages/package.json').read_text())
+        self.assertEqual(package['dependencies']['@fission-ai/openspec'], '2.3.0')
 
 
 if __name__ == '__main__':
