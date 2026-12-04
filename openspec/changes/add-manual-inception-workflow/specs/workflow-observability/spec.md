@@ -1,0 +1,43 @@
+# Spec Delta
+
+## Purpose
+
+Gives the operator one accessible, read-only workflow view of stages, CAO activity, handoffs, decision gates, and quality checks without creating another source of truth.
+
+## ADDED Requirements
+
+### Requirement: Validated workflow read model
+
+The system SHALL store visualization state in a versioned JSON manifest containing stage, handoff, gate, and quality-check references. Validation SHALL reject invalid transitions, self-links, dependency cycles, missing artifact references, and stale approval revisions.
+
+#### Scenario: Reject an invalid manifest
+
+- **WHEN** a manifest contains a dependency cycle or an approval hash that no longer matches its artifact
+- **THEN** validation fails with an actionable error and the dashboard does not present that state as approved
+
+### Requirement: Complete workflow visualization
+
+The dashboard SHALL display all manifest stages and their owners, artifacts, revisions, CAO session references, handoffs, decision gates, and quality checks. It SHALL also display current CAO terminal provider, model, status, worktree, and latest available output.
+
+#### Scenario: Inspect an implementation agent
+
+- **WHEN** an operator expands a CAO terminal node
+- **THEN** the node shows its current status, worktree, latest text output, and protected follow-up form
+
+### Requirement: Honest and confined presentation
+
+The dashboard SHALL render agent output as text, expose stale/error/truncated states, and SHALL NOT infer approval from artifact presence or successful agent completion. It SHALL NOT serve arbitrary repository files.
+
+#### Scenario: Unavailable or incomplete output
+
+- **WHEN** CAO output is unavailable, stale, or truncated
+- **THEN** the dashboard displays that condition instead of claiming a complete successful result
+
+### Requirement: Existing interaction and security controls
+
+The dashboard SHALL preserve the existing CAO bearer authentication, loopback Host/Origin checks, action-token validation, bounded proxy requests, and follow-up message behavior. It SHALL NOT add terminal/session deletion controls.
+
+#### Scenario: Protected follow-up
+
+- **WHEN** an operator submits a follow-up through an expanded terminal node
+- **THEN** the existing protected proxy delivers it to the selected CAO terminal without exposing the token
