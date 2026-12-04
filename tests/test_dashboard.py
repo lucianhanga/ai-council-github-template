@@ -84,7 +84,10 @@ class DashboardTests(unittest.TestCase):
             with urllib.request.urlopen(request, timeout=5) as response:
                 return response.status, response.read()
         except urllib.error.HTTPError as error:
-            return error.code, error.read()
+            try:
+                return error.code, error.read()
+            finally:
+                error.close()
 
     def test_normalize_terminal_preserves_activity_fields(self):
         terminal = normalize_terminal({
@@ -124,6 +127,39 @@ class DashboardTests(unittest.TestCase):
         finally:
             path.write_bytes(original)
 
+    def test_workflow_endpoint_returns_404_when_missing(self):
+        path = self.workflow_root / '.ai/council/workflow.json'
+        saved = path.with_suffix('.saved')
+        path.rename(saved)
+        try:
+            self.assertEqual(self.request('/api/workflow')[0], 404)
+        finally:
+            saved.rename(path)
+
+    def test_workflow_endpoint_rejects_nested_schema_errors(self):
+        path = self.workflow_root / '.ai/council/workflow.json'
+        original = path.read_bytes()
+        path.write_text(json.dumps({
+            'schema': 1,
+            'project': {'name': 'demo', 'issue': None, 'change': 'demo'},
+            'stages': [], 'handoffs': [{}], 'gates': [], 'checks': [],
+        }))
+        try:
+            status, body = self.request('/api/workflow')
+            self.assertEqual(status, 422)
+            self.assertIn('missing field', json.loads(body)['details'][0])
+        finally:
+            path.write_bytes(original)
+
+    def test_workflow_endpoint_rejects_oversize_manifest(self):
+        path = self.workflow_root / '.ai/council/workflow.json'
+        original = path.read_bytes()
+        path.write_bytes(b' ' * (1024 * 1024 + 1))
+        try:
+            self.assertEqual(self.request('/api/workflow')[0], 413)
+        finally:
+            path.write_bytes(original)
+
     def test_health_and_terminal_routes_proxy_with_upstream_auth(self):
         self.assertEqual(self.request('/api/health')[0], 200)
         self.assertEqual(self.request('/api/terminals/abc12345')[0], 200)
@@ -136,6 +172,7 @@ class DashboardTests(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError) as caught:
             urllib.request.urlopen(request, timeout=5)
         self.assertEqual(caught.exception.code, 405)
+        caught.exception.close()
 
     def test_followup_requires_origin_and_action_token(self):
         path = '/api/terminals/abc12345/messages'
@@ -145,6 +182,7 @@ class DashboardTests(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError) as caught:
             urllib.request.urlopen(request, timeout=5)
         self.assertEqual(caught.exception.code, 403)
+        caught.exception.close()
 
     def test_host_header_is_required(self):
         status, _ = self.request('/api/health', {'Host': 'example.com'})

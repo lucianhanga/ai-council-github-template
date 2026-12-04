@@ -37,9 +37,9 @@ Alternatives considered:
 
 ### Thin workflow utility
 
-Use `tools/council_workflow.py` for `validate`, `set-stage`, `record-gate`, `handoff`, and `record-check` utility actions. It validates paths, transitions, hashes, and references and writes the manifest atomically. It does not launch agents or publish GitHub changes.
+Use `tools/council_workflow.py` for `validate`, `set-stage`, `record-gate`, `handoff`, and `record-check` utility actions. It applies the JSON Schema contract before semantic validation, validates paths, transitions, hashes, and references, and writes the manifest atomically. Manifest and approved-artifact reads are each bounded to 1 MiB. It does not launch agents or publish GitHub changes.
 
-Approval records include gate ID, artifact, exact commit or SHA-256 content hash, decision, approver, and timestamp. `validate` recomputes referenced content hashes and marks changed approvals stale. Utility actions fail closed on invalid input or stale dependencies.
+Approval records include gate ID, artifact, exact commit or SHA-256 content hash, decision, approver, and timestamp. `validate` recomputes referenced content hashes and marks changed approvals stale. Handoffs must reference an existing artifact at a matching approved hash. Renewing a gate after an edit rebinds existing handoffs for that artifact to the renewed hash so approval repair cannot deadlock. Utility actions fail closed on invalid input or stale dependencies and leave invalid mutations unwritten.
 
 ### Confined dashboard endpoint
 

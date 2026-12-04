@@ -26,6 +26,13 @@ class WorkflowValidationTests(unittest.TestCase):
         path.write_text(json.dumps(self.manifest))
         return path
 
+    def run_cli(self, *args):
+        return subprocess.run(
+            [sys.executable, str(SCRIPT), '--root', str(self.root), *args],
+            capture_output=True,
+            text=True,
+        )
+
     def test_default_manifest_is_valid(self):
         self.write_manifest()
         self.assertEqual(validate_manifest(self.root), [])
@@ -74,7 +81,7 @@ class WorkflowValidationTests(unittest.TestCase):
                 self.manifest[collection] = [None]
                 self.write_manifest()
                 self.assertIn(
-                    f'{collection} entries must be objects',
+                    f'workflow.{collection}[0]: expected object',
                     validate_manifest(self.root),
                 )
 
@@ -82,10 +89,10 @@ class WorkflowValidationTests(unittest.TestCase):
         self.manifest['stages'][0]['artifacts'] = 'docs/product/vision.md'
         self.manifest['stages'][0]['dependsOn'] = 'D1'
         self.write_manifest()
-        self.assertIn(
-            'Stage D0 artifacts and dependsOn must be arrays',
-            validate_manifest(self.root),
-        )
+        self.assertEqual(validate_manifest(self.root), [
+            'workflow.stages[0].artifacts: expected array',
+            'workflow.stages[0].dependsOn: expected array',
+        ])
 
     def test_cli_initializes_and_records_exact_approval(self):
         artifact = self.root / 'docs/product/vision.md'
@@ -150,6 +157,174 @@ class WorkflowValidationTests(unittest.TestCase):
         check = json.loads((self.root / '.ai/council/workflow.json').read_text())['checks'][0]
         self.assertEqual(check['status'], 'not-run')
         self.assertEqual(check['revision'], '')
+
+    def test_rejects_nested_malformed_manifests(self):
+        cases = (
+            ('handoff missing endpoints', {'handoffs': [{}]}),
+            ('null artifact', {'stages': [dict(default_manifest(self.root)['stages'][0], artifacts=[None])]}),
+            ('array status', {'stages': [dict(default_manifest(self.root)['stages'][0], status=[])]}),
+        )
+        for name, changes in cases:
+            with self.subTest(name=name):
+                self.manifest = default_manifest(self.root)
+                self.manifest.update(changes)
+                self.write_manifest()
+                self.assertTrue(validate_manifest(self.root))
+
+    def test_enforces_schema_and_project_shape(self):
+        for changes in ({'schema': 999}, {'project': None}, {'undeclared': True}):
+            with self.subTest(changes=changes):
+                self.manifest = default_manifest(self.root)
+                self.manifest.update(changes)
+                self.write_manifest()
+                self.assertTrue(validate_manifest(self.root))
+
+    def test_rejects_stage_dependency_cycle(self):
+        self.manifest['stages'][0]['dependsOn'] = ['D1']
+        self.manifest['stages'][1]['dependsOn'] = ['D0']
+        self.write_manifest()
+        self.assertIn('Stage dependencies contain a cycle', validate_manifest(self.root))
+
+    def test_rejects_unknown_and_duplicate_gate_ids(self):
+        for gates in (
+            [dict(self.manifest['gates'][0], id='G9')],
+            [dict(self.manifest['gates'][0]), dict(self.manifest['gates'][0])],
+        ):
+            with self.subTest(gates=gates):
+                self.manifest['gates'] = gates
+                self.write_manifest()
+                self.assertTrue(validate_manifest(self.root))
+
+    def test_cli_rejects_invalid_transition_without_write(self):
+        self.assertEqual(self.run_cli('init', '--change', 'add-demo').returncode, 0)
+        before = (self.root / '.ai/council/workflow.json').read_bytes()
+        result = self.run_cli('set-stage', 'D0', '--status', 'done')
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('transition', result.stderr.lower())
+        self.assertEqual((self.root / '.ai/council/workflow.json').read_bytes(), before)
+
+    def test_done_stage_requires_approved_gate(self):
+        artifact = self.root / 'docs/product/vision.md'
+        artifact.parent.mkdir(parents=True)
+        artifact.write_text('vision\n')
+        self.manifest['stages'][0]['status'] = 'done'
+        self.manifest['stages'][1]['status'] = 'in-progress'
+        self.write_manifest()
+        result = self.run_cli('set-stage', 'D1', '--status', 'done')
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('G1', result.stderr)
+        approved = self.run_cli(
+            'record-gate', 'G1', '--artifact', 'docs/product/vision.md',
+            '--decision', 'approved', '--approver', 'human',
+        )
+        self.assertEqual(approved.returncode, 0, approved.stdout + approved.stderr)
+        done = self.run_cli('set-stage', 'D1', '--status', 'done')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def test_handoff_requires_approved_existing_artifact_and_content_revision(self):
+        self.assertEqual(self.run_cli('init', '--change', 'add-demo').returncode, 0)
+        missing = self.run_cli(
+            'handoff', 'D1', 'D2', '--artifact', 'docs/product/vision.md', '--reason', 'missing',
+        )
+        self.assertNotEqual(missing.returncode, 0, missing.stdout + missing.stderr)
+        artifact = self.root / 'docs/product/vision.md'
+        artifact.parent.mkdir(parents=True)
+        artifact.write_text('approved vision\n')
+        pending = self.run_cli(
+            'handoff', 'D1', 'D2', '--artifact', 'docs/product/vision.md', '--reason', 'pending',
+        )
+        self.assertNotEqual(pending.returncode, 0, pending.stdout + pending.stderr)
+        approved = self.run_cli(
+            'record-gate', 'G1', '--artifact', 'docs/product/vision.md',
+            '--decision', 'approved', '--approver', 'human',
+        )
+        self.assertEqual(approved.returncode, 0, approved.stdout + approved.stderr)
+        handoff = self.run_cli(
+            'handoff', 'D1', 'D2', '--artifact', 'docs/product/vision.md', '--reason', 'approved',
+        )
+        self.assertEqual(handoff.returncode, 0, handoff.stdout + handoff.stderr)
+        data = json.loads((self.root / '.ai/council/workflow.json').read_text())
+        self.assertEqual(data['handoffs'][0]['revision'], hashlib.sha256(artifact.read_bytes()).hexdigest())
+
+    def test_gate_reapproval_rebinds_existing_handoff(self):
+        artifact = self.root / 'docs/product/vision.md'
+        artifact.parent.mkdir(parents=True)
+        artifact.write_text('version one\n')
+        self.assertEqual(self.run_cli('init', '--change', 'add-demo').returncode, 0)
+        self.assertEqual(self.run_cli(
+            'record-gate', 'G1', '--artifact', 'docs/product/vision.md',
+            '--decision', 'approved', '--approver', 'human',
+        ).returncode, 0)
+        self.assertEqual(self.run_cli(
+            'handoff', 'D1', 'D2', '--artifact', 'docs/product/vision.md', '--reason', 'approved',
+        ).returncode, 0)
+        artifact.write_text('version two\n')
+        self.assertTrue(validate_manifest(self.root))
+        renewed = self.run_cli(
+            'record-gate', 'G1', '--artifact', 'docs/product/vision.md',
+            '--decision', 'approved', '--approver', 'human',
+        )
+        self.assertEqual(renewed.returncode, 0, renewed.stdout + renewed.stderr)
+        data = json.loads((self.root / '.ai/council/workflow.json').read_text())
+        self.assertEqual(data['handoffs'][0]['revision'], hashlib.sha256(b'version two\n').hexdigest())
+        self.assertEqual(validate_manifest(self.root), [])
+
+    def test_architecture_done_requires_approved_handoff(self):
+        for relative in ('docs/product/vision.md', 'docs/architecture/blueprint.md'):
+            path = self.root / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f'{relative}\n')
+        commands = [
+            ('init', '--change', 'add-demo'),
+            ('set-stage', 'D0', '--status', 'in-progress'),
+            ('set-stage', 'D0', '--status', 'done'),
+            ('set-stage', 'D1', '--status', 'in-progress'),
+            ('record-gate', 'G1', '--artifact', 'docs/product/vision.md', '--decision', 'approved', '--approver', 'human'),
+            ('set-stage', 'D1', '--status', 'done'),
+            ('set-stage', 'D2', '--status', 'in-progress'),
+            ('record-gate', 'G2', '--artifact', 'docs/architecture/blueprint.md', '--decision', 'approved', '--approver', 'human'),
+        ]
+        for command in commands:
+            result = self.run_cli(*command)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        blocked = self.run_cli('set-stage', 'D2', '--status', 'done')
+        self.assertNotEqual(blocked.returncode, 0, blocked.stdout + blocked.stderr)
+        self.assertIn('handoff', blocked.stderr.lower())
+        self.assertEqual(self.run_cli(
+            'handoff', 'D1', 'D2', '--artifact', 'docs/product/vision.md', '--reason', 'approved',
+        ).returncode, 0)
+        done = self.run_cli('set-stage', 'D2', '--status', 'done')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def test_manifest_parent_symlink_is_rejected(self):
+        outside = self.root / 'outside'
+        outside.mkdir()
+        (self.root / '.ai').symlink_to(outside, target_is_directory=True)
+        result = self.run_cli('init', '--change', 'add-demo')
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('symlink', result.stderr.lower())
+        self.assertFalse((outside / 'council/workflow.json').exists())
+
+    def test_approved_artifact_size_is_bounded(self):
+        artifact = self.root / 'docs/product/vision.md'
+        artifact.parent.mkdir(parents=True)
+        artifact.write_bytes(b'x' * (1024 * 1024 + 1))
+        self.manifest['gates'][0].update({
+            'status': 'approved', 'artifact': 'docs/product/vision.md',
+            'revision': hashlib.sha256(artifact.read_bytes()).hexdigest(),
+            'decision': 'approved', 'approver': 'human', 'decidedAt': '2026-12-04T00:00:00Z',
+        })
+        self.write_manifest()
+        self.assertIn('too large', '\n'.join(validate_manifest(self.root)).lower())
+
+    def test_cli_rejects_malformed_existing_manifest_without_write(self):
+        self.manifest['gates'] = [None]
+        self.write_manifest()
+        before = (self.root / '.ai/council/workflow.json').read_bytes()
+        result = self.run_cli('set-stage', 'D0', '--status', 'ready')
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn('Traceback', result.stderr)
+        self.assertEqual((self.root / '.ai/council/workflow.json').read_bytes(), before)
 
 
 if __name__ == '__main__':

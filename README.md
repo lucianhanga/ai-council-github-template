@@ -162,7 +162,11 @@ python3 tools/council_workflow.py record-check quality-gate --status passed --co
 python3 tools/council_workflow.py validate
 ```
 
-The dashboard renders every manifest stage, handoff, gate, and quality check alongside live CAO terminals. Gate approval is bound to the current artifact hash; later edits make it stale. The dashboard does not infer approval or serve arbitrary repository files.
+The dashboard renders every manifest stage, handoff, gate, and quality check alongside live CAO terminals. Workflow rendering also works when CAO is unavailable. Validation errors include actionable details; after a successful render, the dashboard labels old nodes as `last valid` rather than presenting them as current.
+
+Gate approval is bound to the current artifact SHA-256; later edits make it stale. Handoffs require an existing artifact and a matching approved content hash. Re-approving an edited artifact also rebinds its existing handoffs to the newly approved hash. Stage transitions are explicit: D1/D2 completion requires G1/G2 approval, and D2 also requires the D1 → D2 handoff. Later stages use G3–G5 as recorded in the utility.
+
+The schema and manifest paths are confined to the project, IDs and dependency graphs are validated, and manifests and approved artifacts are each limited to 1 MiB. The dashboard does not infer approval or serve arbitrary repository files.
 
 Shared templates and role guidance live under `.ai/council/`; generated product, architecture, OpenSpec, and workflow state documents are project-owned and survive template updates.
 

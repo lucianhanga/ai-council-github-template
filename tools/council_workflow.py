@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
 import tempfile
@@ -29,6 +30,21 @@ GATES = (
 STAGE_STATUSES = {'not-started', 'ready', 'in-progress', 'blocked', 'waiting-approval', 'done', 'stale', 'failed'}
 GATE_STATUSES = {'pending', 'approved', 'rejected', 'stale', 'blocked'}
 CHECK_STATUSES = {'not-run', 'running', 'passed', 'failed', 'stale'}
+MAX_MANIFEST_BYTES = 1024 * 1024
+MAX_ARTIFACT_BYTES = 1024 * 1024
+SCHEMA_PATH = pathlib.Path(__file__).resolve().parents[1] / '.ai/council/workflow.schema.json'
+STAGE_GATES = {'D1': 'G1', 'D2': 'G2', 'D4': 'G3', 'D5': 'G4', 'D6': 'G5'}
+HANDOFF_GATES = {('D1', 'D2'): 'G1', ('D2', 'D3'): 'G2'}
+ALLOWED_TRANSITIONS = {
+    'not-started': {'ready', 'in-progress', 'blocked'},
+    'ready': {'not-started', 'in-progress', 'blocked'},
+    'in-progress': {'ready', 'waiting-approval', 'blocked', 'failed', 'done'},
+    'blocked': {'ready', 'in-progress', 'failed'},
+    'waiting-approval': {'in-progress', 'blocked', 'done', 'stale'},
+    'failed': {'ready', 'in-progress', 'blocked'},
+    'stale': {'ready', 'in-progress', 'blocked'},
+    'done': {'in-progress', 'stale'},
+}
 
 
 def default_manifest(root):
@@ -61,7 +77,7 @@ def default_manifest(root):
 
 
 def manifest_path(root):
-    return pathlib.Path(root).resolve() / '.ai/council/workflow.json'
+    return safe_path(root, '.ai/council/workflow.json')
 
 
 def safe_path(root, value):
@@ -82,11 +98,17 @@ def safe_path(root, value):
     return resolved
 
 
+class ManifestTooLargeError(ValueError):
+    pass
+
+
 def load_manifest(root):
     path = manifest_path(root)
-    if path.stat().st_size > 1024 * 1024:
-        raise ValueError('Workflow manifest is too large')
-    data = json.loads(path.read_text())
+    with path.open('rb') as source:
+        body = source.read(MAX_MANIFEST_BYTES + 1)
+    if len(body) > MAX_MANIFEST_BYTES:
+        raise ManifestTooLargeError('Workflow manifest is too large')
+    data = json.loads(body)
     if not isinstance(data, dict):
         raise ValueError('Workflow manifest must be a JSON object')
     return data
@@ -95,6 +117,7 @@ def load_manifest(root):
 def write_manifest(root, data):
     path = manifest_path(root)
     path.parent.mkdir(parents=True, exist_ok=True)
+    path = manifest_path(root)
     with tempfile.NamedTemporaryFile('w', dir=path.parent, delete=False) as temporary:
         json.dump(data, temporary, indent=2, sort_keys=True)
         temporary.write('\n')
@@ -126,96 +149,166 @@ def _cycle(items):
     return any(visit(node) for node in edges)
 
 
+def _matches_type(value, expected):
+    return {
+        'object': isinstance(value, dict),
+        'array': isinstance(value, list),
+        'string': isinstance(value, str),
+        'null': value is None,
+    }.get(expected, True)
+
+
+def _schema_errors(value, rule, document, path='workflow'):
+    if '$ref' in rule:
+        target = document
+        for part in rule['$ref'].removeprefix('#/').split('/'):
+            target = target[part]
+        return _schema_errors(value, target, document, path)
+    expected = rule.get('type')
+    if expected:
+        allowed = expected if isinstance(expected, list) else [expected]
+        if not any(_matches_type(value, item) for item in allowed):
+            return [f'{path}: expected {" or ".join(allowed)}']
+    errors = []
+    if 'const' in rule and (type(value) is not type(rule['const']) or value != rule['const']):
+        errors.append(f'{path}: expected {rule["const"]!r}')
+    if 'enum' in rule and value not in rule['enum']:
+        errors.append(f'{path}: invalid value {value!r}')
+    if isinstance(value, str):
+        if len(value) < rule.get('minLength', 0):
+            errors.append(f'{path}: must not be empty')
+        if 'pattern' in rule and not re.search(rule['pattern'], value):
+            errors.append(f'{path}: invalid identifier {value!r}')
+    if isinstance(value, list):
+        if len(value) < rule.get('minItems', 0) or len(value) > rule.get('maxItems', len(value)):
+            errors.append(f'{path}: invalid item count {len(value)}')
+        if 'items' in rule:
+            for index, item in enumerate(value):
+                errors.extend(_schema_errors(item, rule['items'], document, f'{path}[{index}]'))
+    if isinstance(value, dict):
+        for key in rule.get('required', []):
+            if key not in value:
+                errors.append(f'{path}: missing field {key}')
+        properties = rule.get('properties', {})
+        if rule.get('additionalProperties') is False:
+            for key in sorted(set(value) - set(properties)):
+                errors.append(f'{path}: undeclared field {key}')
+        for key, child in properties.items():
+            if key in value:
+                errors.extend(_schema_errors(value[key], child, document, f'{path}.{key}'))
+    return errors
+
+
+def artifact_digest(path):
+    digest = hashlib.sha256()
+    size = 0
+    with path.open('rb') as source:
+        while chunk := source.read(64 * 1024):
+            size += len(chunk)
+            if size > MAX_ARTIFACT_BYTES:
+                raise ValueError(f'Artifact is too large (maximum {MAX_ARTIFACT_BYTES} bytes): {path.name}')
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def validate_manifest(root, data=None):
     root = pathlib.Path(root).resolve()
     try:
         if data is None:
             data = load_manifest(root)
+        schema = json.loads(SCHEMA_PATH.read_bytes())
     except (OSError, ValueError, json.JSONDecodeError) as error:
         return [f'Cannot read workflow manifest: {error}']
-    errors = []
-    for key in ('schema', 'project', 'stages', 'handoffs', 'gates', 'checks'):
-        if key not in data:
-            errors.append(f'Missing workflow field: {key}')
+    errors = _schema_errors(data, schema, schema)
     if errors:
         return errors
     stages = data['stages']
     gates = data['gates']
     checks = data['checks']
     handoffs = data['handoffs']
-    if not isinstance(stages, list) or not isinstance(gates, list) or not isinstance(checks, list) or not isinstance(handoffs, list):
-        return ['Stages, gates, checks, and handoffs must be arrays']
-    for name, items in (('stages', stages), ('handoffs', handoffs), ('gates', gates), ('checks', checks)):
-        if any(not isinstance(item, dict) for item in items):
-            errors.append(f'{name} entries must be objects')
-    stage_map = {stage.get('id'): stage for stage in stages if isinstance(stage, dict)}
+    stage_map = {stage['id']: stage for stage in stages}
+    gate_map = {gate['id']: gate for gate in gates}
     if len(stage_map) != len(stages):
-        errors.append('Stage IDs must be unique objects')
+        errors.append('Stage IDs must be unique')
+    if len(gate_map) != len(gates):
+        errors.append('Gate IDs must be unique')
+    if len({check['id'] for check in checks}) != len(checks):
+        errors.append('Check IDs must be unique')
+    handoff_keys = [(item['from'], item['to'], item['artifact']) for item in handoffs]
+    if len(set(handoff_keys)) != len(handoff_keys):
+        errors.append('Handoffs must be unique')
     for stage in stages:
-        if not isinstance(stage, dict):
-            continue
-        if stage.get('status') not in STAGE_STATUSES:
-            errors.append(f"Invalid stage status: {stage.get('status')}")
-        artifacts = stage.get('artifacts', [])
-        dependencies = stage.get('dependsOn', [])
-        if not isinstance(artifacts, list) or not isinstance(dependencies, list):
-            errors.append(f"Stage {stage.get('id')} artifacts and dependsOn must be arrays")
-            continue
-        for artifact in artifacts:
+        for artifact in stage['artifacts']:
             try:
-                safe_path(root, artifact)
+                path = safe_path(root, artifact)
+                if stage['status'] == 'done' and not path.is_file():
+                    errors.append(f'Done stage {stage["id"]} artifact is missing: {artifact}')
             except ValueError as error:
                 errors.append(str(error))
-        for dependency in dependencies:
-            if dependency == stage.get('id'):
-                errors.append(f"Stage {stage.get('id')} depends on itself")
+        for dependency in stage['dependsOn']:
+            if dependency == stage['id']:
+                errors.append(f'Stage {stage["id"]} depends on itself')
             elif dependency not in stage_map:
-                errors.append(f"Stage {stage.get('id')} depends on unknown stage {dependency}")
-            elif stage.get('status') == 'done' and stage_map[dependency].get('status') != 'done':
-                errors.append(f"Stage {stage.get('id')} is done before dependency {dependency}")
+                errors.append(f'Stage {stage["id"]} depends on unknown stage {dependency}')
+            elif stage['status'] == 'done' and stage_map[dependency]['status'] != 'done':
+                errors.append(f'Stage {stage["id"]} is done before dependency {dependency}')
+        gate_id = STAGE_GATES.get(stage['id'])
+        if stage['status'] == 'done' and gate_id and gate_map.get(gate_id, {}).get('status') != 'approved':
+            errors.append(f'Stage {stage["id"]} cannot be done before {gate_id} approval')
+        if stage['status'] == 'done' and stage['id'] == 'D2' and not any(
+            handoff['from'] == 'D1' and handoff['to'] == 'D2' for handoff in handoffs
+        ):
+            errors.append('Stage D2 cannot be done without the approved D1 -> D2 handoff')
+    dependency_edges = [
+        {'from': dependency, 'to': stage['id']}
+        for stage in stages for dependency in stage['dependsOn'] if dependency in stage_map
+    ]
+    if _cycle(dependency_edges):
+        errors.append('Stage dependencies contain a cycle')
     for handoff in handoffs:
-        if not isinstance(handoff, dict):
-            continue
-        source = handoff.get('from')
-        target = handoff.get('to')
+        source = handoff['from']
+        target = handoff['to']
         if source == target:
             errors.append(f'Handoff from {source} to itself is not allowed')
         if source not in stage_map or target not in stage_map:
             errors.append(f'Handoff references unknown stage: {source} -> {target}')
         try:
-            safe_path(root, handoff.get('artifact', ''))
+            path = safe_path(root, handoff['artifact'])
+            if not path.is_file():
+                raise ValueError(f'Handoff artifact is missing: {handoff["artifact"]}')
+            current = artifact_digest(path)
+            if current != handoff['revision']:
+                errors.append(f'Handoff revision is stale for {source} -> {target}: {handoff["artifact"]}')
+            required_gate = HANDOFF_GATES.get((source, target))
+            approved = [
+                gate for gate in gates
+                if gate['status'] == 'approved' and gate['artifact'] == handoff['artifact']
+                and gate['revision'] == current and (required_gate is None or gate['id'] == required_gate)
+            ]
+            if not approved:
+                errors.append(f'Handoff {source} -> {target} lacks a matching approved artifact revision')
         except ValueError as error:
             errors.append(str(error))
-    if _cycle([handoff for handoff in handoffs if isinstance(handoff, dict)]):
+    if _cycle(handoffs):
         errors.append('Handoffs contain a cycle')
     for gate in gates:
-        if not isinstance(gate, dict):
+        if gate['status'] != 'approved':
             continue
-        if gate.get('status') not in GATE_STATUSES:
-            errors.append(f"Invalid gate status: {gate.get('status')}")
-        if gate.get('status') != 'approved':
-            continue
-        artifact = gate.get('artifact', '')
+        artifact = gate['artifact']
         try:
             path = safe_path(root, artifact)
+            if not path.is_file():
+                raise ValueError(f'Approved artifact is missing for {gate["id"]}: {artifact}')
+            current = artifact_digest(path)
+            if current != gate['revision']:
+                errors.append(f'Approval is stale for {gate["id"]}: {artifact}')
         except ValueError as error:
             errors.append(str(error))
-            continue
-        if not path.is_file():
-            errors.append(f'Approved artifact is missing for {gate.get("id")}: {artifact}')
-            continue
-        current = hashlib.sha256(path.read_bytes()).hexdigest()
-        if current != gate.get('revision'):
-            errors.append(f'Approval is stale for {gate.get("id")}: {artifact}')
-        if gate.get('decision') != 'approved' or not gate.get('approver') or not gate.get('decidedAt'):
-            errors.append(f'Approved gate {gate.get("id")} lacks decision metadata')
+        if gate['decision'] != 'approved' or not gate['approver'] or not gate['decidedAt']:
+            errors.append(f'Approved gate {gate["id"]} lacks decision metadata')
     for check in checks:
-        if not isinstance(check, dict):
-            continue
-        if check.get('status') not in CHECK_STATUSES:
-            errors.append(f"Invalid check status: {check.get('status')}")
-        if check.get('status') == 'passed' and not check.get('revision'):
-            errors.append(f'Passed check {check.get("id")} lacks a revision')
+        if check['status'] == 'passed' and not check['revision']:
+            errors.append(f'Passed check {check["id"]} lacks a revision')
     return errors
 
 
@@ -265,13 +358,27 @@ def main():
             path = manifest_path(root)
             if path.exists():
                 raise ValueError('Workflow manifest already exists')
-            write_manifest(root, default_manifest(root))
+            data = default_manifest(root)
+            errors = validate_manifest(root, data)
+            if errors:
+                raise ValueError('\n'.join(errors))
+            write_manifest(root, data)
             _find(load_manifest(root)['stages'], 'D0')
             print(path)
             return 0
         data = load_manifest(root)
+        errors = validate_manifest(root, data)
+        if errors and args.command not in ('record-gate', 'handoff'):
+            raise ValueError('\n'.join(errors))
+        if args.command in ('record-gate', 'handoff'):
+            schema = json.loads(SCHEMA_PATH.read_bytes())
+            structural_errors = _schema_errors(data, schema, schema)
+            if structural_errors:
+                raise ValueError('\n'.join(structural_errors))
         if args.command == 'set-stage':
             stage = _find(data['stages'], args.id)
+            if args.status != stage['status'] and args.status not in ALLOWED_TRANSITIONS[stage['status']]:
+                raise ValueError(f'Invalid stage transition for {args.id}: {stage["status"]} -> {args.status}')
             stage['status'] = args.status
             if args.owner:
                 stage['owner'] = args.owner
@@ -287,25 +394,45 @@ def main():
             path = safe_path(root, args.artifact)
             if not path.is_file():
                 raise ValueError(f'Gate artifact does not exist: {args.artifact}')
+            revision = artifact_digest(path)
             gate.update({
                 'artifact': args.artifact,
                 'status': args.decision,
                 'decision': args.decision,
                 'approver': args.approver,
                 'decidedAt': datetime.now(timezone.utc).isoformat(),
-                'revision': hashlib.sha256(path.read_bytes()).hexdigest(),
+                'revision': revision,
             })
+            if args.decision == 'approved':
+                for handoff in data['handoffs']:
+                    if handoff['artifact'] == args.artifact:
+                        handoff['revision'] = revision
         elif args.command == 'handoff':
             _find(data['stages'], args.source)
             _find(data['stages'], args.target)
-            safe_path(root, args.artifact)
-            data['handoffs'].append({
+            path = safe_path(root, args.artifact)
+            if not path.is_file():
+                raise ValueError(f'Handoff artifact does not exist: {args.artifact}')
+            revision = artifact_digest(path)
+            required_gate = HANDOFF_GATES.get((args.source, args.target))
+            if not any(
+                gate['status'] == 'approved' and gate['artifact'] == args.artifact
+                and gate['revision'] == revision and (required_gate is None or gate['id'] == required_gate)
+                for gate in data['gates']
+            ):
+                raise ValueError('Handoff requires a matching approved artifact revision')
+            record = {
                 'from': args.source,
                 'to': args.target,
                 'artifact': args.artifact,
-                'revision': _current_revision(root),
+                'revision': revision,
                 'reason': args.reason,
-            })
+            }
+            existing = next((item for item in data['handoffs'] if item['from'] == args.source and item['to'] == args.target), None)
+            if existing:
+                existing.update(record)
+            else:
+                data['handoffs'].append(record)
         elif args.command == 'record-check':
             check = _find(data['checks'], args.id)
             check['status'] = args.status

@@ -8,7 +8,7 @@ import re
 import threading
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from tools.council_workflow import safe_path, validate_manifest
+from tools.council_workflow import ManifestTooLargeError, load_manifest, safe_path, validate_manifest
 
 
 TERMINAL_ID = re.compile(r'^[a-f0-9]{8}$')
@@ -169,15 +169,16 @@ class DashboardServer:
             if not path.is_file():
                 self._send_json(handler, 404, {'error': 'workflow not found', 'status': 'empty'})
                 return
-            if path.stat().st_size > MAX_UPSTREAM_BODY:
-                self._send_json(handler, 413, {'error': 'workflow manifest too large'})
-                return
-            errors = validate_manifest(self.project_root)
+            payload = load_manifest(self.project_root)
+            errors = validate_manifest(self.project_root, payload)
             if errors:
                 self._send_json(handler, 422, {'error': 'invalid workflow', 'details': errors})
                 return
-            payload = json.loads(path.read_text())
             self._send_json(handler, 200, payload)
+        except ManifestTooLargeError as error:
+            self._send_json(handler, 413, {'error': 'workflow manifest too large', 'details': [str(error)]})
+        except FileNotFoundError:
+            self._send_json(handler, 404, {'error': 'workflow not found', 'status': 'empty'})
         except (OSError, ValueError, json.JSONDecodeError) as error:
             self._send_json(handler, 422, {'error': 'invalid workflow', 'details': [str(error)]})
 
