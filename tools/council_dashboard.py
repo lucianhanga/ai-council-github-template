@@ -1,0 +1,224 @@
+#!/usr/bin/env python3
+import http.client
+import json
+import mimetypes
+import os
+import pathlib
+import re
+import threading
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+
+TERMINAL_ID = re.compile(r'^[a-f0-9]{8}$')
+MAX_UPSTREAM_BODY = 1024 * 1024
+MAX_MESSAGE_BODY = 16 * 1024
+
+
+def normalize_terminal(raw):
+    if not isinstance(raw, dict):
+        return {}
+    return {
+        'id': raw.get('id', ''),
+        'provider': raw.get('provider', ''),
+        'model': raw.get('model', ''),
+        'status': raw.get('status', 'unknown'),
+        'sessionName': raw.get('session_name', ''),
+        'worktree': raw.get('worktree', raw.get('working_directory', '')),
+        'lastActive': raw.get('last_active', ''),
+        'description': raw.get('description') or raw.get('name') or raw.get('id', ''),
+    }
+
+
+def normalize_terminals(payload):
+    if isinstance(payload, dict):
+        payload = payload.get('terminals', [])
+    if not isinstance(payload, list):
+        return []
+    return [normalized for item in payload if (normalized := normalize_terminal(item))]
+
+
+class DashboardServer:
+    def __init__(self, host, port, upstream_url, dashboard_token, static_dir):
+        self.dashboard_token = dashboard_token
+        self.static_dir = pathlib.Path(static_dir).resolve()
+        parsed = urllib.parse.urlparse(upstream_url)
+        if parsed.scheme != 'http' or not parsed.hostname or not parsed.port:
+            raise ValueError('Dashboard upstream must be an http URL with an explicit port')
+        self.upstream_host = parsed.hostname
+        self.upstream_port = parsed.port
+        self.host = host
+        self.httpd = ThreadingHTTPServer((host, port), self._handler_class())
+        self.server_port = self.httpd.server_port
+
+    def _handler_class(self):
+        dashboard = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, format, *args):
+                return
+
+            def do_GET(self):
+                if not dashboard._valid_host(self):
+                    return
+                if self.path in ('/', '/index.html', '/style.css', '/app.js'):
+                    dashboard._serve_static(self)
+                elif self.path == '/api/dashboard/config':
+                    dashboard._send_json(self, 200, {
+                        'actionToken': dashboard.dashboard_token,
+                        'approvalMode': 'external',
+                    })
+                elif self.path == '/api/health':
+                    dashboard._proxy(self, 'GET', '/health')
+                elif self.path == '/api/sessions':
+                    dashboard._proxy(self, 'GET', '/sessions')
+                elif self.path == '/api/agents/providers':
+                    dashboard._proxy(self, 'GET', '/agents/providers')
+                elif self.path.startswith('/api/terminals/') and self.path.endswith('/messages'):
+                    dashboard._send_json(self, 405, {'error': 'method not allowed'})
+                elif self.path.startswith('/api/terminals/'):
+                    dashboard._proxy_terminal(self)
+                else:
+                    dashboard._send_json(self, 404, {'error': 'not found'})
+
+            def do_POST(self):
+                if not dashboard._valid_host(self):
+                    return
+                if not self.path.startswith('/api/terminals/') or not self.path.endswith('/messages'):
+                    dashboard._send_json(self, 404, {'error': 'not found'})
+                    return
+                terminal_id = self.path[len('/api/terminals/'):-len('/messages')]
+                if not TERMINAL_ID.fullmatch(terminal_id):
+                    dashboard._send_json(self, 404, {'error': 'not found'})
+                    return
+                if not dashboard._valid_action(self):
+                    return
+                try:
+                    length = int(self.headers.get('Content-Length', '0'))
+                    if length < 1 or length > MAX_MESSAGE_BODY:
+                        dashboard._send_json(self, 413, {'error': 'invalid message size'})
+                        return
+                    message = self.rfile.read(length).decode('utf-8')
+                except (ValueError, UnicodeDecodeError):
+                    dashboard._send_json(self, 400, {'error': 'invalid message'})
+                    return
+                query = urllib.parse.urlencode({'message': message, 'sender_id': 'dashboard'})
+                dashboard._proxy(self, 'POST', f'/terminals/{terminal_id}/input?{query}', body=b'')
+
+            def do_DELETE(self):
+                dashboard._send_json(self, 405, {'error': 'method not allowed'})
+
+            def do_PUT(self):
+                dashboard._send_json(self, 405, {'error': 'method not allowed'})
+
+            def do_PATCH(self):
+                dashboard._send_json(self, 405, {'error': 'method not allowed'})
+
+        return Handler
+
+    def _valid_host(self, handler):
+        hostname = handler.headers.get('Host', '').split(':', 1)[0]
+        if hostname not in ('127.0.0.1', 'localhost'):
+            self._send_json(handler, 403, {'error': 'invalid host'})
+            return False
+        return True
+
+    def _valid_action(self, handler):
+        origin = handler.headers.get('Origin', '')
+        hostname = urllib.parse.urlparse(origin).hostname
+        if hostname not in ('127.0.0.1', 'localhost'):
+            self._send_json(handler, 403, {'error': 'invalid origin'})
+            return False
+        if handler.headers.get('X-Council-Token') != self.dashboard_token:
+            self._send_json(handler, 403, {'error': 'invalid action token'})
+            return False
+        return True
+
+    def _serve_static(self, handler):
+        relative = 'index.html' if handler.path == '/' else handler.path.lstrip('/')
+        path = (self.static_dir / relative).resolve()
+        if path.parent != self.static_dir or not path.is_file():
+            self._send_json(handler, 404, {'error': 'not found'})
+            return
+        body = path.read_bytes()
+        content_type = mimetypes.guess_type(path.name)[0] or 'application/octet-stream'
+        handler.send_response(200)
+        handler.send_header('Content-Type', content_type)
+        handler.send_header('Content-Length', str(len(body)))
+        handler.send_header('Cache-Control', 'no-store')
+        handler.send_header('Content-Security-Policy', "default-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'")
+        handler.end_headers()
+        handler.wfile.write(body)
+
+    def _proxy_terminal(self, handler):
+        suffix = handler.path[len('/api/terminals/'):]
+        terminal_id = suffix.split('/', 1)[0].split('?', 1)[0]
+        if not TERMINAL_ID.fullmatch(terminal_id):
+            self._send_json(handler, 404, {'error': 'not found'})
+            return
+        remainder = suffix[len(terminal_id):]
+        base, _, _ = remainder.partition('?')
+        if base not in ('', '/output'):
+            self._send_json(handler, 404, {'error': 'not found'})
+            return
+        self._proxy(handler, 'GET', f'/terminals/{terminal_id}{remainder}')
+
+    def _proxy(self, handler, method, path, body=None):
+        connection = http.client.HTTPConnection(self.upstream_host, self.upstream_port, timeout=30 if method == 'POST' else 10)
+        try:
+            connection.request(method, path, body=body, headers={
+                'Authorization': f'Bearer {self.dashboard_token}',
+                'Content-Type': 'application/json',
+            })
+            response = connection.getresponse()
+            payload = response.read(MAX_UPSTREAM_BODY + 1)
+            if len(payload) > MAX_UPSTREAM_BODY:
+                self._send_json(handler, 502, {'error': 'upstream response too large'})
+                return
+            handler.send_response(response.status)
+            handler.send_header('Content-Type', response.getheader('Content-Type') or 'application/json')
+            handler.send_header('Content-Length', str(len(payload)))
+            handler.send_header('Cache-Control', 'no-store')
+            handler.end_headers()
+            handler.wfile.write(payload)
+        except (OSError, http.client.HTTPException):
+            self._send_json(handler, 502, {'error': 'upstream unavailable'})
+        finally:
+            connection.close()
+
+    @staticmethod
+    def _send_json(handler, status, value):
+        body = json.dumps(value).encode()
+        handler.send_response(status)
+        handler.send_header('Content-Type', 'application/json')
+        handler.send_header('Content-Length', str(len(body)))
+        handler.send_header('Cache-Control', 'no-store')
+        handler.end_headers()
+        handler.wfile.write(body)
+
+    def serve_forever(self):
+        self.httpd.serve_forever()
+
+    def shutdown(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
+def main():
+    host = os.environ.get('DASHBOARD_HOST', '0.0.0.0')
+    port = int(os.environ.get('DASHBOARD_PORT', '4322'))
+    upstream = os.environ.get('CAO_API_URL', 'http://127.0.0.1:9889')
+    token = os.environ.get('CAO_AUTH_LOCAL_TOKEN')
+    if not token:
+        raise SystemExit('CAO_AUTH_LOCAL_TOKEN is required')
+    static_dir = pathlib.Path(__file__).resolve().parent / 'dashboard'
+    server = DashboardServer(host, port, upstream, token, static_dir)
+    print(f'Workflow dashboard listening on {host}:{server.server_port}', flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        server.shutdown()
+
+
+if __name__ == '__main__':
+    main()
