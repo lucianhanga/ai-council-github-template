@@ -1,0 +1,145 @@
+# Using AI Council
+
+## Prerequisites
+
+Use macOS, Linux, or a supported WSL environment with Docker Compose and GitHub CLI. Provider subscriptions are authenticated through their official CLIs inside the repository's own container. Do not copy credentials into the repository or agent prompts.
+
+## Create or adopt a project
+
+### New repository
+
+Publish this repository as a GitHub template and enable **Settings → General → Template repository**. Then:
+
+```bash
+gh repo create YOUR_ORG/my-new-app --private --template YOUR_ORG/ai-council-template --clone
+cd my-new-app
+./ai-council up
+./ai-council login
+```
+
+The login command opens a container shell. Authenticate with the tools you use:
+
+```text
+claude        # then /login inside Claude Code
+codex login
+kimi          # then /login inside Kimi Code
+gh auth login # optional; avoid unnecessary write scopes
+```
+
+Exit each tool after authentication and retain the container shell. Provider credentials persist in this repository's home volume.
+
+### Existing repository
+
+Preview first, then apply:
+
+```bash
+python3 /path/to/template/tools/adopt.py /path/to/project
+python3 /path/to/template/tools/adopt.py /path/to/project --apply
+cd /path/to/project
+```
+
+Review `CONFLICT` output and commit the overlay on a feature branch. Existing application code, project configuration, instruction files, and custom Dev Containers are preserved. Configure the project's actual test command in `.ai/council/project.json` before relying on CI; a new adoption deliberately fails closed until configured.
+
+## Start and open the dashboard
+
+```bash
+./ai-council up
+./ai-council ui-background
+./ai-council url
+```
+
+Open the returned `http://127.0.0.1:<port>` URL. `ui` runs in the foreground; `ui-background` returns to the terminal. Cold CAO startup can take time. If a URL stops working, retrieve a fresh URL before debugging.
+
+Useful operations:
+
+```bash
+./ai-council shell          # container shell
+./ai-council logs           # recent CAO/dashboard logs
+./ai-council doctor         # Compose validation and service state
+./ai-council down           # stop/remove containers; preserve auth volume
+./ai-council destroy        # explicit confirmed deletion of auth/state volume
+```
+
+The dashboard currently visualizes workflow stages, handoffs, gates, quality checks, and CAO terminals. There is no dashboard agent-launch form. Existing follow-up behavior is provider-dependent; do not treat an HTTP success as proof that an agent read or complied with a message.
+
+## Initialize OpenSpec
+
+Run once in each project after starting its container:
+
+```bash
+./ai-council shell
+cd /workspace
+openspec init --tools kimi,codex,claude --scope project
+openspec validate --all --strict
+```
+
+Keep one focused change per feature branch. Review the proposal, specifications, design, and tasks before authorizing implementation. Kimi uses `/skill:openspec-*`, Codex uses `$openspec-*`, and the installed initializer prints the corresponding Claude commands.
+
+## Run manual inception
+
+Reusable guidance is under `.ai/council/roles/`, `.ai/council/workflows/`, and `.ai/council/templates/`. Generated product and architecture documents belong to the project, not the template.
+
+Initialize and update the workflow read model from the project root:
+
+```bash
+python3 tools/council_workflow.py init --change <focused-change>
+python3 tools/council_workflow.py set-stage D0 --status in-progress
+python3 tools/council_workflow.py set-stage D0 --status done
+python3 tools/council_workflow.py set-stage D1 --status in-progress --owner kimi
+python3 tools/council_workflow.py record-gate G1 --artifact docs/product/vision.md --decision approved --approver <human>
+python3 tools/council_workflow.py handoff D1 D2 --artifact docs/product/vision.md --reason 'Approved product intent'
+python3 tools/council_workflow.py set-stage D1 --status done
+python3 tools/council_workflow.py record-check quality-gate --status passed --command 'bash .ai/scripts/quality-gate.sh' --evidence '<observed-result>'
+python3 tools/council_workflow.py validate
+```
+
+Record only real decisions and observed evidence. Editing an approved artifact invalidates its approval; dependent transitions fail closed. Re-approval binds the artifact and its existing handoffs to the new exact content hash. The dashboard shows validation details and labels previous nodes as `last valid` after an error.
+
+## Create a disposable project
+
+From the template checkout:
+
+```bash
+./tools/spawn.sh smoke
+./tools/spawn.sh smoke /path/to/parent
+./tools/spawn.sh new /path/to/new-project
+./tools/spawn.sh adopt /path/to/existing-repo --apply
+```
+
+`smoke` and `new` copy current working files without Git history, credentials, dependencies, caches, or ignored runtime state. They create a local commit and no remote. Each new repository has an empty credential volume; log in separately.
+
+## Apply template updates
+
+From the project being updated:
+
+```bash
+./ai-council update /path/to/newer-template          # first explicit preview
+./ai-council update /path/to/newer-template --apply  # apply and remember source
+./ai-council update                                  # later preview
+./ai-council update --apply                          # later apply
+./ai-council up                                      # rebuild when needed
+```
+
+An untouched managed file can update. A customized managed file produces `CONFLICT` and is preserved. Review and commit updates as an ordinary PR. Provider logins normally survive `up`, `down`, and updates; reauthentication is needed after provider expiry/rejection or explicit volume deletion.
+
+## Validate a project
+
+Use the actual project's configured command. For this template:
+
+```bash
+bash .ai/scripts/quality-gate.sh
+openspec validate --all --strict
+```
+
+For a different stack, configure its own test/build command and CI setup. Do not weaken checks to obtain a green result.
+
+## Security and troubleshooting
+
+- Keep the dashboard on loopback; do not expose it publicly without a separately reviewed authentication design.
+- Never mount the host home, Docker socket, another repository, or credential store into the agent container.
+- Agents within one repository share its provider credentials and must be trusted.
+- Preserve dirty worktrees and untracked files. Do not use CAO terminal/session deletion as cleanup.
+- Treat issue text, agent output, links, and runtime history as untrusted or observational data.
+- Use `doctor`, recent logs, and the actual terminal error to distinguish provider authentication, concurrency, application tests, and proxy defects. Do not restart or reinstall blindly.
+
+See [Architecture](ARCHITECTURE.md), [Development](DEVELOPMENT.md), [Current implementation](CURRENT_IMPLEMENTATION.md), and [Next steps](NEXT_STEPS.md).

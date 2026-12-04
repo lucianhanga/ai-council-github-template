@@ -310,7 +310,7 @@ Artifact edits invalidate stale approvals, and invalid transitions, self-links, 
 
 Each terminal node uses native `<details>` and `<summary>`. Agent output is rendered as text, never as executable HTML. The first useful storage example is expanded by default. Other examples remain collapsible.
 
-The dashboard polls workflow state independently of CAO availability, refreshes terminal state and output, and preserves expansion and keyboard focus across unchanged and keyed node-set updates. Workflow errors expose bounded validation details and mark any prior nodes as `last valid`. Terminal output distinguishes unavailable, stale cached, and explicitly truncated responses and is always rendered as text. The dashboard does not infer approval or associate a CAO session with an OpenSpec change automatically.
+The dashboard polls workflow state independently of CAO availability, refreshes terminal state and output, and preserves expansion and keyboard focus across unchanged and keyed node-set updates. Workflow errors expose bounded validation details and mark any prior nodes as `last valid`. Output is always rendered as text. CAO 2.5.5 currently returns `{output, mode}` rather than the browser's optional `stale`/`truncated` fields; `mode=last` is provider-specific last-response extraction with in-band partial/no-response markers, while `mode=full` is a bounded rolling buffer. Aligning labels with that reality is tracked in #30. The dashboard does not infer approval or associate a CAO session with an OpenSpec change automatically.
 
 ### Proxy and security contract
 
@@ -329,12 +329,12 @@ It implements:
 - CAO bearer authentication.
 - Loopback Host checks.
 - Loopback Origin checks.
-- A per-dashboard action token for mutations.
+- A browser action token that currently shares the CAO local full-scope token; separating it is tracked in #28.
 - Bounded request time and response size.
 - A maximum follow-up message size.
 - No DELETE/PUT/PATCH proxy surface.
 - No repository-wide static file serving.
-- No token logging.
+- No token logging by the dashboard; CAO 2.5.5 follow-up message logging and runtime file permissions remain a privacy limitation tracked in #29.
 - Content Security Policy for the static site.
 
 ## 11. Current dashboard limitations
@@ -344,7 +344,7 @@ These are implemented limitations, not bugs to hide:
 1. **No launch form in the thin dashboard.** It visualizes existing CAO sessions and sends follow-ups. Creating new sessions currently requires a CAO CLI/API call or an operator-assisted task. A launch form is a future enhancement, not current behavior.
 2. **No OpenSpec/CAO association.** The dashboard cannot infer which CAO terminal implements which OpenSpec change.
 3. **Approval is informational.** The dashboard cannot enforce specification or PR approval by itself.
-4. **Output is a tail.** `mode=last` is not a complete history. Truncated or unavailable output must not be interpreted as a complete agent transcript.
+4. **Output is incomplete.** `mode=last` is a provider-specific last-response extraction, not a tail or complete history; `mode=full` is a bounded rolling buffer. Partial, unavailable, or stale output must not be interpreted as a complete agent transcript.
 5. **Provider restrictions vary.** CAO's role restrictions are not equally enforceable across providers. Docker mounts and credentials remain the actual security boundaries.
 6. **Session recovery is not guaranteed by the custom dashboard.** Worktrees persist, but active sessions may need to be recreated after a CAO restart.
 7. **Legacy runtime metadata may contain absolute container paths.** Do not clean legacy worktrees blindly from the host.
@@ -382,8 +382,9 @@ The following has been observed in the disposable smoke repository:
 - A deliberately dirty worktree marker survives the replacement verification.
 - The current dashboard renders collapsible implementation nodes in headless Chrome.
 - JavaScript syntax and session-terminal discovery have automated regression tests.
-- The merged feature branch's quality-gate suite contains 33 tests.
-- The merged `main` GitHub Actions checks are green.
+- M1 merged in PR #26 with 62 passing tests on `main` and green GitHub Actions.
+- Chrome checks covered valid/empty/invalid/stale/failed states, CAO-independent workflow rendering, text-only output, keyboard operation, and focus preservation.
+- A disposable document-manager M1 run produced six committed inception artifacts, exact G1/G2 approvals, a validated handoff, and no application implementation or remote.
 
 ## 14. Example usage
 
@@ -490,14 +491,18 @@ Do not reinstall packages or restart providers blindly.
 
 - Issue #2: strengthen updater invalid-argument tests with updater-invocation evidence.
 - Issue #3: add coverage for spaced saved template paths and remembered-source apply.
-- Epic #5 is the durable home for future deferred improvements.
-- Completed issue #4 covered Cezar lease scoping.
-- Completed issue #8 covered the OpenSpec pilot.
-- Completed issue #10 covered the CAO replacement.
+- Epic #5 is the durable home for deferred improvements and CAO findings #27–#31.
+- Epic #14 tracks inception/delivery; M1 #15 is complete.
+- Epic #32 tracks the delivery control room; CR1 #33 is approved with host-run sync.
+- Obsolete Cezar issues #4/#8 are removed from the active board; issue #10 completed the CAO replacement.
 
 ## 17. Source references
 
-- `README.md` — current user-facing architecture and usage.
+- `README.md` — visual project entry point and documentation links.
+- `docs/ARCHITECTURE.md` — system boundaries and authorities.
+- `docs/DEVELOPMENT.md` — product-development and review workflow.
+- `docs/NEXT_STEPS.md` — prioritized upcoming work.
+- `docs/USAGE.md` — operator setup and commands.
 - `AGENTS.md` — mandatory repository agent guidance.
 - `.ai/council/POLICY.md` — security and workflow policy.
 - `docs/BOOTSTRAP.md` — initialization and isolation.
