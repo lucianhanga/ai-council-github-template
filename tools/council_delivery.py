@@ -212,6 +212,7 @@ def normalize_project(payload, config, observed_at):
         if category is None:
             coverage['unmapped'] += 1
         iteration = raw_fields.get('iteration') or {}
+        iteration_enabled = config['fields'].get('iteration') is not None
         priority = raw_fields.get('priority') or {}
         estimate = raw_fields.get('estimate')
         if estimate is not None and (type(estimate) not in (int, float)):
@@ -235,7 +236,7 @@ def normalize_project(payload, config, observed_at):
             'status': category,
             'statusId': status_id,
             'statusName': status.get('name'),
-            'iterationId': iteration.get('id'),
+            'iterationId': iteration.get('id') if iteration_enabled else None,
             'priority': priority.get('name'),
             'estimate': estimate,
             'parentUrl': valid_github_url((content.get('parent') or {}).get('url')),
@@ -249,7 +250,7 @@ def normalize_project(payload, config, observed_at):
     coverage['eligible'] = len(items)
     errors = bounded_errors(payload.get('errors', []))
     iterations = []
-    for iteration in payload.get('iterations') or []:
+    for iteration in (payload.get('iterations') or []) if config['fields'].get('iteration') else []:
         if isinstance(iteration, dict):
             iterations.append({
                 'id': iteration.get('id'),

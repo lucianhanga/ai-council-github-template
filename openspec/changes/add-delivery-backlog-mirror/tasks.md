@@ -10,9 +10,9 @@ Implementation remains blocked until M1 (#15) is integrated. Follow `docs/superp
 
 ## 2. Read-only collector
 
-- [ ] 2.1 Write failing fake-transport tests for fixed queries, pagination, duplicate IDs/cursors, bounds, malformed/partial responses, scopes, auth/rate limits, and mutation refusal
-- [ ] 2.2 Implement token-file validation, bounded HTTPS transport, `discover`, `check`, and `collect` in `tools/council_github.py`; verify no credential disclosure
-- [ ] 2.3 Run collector and delivery tests together and verify complete-snapshot semantics
+- [x] 2.1 Write failing fake-transport tests for fixed queries, pagination, duplicate IDs/cursors, bounds, malformed/partial responses, scopes, auth/rate limits, and mutation refusal
+- [x] 2.2 Implement token-file validation, bounded HTTPS transport, `discover`, `check`, and `collect` in `tools/council_github.py`; verify no credential disclosure
+- [x] 2.3 Run collector and delivery tests together and verify complete-snapshot semantics
 
 ## 3. Runtime persistence and dashboard endpoint
 

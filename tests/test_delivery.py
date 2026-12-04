@@ -35,7 +35,7 @@ def base_config():
                     'blocked': [], 'done': ['opt-d'],
                 },
             },
-            'iteration': None,
+            'iteration': {'id': 'PVTIF_test'},
             'priority': None,
             'estimate': None,
         },
@@ -82,7 +82,7 @@ class DeliveryConfigTests(unittest.TestCase):
 
     def test_live_schema_distinguishes_missing_config_from_new_unmapped_option(self):
         config = base_config()
-        live = {'fields': [{'id': 'PVTSSF_test', 'options': [{'id': 'opt-t'}, {'id': 'opt-i'}, {'id': 'opt-d'}, {'id': 'opt-new'}]}]}
+        live = {'fields': [{'id': 'PVTSSF_test', 'options': [{'id': 'opt-t'}, {'id': 'opt-i'}, {'id': 'opt-d'}, {'id': 'opt-new'}]}, {'id': 'PVTIF_test', 'options': []}]}
         self.assertEqual(validate_delivery_config(config, live), [])
         config['fields']['iteration'] = {'id': 'missing'}
         self.assertTrue(validate_delivery_config(config, live))
@@ -103,7 +103,9 @@ class DeliveryNormalizationTests(unittest.TestCase):
         self.assertIsNone(item['estimate'])
 
     def test_no_iteration_is_explicit(self):
-        snapshot = normalize_project(fixture('no-iteration'), base_config(), '2026-12-05T12:00:00Z')
+        config = base_config()
+        config['fields']['iteration'] = None
+        snapshot = normalize_project(fixture('no-iteration'), config, '2026-12-05T12:00:00Z')
         self.assertIsNone(snapshot['items'][0]['iterationId'])
         self.assertEqual(snapshot['iterations'], [])
 
@@ -182,10 +184,15 @@ class DeliveryProjectionTests(unittest.TestCase):
         self.assertEqual(future['group'], 'sprint')
 
     def test_no_iteration_uses_unscheduled_group(self):
-        model = derive_delivery(self.normalize('no-iteration'), None, base_config(), NOW)
+        config = base_config()
+        config['fields']['iteration'] = None
+        model = derive_delivery(self.normalize('no-iteration', config=config), None, config, NOW)
         self.assertIsNone(model['iteration'])
         self.assertEqual(model['items'][0]['group'], 'unscheduled')
         self.assertEqual(model['counts']['todo'], 1)
+        model = derive_delivery(self.normalize('valid', config=config), None, config, NOW)
+        self.assertIsNone(model['iteration'])
+        self.assertTrue(all(item['iterationId'] is None for item in model['items']))
 
     def test_stale_auth_and_identity_errors_are_honest(self):
         attempt = {'state': 'auth-error', 'observedAt': '2026-12-05T12:05:00Z', 'errors': ['expired credential']}
