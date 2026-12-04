@@ -12,6 +12,8 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-04-delivery-control-room-design.md`
 
+**Visual reference:** `docs/images/ai-council-ui-theme.svg` — user-approved dark navy/mint/amber developer-tool look and feel.
+
 ## Global Constraints
 
 - Start implementation only after M1 is integrated and `add-delivery-backlog-mirror` is strictly validated and approved.
@@ -19,6 +21,7 @@
 - Host-run synchronization is the default. Never reuse `gh` credentials implicitly or place a token in tracked config, browser output, exceptions, or logs.
 - No GitHub mutations, generic proxy, new agent channel, persistent daemon, frontend framework, database service, points sums, charts, PR/OpenSpec correlation, or cross-repository scope by default.
 - Preserve the Workflow view as default. Add only Progress and Backlog in CR1.
+- Apply `docs/images/ai-council-ui-theme.svg`: navy surfaces, mint primary accents, amber attention, compact cards/chips, monospace metadata, semantic navigation, text-plus-color status, and responsive readable density.
 - Every dashboard GET is side-effect-free. Preserve Host/Origin/bearer/action-token/CSP controls and all dirty worktrees.
 - Limits: 100 items per GraphQL page, 25 pages maximum, 2,000 normalized items maximum, 15-second request timeout, 1 MiB per response/snapshot, eight sanitized errors at 200 characters each.
 - Runtime directory mode 0700 and files 0600; refuse symlinks and use atomic writes. `.ai/council/runtime/.gitignore` ignores itself and all contents.
@@ -221,7 +224,7 @@ Serve fixture-backed runtime files through the test dashboard. Before implementa
 
 - [ ] **Step 2: Implement native navigation and text-only views**
 
-Keep Workflow default and unchanged. Add Progress/Backlog sections, current counts, iteration context, compact issue/dependency rows, canonical links, freshness/coverage/errors, and URL-hash iteration/status/priority filters. Add no Agents/Statistics tabs, charts, edit controls, or GitHub refresh POST. Use `textContent`/DOM text nodes and accept only `https://github.com/` URLs.
+Keep Workflow default and unchanged. Add Progress/Backlog sections, current counts, iteration context, compact issue/dependency rows, canonical links, freshness/coverage/errors, and URL-hash iteration/status/priority filters. Apply the approved navy/mint/amber card-and-chip visual language, with semantic `nav` links, `aria-current`, visible focus, and status text rather than color alone. Add no Agents/Statistics tabs, charts, edit controls, or GitHub refresh POST. Use `textContent`/DOM text nodes and accept only `https://github.com/` URLs.
 
 - [ ] **Step 3: Verify syntax and focused tests**
 
@@ -231,7 +234,7 @@ Expected: PASS.
 
 - [ ] **Step 4: Record manual Chrome acceptance**
 
-Exercise desktop/mobile layouts, keyboard navigation, visible focus, URL-hash filters, expanded nodes, unsent agent drafts, and independent Workflow/CAO/delivery failures. Assert malicious titles create no script elements and invalid links are not clickable. Record commands, screenshots, and observed results in the PR; these are manual checks unless a browser harness is separately introduced.
+Exercise desktop/mobile layouts down to 320 CSS pixels, keyboard navigation, visible focus, URL-hash filters, expanded nodes, unsent agent drafts, and independent Workflow/CAO/delivery failures. Verify 24×24 minimum targets, 44×44 coarse-pointer targets, responsive component containers, readable contrast, and text-plus-color states. Assert malicious titles create no script elements and invalid links are not clickable. Record commands, screenshots, and observed results in the PR; these are manual checks unless a browser harness is separately introduced.
 
 - [ ] **Step 5: Commit**
 

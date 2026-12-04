@@ -31,5 +31,5 @@ Run the same `adopt.py` command using the NEWER version of your skeleton. Only f
 ## Dev Containers
 For a fresh project, use "Dev Containers: Reopen in Container". If your existing project already has a `.devcontainer/` configuration, do not overwrite it; use `./ai-council` beside your existing container, or deliberately merge its settings.
 
-## Validation limits
-This scaffold's Python tests validate installer logic and config syntax. Docker builds, non-root locked CLI installation, CLI startup, build-context exclusion, and cockpit startup were verified in this environment; live subscription login and end-to-end GitHub PRs remain untested.
+## Validation evidence
+This scaffold's Python tests validate installer logic, workflow validation, dashboard routes, and configuration syntax. Docker, provider login, CAO execution, browser rendering, updates, and merged PR checks have been exercised in the smoke environment. Read [CURRENT_IMPLEMENTATION.md](CURRENT_IMPLEMENTATION.md) for the observed evidence and remaining limitations rather than assuming every provider or workflow capability is identical.

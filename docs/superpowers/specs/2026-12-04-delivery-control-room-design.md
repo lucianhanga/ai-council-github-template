@@ -14,6 +14,20 @@ Provide a lightweight, repository-scoped control room for a human product owner:
 - Small usable increments, each with a focused OpenSpec change, tests, independent review, and human integration.
 - Preserve the existing M1 Workflow view and all dashboard security controls.
 
+## Approved UI visual language
+
+The approved reference is `docs/images/ai-council-ui-theme.svg`, preserved from the user-supplied `ai-council-architecture.svg`. It is a visual reference, not a claim that the dashboard already implements every depicted element.
+
+Apply this language consistently across Workflow, Progress, Backlog, and later views:
+
+- Dark navy radial/gradient background (`#0b1420`, `#142131`) with readable light text (`#edf4f9`) and muted metadata (`#9aacbd`).
+- Mint (`#8ee6c2`) for primary/healthy accents, cyan (`#71c9d4`) for secondary links/activity, and amber (`#f3c77b`) for attention. Status always includes visible text or an icon/label, never color alone.
+- Rounded cards with thin borders, subtle top accents, compact chips, uppercase eyebrow labels, generous section spacing, and monospace technical identifiers/metadata.
+- Dense but readable developer-tool presentation rather than marketing-page hero treatment. Keep workflow hierarchy, blockers, and human actions immediately visible.
+- Native semantic navigation with `aria-current`, visible `:focus-visible` outlines, and a logical Tab order. Do not add menu roles or custom keyboard behavior to ordinary navigation links.
+- Minimum 24×24 CSS-pixel targets and 44×44 on coarse pointers. Use container queries for component layout, stack content without clipping at 320 CSS pixels, and preserve focus/drafts/expansion across refreshes.
+- Charts, when added later, require accessible table alternatives and text descriptions. Decorative SVGs are hidden from assistive technology; meaningful SVGs retain title/description metadata.
+
 ## Non-goals and anti-goals
 
 - No second orchestrator, project-management authority, frontend framework, database service, or cross-repository fleet.
