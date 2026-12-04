@@ -312,6 +312,12 @@ Each terminal node uses native `<details>` and `<summary>`. Agent output is rend
 
 The dashboard polls workflow state independently of CAO availability, refreshes terminal state and output, and preserves expansion and keyboard focus across unchanged and keyed node-set updates. Workflow errors expose bounded validation details and mark any prior nodes as `last valid`. Output is always rendered as text. CAO 2.5.5 currently returns `{output, mode}` rather than the browser's optional `stale`/`truncated` fields; `mode=last` is provider-specific last-response extraction with in-band partial/no-response markers, while `mode=full` is a bounded rolling buffer. Aligning labels with that reality is tracked in #30. The dashboard does not infer approval or associate a CAO session with an OpenSpec change automatically.
 
+### Follow-up safety
+
+TD-1 adds a server-side current-state check before every dashboard follow-up. The request must match the terminal's exact session incarnation and current status generation. Processing, unknown, exited, and otherwise unsafe states are refused without forwarding input. Ask/guide intents are accepted only for idle/completed terminals; answer intent requires an observed `waiting_user_answer` state on a provider verified to support it (currently Claude Code and Codex, not Kimi).
+
+The browser performs the same current-state read immediately before submission, preserves unsent drafts, and never auto-retries. A successful CAO response with `success` and `dispatch_boundary` is reported as **accepted, not yet observed**, not as delivered or complied with. Network/5xx outcomes are uncertain and require operator reconciliation. The remaining time-of-check/time-of-use race is small but real; the server precheck is the safety boundary, not the browser.
+
 ### Proxy and security contract
 
 The dashboard proxies only exact required CAO route families:
@@ -385,6 +391,7 @@ The following has been observed in the disposable smoke repository:
 - M1 merged in PR #26 with 62 passing tests on `main` and green GitHub Actions.
 - Chrome checks covered valid/empty/invalid/stale/failed states, CAO-independent workflow rendering, text-only output, keyboard operation, and focus preservation.
 - A disposable document-manager M1 run produced six committed inception artifacts, exact G1/G2 approvals, a validated handoff, and no application implementation or remote.
+- TD-1 regression tests cover processing, stale incarnation/generation, invalid intent, unsupported Kimi answers, native Claude/Codex answers, precheck outage, and exactly one forwarded POST; real Chrome checks cover accepted-versus-observed messaging and draft preservation.
 
 ## 14. Example usage
 

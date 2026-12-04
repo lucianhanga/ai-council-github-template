@@ -8,6 +8,7 @@ Last updated: 2026-12-04.
 - Issue [#15](https://github.com/lucianhanga/ai-council-github-template/issues/15) is complete; merged `main` passes 62 tests and GitHub Actions.
 - CR1 with host-run synchronization is approved. Its focused OpenSpec change `add-delivery-backlog-mirror` passes strict validation.
 - The dashboard's approved visual language is registered in `AGENTS.md`, the control-room design, and `docs/images/ai-council-ui-theme.svg`.
+- TD-1 [#27](https://github.com/lucianhanga/ai-council-github-template/issues/27) implements guarded follow-up delivery with exact run/state checks, provider-aware answers, and draft preservation.
 
 ## Recommended order
 
@@ -17,9 +18,9 @@ Reconcile the M1 task checklist and archive `add-manual-inception-workflow` thro
 
 ### 2. Address verified CAO technical debt
 
-Start with [#27 TD-1](https://github.com/lucianhanga/ai-council-github-template/issues/27), which prevents unsafe follow-up delivery during processing or provider dialogs. Also schedule:
+With TD-1 #27 implemented, continue with:
 
-- [#28](https://github.com/lucianhanga/ai-council-github-template/issues/28): separate the browser action credential from CAO's full-scope token.
+- [#28](https://github.com/lucianhanga/ai-council-github-template/issues/28): separate the browser action credential from CAO's full-scope token; this is the next recommended safety fix.
 - [#29](https://github.com/lucianhanga/ai-council-github-template/issues/29): prevent follow-up text disclosure in runtime logs.
 - [#30](https://github.com/lucianhanga/ai-council-github-template/issues/30): align output labels with actual CAO 2.5.5 responses.
 - [#31](https://github.com/lucianhanga/ai-council-github-template/issues/31): allowlist output query parameters.

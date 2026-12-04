@@ -14,6 +14,22 @@ from tools.council_dashboard import DashboardServer, normalize_terminal, normali
 
 class UpstreamHandler(BaseHTTPRequestHandler):
     token = 'secret'
+    terminal_state = {}
+    post_paths = []
+    fail_state = False
+
+    def do_POST(self):
+        if self.headers.get('Authorization') != f'Bearer {self.token}':
+            self.send_response(401)
+            self.end_headers()
+            return
+        type(self).post_paths.append(self.path)
+        body = b'{"success":true,"dispatch_boundary":{"status_generation":8,"output_generation":4}}'
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def do_GET(self):
         if self.headers.get('Authorization') != f'Bearer {self.token}':
@@ -27,7 +43,11 @@ class UpstreamHandler(BaseHTTPRequestHandler):
         elif self.path == '/sessions/demo/terminals':
             body = b'[{"id":"abc12345","provider":"kimi_cli"}]'
         elif self.path == '/terminals/abc12345':
-            body = b'{"id":"abc12345","status":"completed"}'
+            if type(self).fail_state:
+                self.send_response(503)
+                self.end_headers()
+                return
+            body = json.dumps(type(self).terminal_state).encode()
         elif self.path == '/terminals/abc12345/output?mode=last':
             body = b'{"output":"done","mode":"last"}'
         elif self.path == '/agents/providers':
@@ -69,6 +89,18 @@ class DashboardTests(unittest.TestCase):
         cls.dashboard_thread = threading.Thread(target=cls.dashboard.serve_forever, daemon=True)
         cls.dashboard_thread.start()
         cls.base = f'http://127.0.0.1:{cls.dashboard.server_port}'
+
+    def setUp(self):
+        UpstreamHandler.terminal_state = {
+            'id': 'abc12345',
+            'status': 'completed',
+            'provider': 'kimi_cli',
+            'session_incarnation_id': 'inc-1',
+            'status_generation': 7,
+            'output_generation': 3,
+        }
+        UpstreamHandler.post_paths = []
+        UpstreamHandler.fail_state = False
 
     @classmethod
     def tearDownClass(cls):
@@ -173,6 +205,90 @@ class DashboardTests(unittest.TestCase):
             urllib.request.urlopen(request, timeout=5)
         self.assertEqual(caught.exception.code, 405)
         caught.exception.close()
+
+    def post_followup(self, extra_headers=None):
+        headers = {
+            'Origin': self.base,
+            'X-Council-Token': 'secret',
+            'X-Council-Intent': 'ask',
+            'X-Council-Session-Incarnation': 'inc-1',
+            'X-Council-Status-Generation': '7',
+        }
+        if extra_headers:
+            headers.update(extra_headers)
+        request = urllib.request.Request(
+            self.base + '/api/terminals/abc12345/messages',
+            data=b'Why this design?', headers=headers, method='POST',
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=5) as response:
+                return response.status, response.read()
+        except urllib.error.HTTPError as error:
+            try:
+                return error.code, error.read()
+            finally:
+                error.close()
+
+    def test_followup_processing_is_not_forwarded(self):
+        UpstreamHandler.terminal_state['status'] = 'processing'
+        status, body = self.post_followup()
+        self.assertEqual(status, 409)
+        self.assertIn('processing', body.decode())
+        self.assertEqual(UpstreamHandler.post_paths, [])
+
+    def test_followup_requires_exact_run_identity(self):
+        for headers in (
+            {'X-Council-Session-Incarnation': ''},
+            {'X-Council-Session-Incarnation': 'stale-incarnation'},
+            {'X-Council-Status-Generation': 'not-a-number'},
+            {'X-Council-Status-Generation': '6'},
+        ):
+            with self.subTest(headers=headers):
+                UpstreamHandler.post_paths = []
+                status, body = self.post_followup(headers)
+                self.assertEqual(status, 409)
+                self.assertIn('stale', body.decode().lower())
+                self.assertEqual(UpstreamHandler.post_paths, [])
+
+    def test_answer_requires_verified_waiting_state_and_provider(self):
+        cases = (
+            ('kimi_cli', 'waiting_user_answer', 'answer', 409),
+            ('claude_code', 'waiting_user_answer', 'answer', 200),
+            ('codex', 'waiting_user_answer', 'answer', 200),
+            ('claude_code', 'idle', 'answer', 409),
+            ('claude_code', 'waiting_user_answer', 'ask', 409),
+        )
+        for provider, terminal_status, intent, expected in cases:
+            with self.subTest(provider=provider, status=terminal_status, intent=intent):
+                UpstreamHandler.terminal_state.update(provider=provider, status=terminal_status)
+                UpstreamHandler.post_paths = []
+                status, _ = self.post_followup({'X-Council-Intent': intent})
+                self.assertEqual(status, expected)
+                self.assertEqual(len(UpstreamHandler.post_paths), int(expected == 200))
+
+    def test_followup_rejects_unknown_state_and_invalid_intent(self):
+        UpstreamHandler.terminal_state['status'] = 'unknown'
+        status, _ = self.post_followup()
+        self.assertEqual(status, 409)
+        self.assertEqual(UpstreamHandler.post_paths, [])
+        UpstreamHandler.terminal_state['status'] = 'completed'
+        status, _ = self.post_followup({'X-Council-Intent': 'execute'})
+        self.assertEqual(status, 400)
+        self.assertEqual(UpstreamHandler.post_paths, [])
+
+    def test_followup_precheck_outage_is_not_forwarded(self):
+        UpstreamHandler.fail_state = True
+        status, _ = self.post_followup()
+        self.assertEqual(status, 502)
+        self.assertEqual(UpstreamHandler.post_paths, [])
+
+    def test_followup_forwards_once_and_preserves_acceptance_evidence(self):
+        status, body = self.post_followup()
+        self.assertEqual(status, 200)
+        self.assertEqual(len(UpstreamHandler.post_paths), 1)
+        payload = json.loads(body)
+        self.assertTrue(payload['success'])
+        self.assertEqual(payload['dispatch_boundary']['status_generation'], 8)
 
     def test_followup_requires_origin_and_action_token(self):
         path = '/api/terminals/abc12345/messages'

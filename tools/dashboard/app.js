@@ -6,6 +6,7 @@ async function fetchJSON(path, options = {}) {
   const response = await fetch(path, { cache: 'no-store', ...options });
   if (!response.ok) {
     const error = new Error(`Request failed (${response.status})`);
+    error.status = response.status;
     try {
       const payload = await response.json();
       error.details = Array.isArray(payload.details)
@@ -74,6 +75,21 @@ function createTerminal(raw) {
   body.append(outputLabel, output);
 
   const form = document.createElement('form');
+  const intentLabel = document.createElement('label');
+  intentLabel.textContent = 'Intent';
+  const intent = document.createElement('select');
+  intent.name = 'intent';
+  for (const [value, text] of [
+    ['ask', 'Ask a question'],
+    ['guide', 'Give guidance'],
+    ['answer', 'Answer a verified provider prompt'],
+  ]) {
+    const option = document.createElement('option');
+    option.value = value;
+    option.textContent = text;
+    intent.append(option);
+  }
+  intentLabel.append(intent);
   const label = document.createElement('label');
   label.textContent = 'Follow-up message';
   const textarea = document.createElement('textarea');
@@ -88,29 +104,53 @@ function createTerminal(raw) {
   formStatus.className = 'form-status';
   formStatus.setAttribute('role', 'status');
   formStatus.setAttribute('aria-live', 'polite');
-  form.append(label, submit, formStatus);
-  form.addEventListener('submit', (event) => sendFollowup(event, raw.id, textarea, submit, formStatus));
+  form.append(intentLabel, label, submit, formStatus);
+  form.addEventListener('submit', (event) => sendFollowup(event, raw.id, intent, textarea, submit, formStatus));
   body.append(form);
   details.append(body);
   return details;
 }
 
-async function sendFollowup(event, terminalId, textarea, submit, status) {
+async function sendFollowup(event, terminalId, intent, textarea, submit, status) {
   event.preventDefault();
   const message = textarea.value.trim();
   if (!message) return;
   submit.disabled = true;
-  status.textContent = 'Sending…';
+  status.textContent = 'Checking current run state…';
+  let submitted = false;
   try {
-    await fetchJSON(`/api/terminals/${terminalId}/messages`, {
+    const current = await fetchJSON(`/api/terminals/${terminalId}`);
+    if (current.status === 'processing') {
+      status.textContent = 'Not sent: agent is processing. Your draft is preserved.';
+      return;
+    }
+    if (!current.session_incarnation_id || !Number.isInteger(current.status_generation)) {
+      status.textContent = 'Not sent: current run identity is unverified. Your draft is preserved.';
+      return;
+    }
+    submitted = true;
+    const result = await fetchJSON(`/api/terminals/${terminalId}/messages`, {
       method: 'POST',
-      headers: { 'Content-Type': 'text/plain', 'X-Council-Token': state.actionToken },
+      headers: {
+        'Content-Type': 'text/plain',
+        'X-Council-Token': state.actionToken,
+        'X-Council-Intent': intent.value,
+        'X-Council-Session-Incarnation': current.session_incarnation_id,
+        'X-Council-Status-Generation': String(current.status_generation),
+      },
       body: message,
     });
-    status.textContent = 'Follow-up delivered.';
+    if (result.success !== true || !result.dispatch_boundary) {
+      status.textContent = 'Delivery uncertain: CAO did not confirm acceptance. Reconcile before retrying; your draft is preserved.';
+      return;
+    }
+    status.textContent = 'Accepted by CAO; response not yet observed. No automatic retry.';
     textarea.value = '';
-  } catch {
-    status.textContent = 'Follow-up failed. Try again.';
+  } catch (error) {
+    const detail = error.details?.join('; ') || error.message;
+    status.textContent = !submitted || (error.status >= 400 && error.status < 500)
+      ? `Not sent: ${detail}. Your draft is preserved.`
+      : `Delivery uncertain: ${detail}. Reconcile before retrying; your draft is preserved.`;
   } finally {
     submit.disabled = false;
   }

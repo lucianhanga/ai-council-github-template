@@ -14,6 +14,15 @@ from tools.council_workflow import ManifestTooLargeError, load_manifest, safe_pa
 TERMINAL_ID = re.compile(r'^[a-f0-9]{8}$')
 MAX_UPSTREAM_BODY = 1024 * 1024
 MAX_MESSAGE_BODY = 16 * 1024
+SAFE_QUESTION_STATUSES = {'idle', 'completed'}
+NATIVE_ANSWER_PROVIDERS = {'claude_code', 'codex'}
+
+
+class FollowupError(ValueError):
+    def __init__(self, status, code, message):
+        super().__init__(message)
+        self.status = status
+        self.code = code
 
 
 def normalize_terminal(raw):
@@ -108,6 +117,12 @@ class DashboardServer:
                 except (ValueError, UnicodeDecodeError):
                     dashboard._send_json(self, 400, {'error': 'invalid message'})
                     return
+                try:
+                    terminal = dashboard._read_terminal(terminal_id)
+                    dashboard._validate_followup(terminal, self.headers)
+                except FollowupError as error:
+                    dashboard._send_json(self, error.status, {'error': error.code, 'details': [str(error)]})
+                    return
                 query = urllib.parse.urlencode({'message': message, 'sender_id': 'dashboard'})
                 dashboard._proxy(self, 'POST', f'/terminals/{terminal_id}/input?{query}', body=b'')
 
@@ -194,6 +209,59 @@ class DashboardServer:
             self._send_json(handler, 404, {'error': 'not found'})
             return
         self._proxy(handler, 'GET', f'/terminals/{terminal_id}{remainder}')
+
+    def _read_terminal(self, terminal_id):
+        connection = http.client.HTTPConnection(self.upstream_host, self.upstream_port, timeout=10)
+        try:
+            connection.request('GET', f'/terminals/{terminal_id}', headers={
+                'Authorization': f'Bearer {self.dashboard_token}',
+                'Content-Type': 'application/json',
+            })
+            response = connection.getresponse()
+            payload = response.read(MAX_UPSTREAM_BODY + 1)
+            if len(payload) > MAX_UPSTREAM_BODY:
+                raise FollowupError(502, 'upstream-too-large', 'Current terminal state is too large to verify')
+            if response.status != 200:
+                raise FollowupError(502, 'state-unavailable', 'Current terminal state is unavailable; nothing was sent')
+            terminal = json.loads(payload)
+            if not isinstance(terminal, dict) or terminal.get('id') != terminal_id:
+                raise FollowupError(409, 'stale-run', 'Terminal identity changed; nothing was sent')
+            return terminal
+        except FollowupError:
+            raise
+        except (OSError, http.client.HTTPException, json.JSONDecodeError):
+            raise FollowupError(502, 'state-unavailable', 'Current terminal state is unavailable; nothing was sent')
+        finally:
+            connection.close()
+
+    @staticmethod
+    def _validate_followup(terminal, headers):
+        intent = headers.get('X-Council-Intent', 'ask')
+        if intent not in ('ask', 'guide', 'answer'):
+            raise FollowupError(400, 'invalid-intent', 'Intent must be ask, guide, or answer')
+        expected_incarnation = headers.get('X-Council-Session-Incarnation', '')
+        if not expected_incarnation or terminal.get('session_incarnation_id') != expected_incarnation:
+            raise FollowupError(409, 'stale-run', 'Terminal session incarnation is stale or unverified; nothing was sent')
+        try:
+            expected_generation = int(headers.get('X-Council-Status-Generation', ''))
+        except ValueError:
+            raise FollowupError(409, 'stale-state', 'Terminal status generation is stale or unverified; nothing was sent')
+        if terminal.get('status_generation') != expected_generation:
+            raise FollowupError(409, 'stale-state', 'Terminal status generation changed; nothing was sent')
+        status = terminal.get('status')
+        if intent == 'answer':
+            if terminal.get('provider') not in NATIVE_ANSWER_PROVIDERS:
+                raise FollowupError(409, 'unsupported-answer', 'This provider has no verified native answer state; nothing was sent')
+            if status != 'waiting_user_answer':
+                raise FollowupError(409, 'not-waiting', 'The provider is not waiting for an answer; nothing was sent')
+        elif status not in SAFE_QUESTION_STATUSES:
+            if status == 'processing':
+                message = 'The agent is processing; your draft was not sent'
+            elif status == 'waiting_user_answer':
+                message = 'Use answer intent only after verifying the provider prompt; nothing was sent'
+            else:
+                message = f'Terminal state {status or "unknown"} is not safe for follow-up; nothing was sent'
+            raise FollowupError(409, 'unsafe-state', message)
 
     def _proxy(self, handler, method, path, body=None):
         connection = http.client.HTTPConnection(self.upstream_host, self.upstream_port, timeout=30 if method == 'POST' else 10)

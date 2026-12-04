@@ -28,6 +28,7 @@ This is the target visual language for UI changes, not a claim that every depict
 ## Current state
 
 - **M1 is merged:** manual project inception, exact-revision approvals, workflow validation, and accessible visualization are available.
+- **TD-1 follow-up safety is implemented:** exact run/state checks, provider-aware answers, honest acceptance states, and draft preservation.
 - **CR1 is approved with host-run sync:** a read-only GitHub Projects mirror is the next new capability.
 - **Human approval remains mandatory** for specifications, publication, and PR integration.
 

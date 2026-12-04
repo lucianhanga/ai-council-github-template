@@ -30,7 +30,7 @@ p { line-height: 1.55; }
 .summary, summary { cursor: pointer; }
 summary { padding: 1rem 1.25rem; font-weight: 700; min-block-size: 48px; }
 summary::marker, summary::-webkit-details-marker { color: var(--mint); }
-summary:focus-visible, button:focus-visible, textarea:focus-visible, a:focus-visible {
+summary:focus-visible, button:focus-visible, textarea:focus-visible, select:focus-visible, a:focus-visible {
   outline: 3px solid var(--amber);
   outline-offset: 3px;
 }
@@ -68,7 +68,9 @@ pre {
 pre code { font-family: "SFMono-Regular", Consolas, monospace; font-size: 0.85rem; }
 form { display: grid; gap: 0.75rem; }
 label { display: grid; gap: 0.35rem; font-weight: 600; }
-textarea { font: inherit; font-size: max(1rem, 1em); color: var(--text); background: #0b1724; border: 1px solid var(--border); border-radius: 10px; padding: 0.75rem; min-height: 6rem; resize: vertical; }
+textarea, select { font: inherit; font-size: max(1rem, 1em); color: var(--text); background: #0b1724; border: 1px solid var(--border); border-radius: 10px; padding: 0.75rem; }
+textarea { min-height: 6rem; resize: vertical; }
+select { min-block-size: 48px; }
 button { font: inherit; font-weight: 700; color: #10241e; background: var(--mint); border: 0; border-radius: 10px; padding: 0.8rem 1rem; min-block-size: 48px; cursor: pointer; }
 button:disabled { opacity: 0.65; cursor: wait; }
 .form-status { color: var(--muted); font-size: 0.9rem; }
