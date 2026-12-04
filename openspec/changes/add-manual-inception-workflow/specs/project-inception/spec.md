@@ -1,0 +1,43 @@
+# Spec Delta
+
+## Purpose
+
+Lets an operator turn a high-level product brief into scoped, reviewable product and architecture artifacts before implementation begins.
+
+## ADDED Requirements
+
+### Requirement: Reusable inception guidance
+
+The template SHALL provide role guidance for discovery, architecture, independent review, and planning, plus lightweight product and architecture document templates. The guidance SHALL NOT mandate a language, framework, cloud, or distributed architecture.
+
+#### Scenario: Reuse in a new project
+
+- **WHEN** an operator initializes a disposable project from the template
+- **THEN** the role guidance and document templates are available without changing project-owned content
+
+### Requirement: Product and architecture artifacts
+
+The workflow SHALL produce a product vision, story map, architecture blueprint, measurable quality-attribute proposals, risks, and relevant decisions. Each artifact SHALL identify assumptions, unresolved questions, and material constraints without inventing missing facts.
+
+#### Scenario: Complete M1 discovery
+
+- **WHEN** an operator supplies a small personal document-manager brief
+- **THEN** the generated artifacts define an upload/retrieve MVP, defer AI search, and identify unresolved decisions without implementing application code
+
+### Requirement: Exact-revision approval
+
+The workflow SHALL record each gate decision with the referenced artifact, exact commit or content hash, decision, approver, and timestamp. A material artifact change SHALL invalidate its previous approval for dependent work.
+
+#### Scenario: Approval becomes stale
+
+- **WHEN** an approved artifact is modified after its gate decision
+- **THEN** workflow validation marks that approval stale and blocks dependent transitions
+
+### Requirement: No unauthorized side effects
+
+The M1 workflow SHALL NOT publish GitHub changes, modify protected `main`, merge a pull request, expose credentials, or implement the target product.
+
+#### Scenario: Manual inception run
+
+- **WHEN** the operator runs the M1 workflow in a disposable repository
+- **THEN** all resulting artifacts are version-controlled and no remote issue, PR, or production deployment is created

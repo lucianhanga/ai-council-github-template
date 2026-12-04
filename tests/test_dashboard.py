@@ -2,6 +2,7 @@ import json
 import pathlib
 import shutil
 import subprocess
+import tempfile
 import threading
 import unittest
 import urllib.error
@@ -48,12 +49,22 @@ class DashboardTests(unittest.TestCase):
         cls.upstream = ThreadingHTTPServer(('127.0.0.1', 0), UpstreamHandler)
         cls.upstream_thread = threading.Thread(target=cls.upstream.serve_forever, daemon=True)
         cls.upstream_thread.start()
+        cls.workflow_tmp = tempfile.TemporaryDirectory()
+        cls.workflow_root = pathlib.Path(cls.workflow_tmp.name)
+        workflow_path = cls.workflow_root / '.ai/council/workflow.json'
+        workflow_path.parent.mkdir(parents=True)
+        workflow_path.write_text(json.dumps({
+            'schema': 1,
+            'project': {'name': 'demo', 'issue': None, 'change': 'demo'},
+            'stages': [], 'handoffs': [], 'gates': [], 'checks': [],
+        }))
         cls.dashboard = DashboardServer(
             host='127.0.0.1',
             port=0,
             upstream_url=f'http://127.0.0.1:{cls.upstream.server_port}',
             dashboard_token='secret',
             static_dir=pathlib.Path(__file__).resolve().parents[1] / 'tools' / 'dashboard',
+            project_root=cls.workflow_root,
         )
         cls.dashboard_thread = threading.Thread(target=cls.dashboard.serve_forever, daemon=True)
         cls.dashboard_thread.start()
@@ -65,6 +76,7 @@ class DashboardTests(unittest.TestCase):
         cls.upstream.shutdown()
         cls.dashboard_thread.join()
         cls.upstream_thread.join()
+        cls.workflow_tmp.cleanup()
 
     def request(self, path, headers=None):
         request = urllib.request.Request(self.base + path, headers=headers or {})
@@ -72,7 +84,10 @@ class DashboardTests(unittest.TestCase):
             with urllib.request.urlopen(request, timeout=5) as response:
                 return response.status, response.read()
         except urllib.error.HTTPError as error:
-            return error.code, error.read()
+            try:
+                return error.code, error.read()
+            finally:
+                error.close()
 
     def test_normalize_terminal_preserves_activity_fields(self):
         terminal = normalize_terminal({
@@ -98,6 +113,53 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(body)[0]['id'], 'abc12345')
 
+    def test_workflow_endpoint_returns_bounded_manifest(self):
+        status, body = self.request('/api/workflow')
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)['project']['name'], 'demo')
+
+    def test_workflow_endpoint_rejects_malformed_manifest(self):
+        path = self.workflow_root / '.ai/council/workflow.json'
+        original = path.read_bytes()
+        path.write_text('{invalid')
+        try:
+            self.assertEqual(self.request('/api/workflow')[0], 422)
+        finally:
+            path.write_bytes(original)
+
+    def test_workflow_endpoint_returns_404_when_missing(self):
+        path = self.workflow_root / '.ai/council/workflow.json'
+        saved = path.with_suffix('.saved')
+        path.rename(saved)
+        try:
+            self.assertEqual(self.request('/api/workflow')[0], 404)
+        finally:
+            saved.rename(path)
+
+    def test_workflow_endpoint_rejects_nested_schema_errors(self):
+        path = self.workflow_root / '.ai/council/workflow.json'
+        original = path.read_bytes()
+        path.write_text(json.dumps({
+            'schema': 1,
+            'project': {'name': 'demo', 'issue': None, 'change': 'demo'},
+            'stages': [], 'handoffs': [{}], 'gates': [], 'checks': [],
+        }))
+        try:
+            status, body = self.request('/api/workflow')
+            self.assertEqual(status, 422)
+            self.assertIn('missing field', json.loads(body)['details'][0])
+        finally:
+            path.write_bytes(original)
+
+    def test_workflow_endpoint_rejects_oversize_manifest(self):
+        path = self.workflow_root / '.ai/council/workflow.json'
+        original = path.read_bytes()
+        path.write_bytes(b' ' * (1024 * 1024 + 1))
+        try:
+            self.assertEqual(self.request('/api/workflow')[0], 413)
+        finally:
+            path.write_bytes(original)
+
     def test_health_and_terminal_routes_proxy_with_upstream_auth(self):
         self.assertEqual(self.request('/api/health')[0], 200)
         self.assertEqual(self.request('/api/terminals/abc12345')[0], 200)
@@ -110,6 +172,7 @@ class DashboardTests(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError) as caught:
             urllib.request.urlopen(request, timeout=5)
         self.assertEqual(caught.exception.code, 405)
+        caught.exception.close()
 
     def test_followup_requires_origin_and_action_token(self):
         path = '/api/terminals/abc12345/messages'
@@ -119,6 +182,7 @@ class DashboardTests(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError) as caught:
             urllib.request.urlopen(request, timeout=5)
         self.assertEqual(caught.exception.code, 403)
+        caught.exception.close()
 
     def test_host_header_is_required(self):
         status, _ = self.request('/api/health', {'Host': 'example.com'})

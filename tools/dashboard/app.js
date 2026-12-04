@@ -1,10 +1,21 @@
-const state = { actionToken: '', terminals: new Map(), timer: null, request: null };
+const state = { actionToken: '', terminals: new Map(), terminalOutput: new Map(), workflowNodes: new Map(), timer: null, request: null };
 
 const byId = (id) => document.getElementById(id);
 
 async function fetchJSON(path, options = {}) {
   const response = await fetch(path, { cache: 'no-store', ...options });
-  if (!response.ok) throw new Error(`Request failed (${response.status})`);
+  if (!response.ok) {
+    const error = new Error(`Request failed (${response.status})`);
+    try {
+      const payload = await response.json();
+      error.details = Array.isArray(payload.details)
+        ? payload.details.filter((detail) => typeof detail === 'string').slice(0, 8).map((detail) => detail.slice(0, 500))
+        : [];
+    } catch {
+      error.details = [];
+    }
+    throw error;
+  }
   return response.json();
 }
 
@@ -52,7 +63,8 @@ function createTerminal(raw) {
   );
 
   const outputLabel = document.createElement('p');
-  outputLabel.textContent = 'Latest output (tail only)';
+  outputLabel.dataset.role = 'output-state';
+  outputLabel.textContent = raw.outputState || 'Latest output (tail only)';
   const output = document.createElement('pre');
   output.setAttribute('role', 'region');
   output.setAttribute('aria-label', `Output from ${raw.description || raw.id}`);
@@ -112,13 +124,123 @@ function updateTerminal(raw) {
     byId('terminals').append(details);
   }
   details.querySelector('[data-role="status"]').textContent = raw.status || 'unknown';
+  details.querySelector('[data-role="output-state"]').textContent = raw.outputState || 'Latest output (tail only)';
   details.querySelector('pre code').textContent = raw.output || 'No output yet.';
+}
+
+function workflowNode(key, title, status, lines) {
+  let details = state.workflowNodes.get(key);
+  if (!details) {
+    details = document.createElement('details');
+    details.className = 'stage workflow-node';
+    details.dataset.workflowKey = key;
+    const summary = document.createElement('summary');
+    const titleElement = document.createElement('span');
+    titleElement.className = 'workflow-node-title';
+    const statusElement = document.createElement('span');
+    statusElement.className = 'status-badge';
+    statusElement.dataset.role = 'status';
+    summary.append(titleElement, statusElement);
+    const body = document.createElement('div');
+    body.className = 'stage-body';
+    const list = document.createElement('dl');
+    body.append(list);
+    details.append(summary, body);
+    state.workflowNodes.set(key, details);
+  }
+  details.querySelector('.workflow-node-title').textContent = title;
+  details.querySelector('[data-role="status"]').textContent = status || 'not-started';
+  const list = details.querySelector('dl');
+  list.replaceChildren();
+  for (const [label, value] of lines) {
+    if (value === null || value === undefined || value === '') continue;
+    const term = document.createElement('dt');
+    term.textContent = label;
+    const description = document.createElement('dd');
+    description.textContent = String(value);
+    list.append(term, description);
+  }
+  return details;
+}
+
+function renderWorkflow(workflow) {
+  const container = byId('workflow-stages');
+  const nodes = [];
+  for (const stage of workflow?.stages || []) {
+    nodes.push(workflowNode(`stage-${stage.id}`, `${stage.id} · ${stage.kind}`, stage.status, [
+      ['Owner', stage.owner],
+      ['Artifacts', (stage.artifacts || []).join(', ')],
+      ['Revision', stage.revision],
+      ['CAO session', stage.session],
+      ['Depends on', (stage.dependsOn || []).join(', ')],
+    ]));
+  }
+  for (const handoff of workflow?.handoffs || []) {
+    nodes.push(workflowNode(`handoff-${handoff.from}-${handoff.to}`, `Handoff · ${handoff.from} → ${handoff.to}`, 'recorded', [
+      ['Artifact', handoff.artifact],
+      ['Revision', handoff.revision],
+      ['Reason', handoff.reason],
+    ]));
+  }
+  for (const gate of workflow?.gates || []) {
+    nodes.push(workflowNode(`gate-${gate.id}`, `${gate.id} · ${gate.kind} gate`, gate.status, [
+      ['Artifact', gate.artifact],
+      ['Revision', gate.revision],
+      ['Decision', gate.decision],
+      ['Approver', gate.approver],
+      ['Decided at', gate.decidedAt],
+    ]));
+  }
+  for (const check of workflow?.checks || []) {
+    nodes.push(workflowNode(`check-${check.id}`, `Quality · ${check.id}`, check.status, [
+      ['Command', check.command],
+      ['Revision', check.revision],
+      ['Evidence', check.evidence],
+    ]));
+  }
+  const current = Array.from(container.children);
+  const active = document.activeElement;
+  const focusedKey = active?.closest('.workflow-node')?.dataset.workflowKey;
+  const summaryFocused = active?.matches('.workflow-node summary');
+  if (current.length !== nodes.length || current.some((node, index) => node !== nodes[index])) {
+    container.replaceChildren(...nodes);
+    if (focusedKey && summaryFocused) state.workflowNodes.get(focusedKey)?.querySelector('summary').focus();
+  }
+  container.hidden = nodes.length === 0;
+}
+
+async function refreshWorkflow() {
+  const status = byId('workflow-status');
+  try {
+    const workflow = await fetchJSON('/api/workflow', { signal: state.request?.signal });
+    renderWorkflow(workflow);
+    status.textContent = '';
+  } catch (error) {
+    if (error.message.includes('404')) {
+      renderWorkflow(null);
+      status.textContent = 'No workflow manifest yet. Initialize .ai/council/workflow.json to visualize inception.';
+      return;
+    }
+    if (error.name === 'AbortError') throw error;
+    const detail = error.details?.join('; ') || error.message;
+    const container = byId('workflow-stages');
+    if (container.children.length) {
+      for (const node of container.children) {
+        const badge = node.querySelector('[data-role="status"]');
+        if (!badge.textContent.startsWith('last valid:')) badge.textContent = `last valid: ${badge.textContent}`;
+      }
+      status.textContent = `Current workflow error: ${detail}. Showing last valid workflow; revalidate before acting.`;
+    } else {
+      status.textContent = `Workflow error: ${detail}. Run python3 tools/council_workflow.py validate for details.`;
+    }
+  }
 }
 
 async function refresh() {
   if (state.request) return;
   state.request = new AbortController();
   try {
+    await refreshWorkflow();
     const sessions = await fetchJSON('/api/sessions', { signal: state.request.signal });
     const seen = new Set();
     for (const session of sessions) {
@@ -126,14 +248,24 @@ async function refresh() {
       for (const terminal of terminals) {
         const current = await fetchJSON(`/api/terminals/${terminal.id}`, { signal: state.request.signal });
         let output = '';
+        let outputState = '';
         try {
           const result = await fetchJSON(`/api/terminals/${terminal.id}/output?mode=last`, { signal: state.request.signal });
           output = result.output || '';
-        } catch {
-          output = 'Output is not available yet.';
+          outputState = result.stale
+            ? 'Latest available output is stale; showing tail only.'
+            : result.truncated ? 'Output truncated; showing latest available tail.' : 'Latest output (tail only).';
+          state.terminalOutput.set(terminal.id, { output, outputState });
+        } catch (error) {
+          if (error.name === 'AbortError') throw error;
+          const cached = state.terminalOutput.get(terminal.id);
+          output = cached?.output || '';
+          outputState = cached
+            ? 'Output unavailable; showing stale tail from the last successful read.'
+            : `Output unavailable; terminal status is ${current.status || terminal.status || 'unknown'}.`;
         }
         seen.add(terminal.id);
-        updateTerminal({ ...terminal, ...current, output });
+        updateTerminal({ ...terminal, ...current, output, outputState });
       }
     }
     byId('empty-state').hidden = seen.size > 0;

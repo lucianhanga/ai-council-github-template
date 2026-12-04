@@ -8,6 +8,7 @@ import re
 import threading
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from tools.council_workflow import ManifestTooLargeError, load_manifest, safe_path, validate_manifest
 
 
 TERMINAL_ID = re.compile(r'^[a-f0-9]{8}$')
@@ -39,9 +40,10 @@ def normalize_terminals(payload):
 
 
 class DashboardServer:
-    def __init__(self, host, port, upstream_url, dashboard_token, static_dir):
+    def __init__(self, host, port, upstream_url, dashboard_token, static_dir, project_root=None):
         self.dashboard_token = dashboard_token
         self.static_dir = pathlib.Path(static_dir).resolve()
+        self.project_root = pathlib.Path(project_root or pathlib.Path.cwd()).resolve()
         parsed = urllib.parse.urlparse(upstream_url)
         if parsed.scheme != 'http' or not parsed.hostname or not parsed.port:
             raise ValueError('Dashboard upstream must be an http URL with an explicit port')
@@ -63,6 +65,8 @@ class DashboardServer:
                     return
                 if self.path in ('/', '/index.html', '/style.css', '/app.js'):
                     dashboard._serve_static(self)
+                elif self.path == '/api/workflow':
+                    dashboard._serve_workflow(self)
                 elif self.path == '/api/dashboard/config':
                     dashboard._send_json(self, 200, {
                         'actionToken': dashboard.dashboard_token,
@@ -158,6 +162,25 @@ class DashboardServer:
             self._send_json(handler, 404, {'error': 'not found'})
             return
         self._proxy(handler, 'GET', f'/sessions/{urllib.parse.quote(session_name)}/terminals')
+
+    def _serve_workflow(self, handler):
+        try:
+            path = safe_path(self.project_root, '.ai/council/workflow.json')
+            if not path.is_file():
+                self._send_json(handler, 404, {'error': 'workflow not found', 'status': 'empty'})
+                return
+            payload = load_manifest(self.project_root)
+            errors = validate_manifest(self.project_root, payload)
+            if errors:
+                self._send_json(handler, 422, {'error': 'invalid workflow', 'details': errors})
+                return
+            self._send_json(handler, 200, payload)
+        except ManifestTooLargeError as error:
+            self._send_json(handler, 413, {'error': 'workflow manifest too large', 'details': [str(error)]})
+        except FileNotFoundError:
+            self._send_json(handler, 404, {'error': 'workflow not found', 'status': 'empty'})
+        except (OSError, ValueError, json.JSONDecodeError) as error:
+            self._send_json(handler, 422, {'error': 'invalid workflow', 'details': [str(error)]})
 
     def _proxy_terminal(self, handler):
         suffix = handler.path[len('/api/terminals/'):]

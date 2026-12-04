@@ -146,20 +146,20 @@
     <text x="72" y="753" class="label">GITHUB DEVELOPMENT FLOW</text>
     <line x1="72" y1="778" x2="1528" y2="778" stroke="#304659"/>
     <g transform="translate(72 808)">
-      <text x="0" y="0" class="flow-title">Task</text>
-      <text x="0" y="28" class="flow-subtitle">human request</text>
+      <text x="0" y="0" class="flow-title">GitHub issue</text>
+      <text x="0" y="28" class="flow-subtitle">human intent</text>
       <line x1="150" y1="-8" x2="240" y2="-8" stroke="#6d8499" marker-end="url(#arrow)"/>
-      <text x="275" y="0" class="flow-title">Worktree</text>
-      <text x="275" y="28" class="flow-subtitle">isolated changes</text>
+      <text x="275" y="0" class="flow-title">OpenSpec</text>
+      <text x="275" y="28" class="flow-subtitle">proposal + handoffs</text>
       <line x1="425" y1="-8" x2="515" y2="-8" stroke="#6d8499" marker-end="url(#arrow)"/>
-      <text x="550" y="0" class="flow-title">Council</text>
-      <text x="550" y="28" class="flow-subtitle">implement + review</text>
+      <text x="550" y="0" class="flow-title">Decision gate</text>
+      <text x="550" y="28" class="flow-subtitle">human approval</text>
       <line x1="710" y1="-8" x2="800" y2="-8" stroke="#6d8499" marker-end="url(#arrow)"/>
-      <text x="835" y="0" class="flow-title">Quality gate</text>
-      <text x="835" y="28" class="flow-subtitle">objective checks</text>
+      <text x="835" y="0" class="flow-title">CAO agents</text>
+      <text x="835" y="28" class="flow-subtitle">parallel worktrees</text>
       <line x1="1020" y1="-8" x2="1110" y2="-8" stroke="#6d8499" marker-end="url(#arrow)"/>
-      <text x="1145" y="0" class="flow-title">Pull request</text>
-      <text x="1145" y="28" class="flow-subtitle">human merge decision</text>
+      <text x="1145" y="0" class="flow-title">Quality + PR</text>
+      <text x="1145" y="28" class="flow-subtitle">checks + human merge</text>
     </g>
   </g>
 </svg>

@@ -66,6 +66,36 @@ class AdoptionTests(unittest.TestCase):
         self.assertEqual(p.read_text(), 'my custom policy\n')
         self.assertIn('CONFLICT', r.stdout)
 
+    def test_inception_guidance_is_propagated(self):
+        (self.dest / '.devcontainer/devcontainer.json').unlink()
+        result = self.run_adopt(True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for relative in (
+            '.ai/council/workflow.schema.json',
+            '.ai/council/roles/discovery.md',
+            '.ai/council/workflows/inception.md',
+            '.ai/council/templates/product/vision.md',
+            '.ai/council/templates/architecture/blueprint.md',
+            'tools/council_workflow.py',
+        ):
+            self.assertTrue((self.dest / relative).is_file(), relative)
+
+    def test_project_owned_inception_files_are_preserved(self):
+        (self.dest / '.devcontainer/devcontainer.json').unlink()
+        owned = {
+            'docs/product/vision.md': 'customized product vision\n',
+            'docs/architecture/blueprint.md': 'customized architecture\n',
+            '.ai/council/workflow.json': '{"project":"custom"}\n',
+        }
+        for relative, content in owned.items():
+            path = self.dest / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content)
+        result = self.run_adopt(True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for relative, content in owned.items():
+            self.assertEqual((self.dest / relative).read_text(), content)
+
     def test_obsolete_managed_file_is_removed_only_when_unmodified(self):
         (self.dest / '.devcontainer/devcontainer.json').unlink()
         self.assertEqual(self.run_adopt(True).returncode, 0)
