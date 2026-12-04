@@ -1,0 +1,498 @@
+# AI Council — Current Implementation Reference
+
+> Status date: 2026-12-04
+>
+> Audience: AI coding agents and operators maintaining or using the AI Council template. This document describes implemented behavior, not aspirational architecture. Read `AGENTS.md` and `.ai/council/POLICY.md` before changing the system.
+
+## 1. System purpose
+
+AI Council is a reusable, public GitHub template for isolated, specification-driven development with multiple coding agents.
+
+The current model is:
+
+- **GitHub Issues and Projects** define and track work.
+- **OpenSpec** stores proposals, requirements, design decisions, and implementation tasks.
+- **AWS Labs CLI Agent Orchestrator (CAO)** executes agents in parallel tmux terminals and Git worktrees.
+- **A thin custom dashboard** visualizes CAO activity and delivers follow-up questions.
+- **Docker Compose** isolates each repository and persists its provider home volume.
+- **GitHub Actions and human review** gate integration into `main`.
+
+Cezar has been removed from the current image, launcher, dependency manifest, and template workflows. Legacy Cezar runtime data remains ignored and is not deleted automatically.
+
+## 2. Public project resources
+
+- Repository: https://github.com/lucianhanga/ai-council-github-template
+- Repository is public and enabled as a GitHub template.
+- Default branch: `main`.
+- Development project: https://github.com/users/lucianhanga/projects/21
+- Technical-debt epic: https://github.com/lucianhanga/ai-council-github-template/issues/5
+
+`main` is protected by an active ruleset requiring:
+
+- Pull requests.
+- A green `quality-gate` check.
+- Resolved review conversations.
+- No force pushes.
+- No branch deletion.
+
+The ruleset currently requires zero approving reviews to support solo development. This does not remove the need for objective checks and human review.
+
+## 3. Implemented component map
+
+| Component | Current responsibility |
+|---|---|
+| GitHub Issues | Business intent, bugs, feature requests, and technical debt |
+| GitHub Projects | Work visualization and tracking |
+| GitHub PRs | Review, CI, and human merge decisions |
+| OpenSpec | Durable requirements, design decisions, and tasks |
+| CAO | Provider execution, tmux sessions, worktrees, live output, and input |
+| Thin dashboard | Read-only workflow visualization plus authenticated follow-up messages |
+| Docker | Repository isolation and persistent home state |
+| Native AI CLIs | Model-specific reasoning, implementation, and review |
+
+No component should assume another component's role. In particular:
+
+- Cezar is not required.
+- The dashboard is not a specification store.
+- OpenSpec does not orchestrate processes.
+- CAO does not own GitHub approval.
+- Docker worktrees are not a complete credential boundary.
+
+## 4. Pinned tool versions
+
+Current dependency pins are:
+
+| Tool | Version |
+|---|---|
+| Claude Code | `2.1.335` |
+| Codex CLI | `0.173.0` |
+| Kimi Code | `2.9.0` |
+| OpenSpec | `@fission-ai/openspec` `2.3.0` |
+| CAO | `cli-agent-orchestrator` `2.5.5` |
+| uv | `0.13.12` |
+| Node.js runtime | `22.23.5` observed in smoke |
+| Python runtime | `3.11.2` observed in smoke |
+| tmux | `3.3a` supplied by Debian |
+
+The Python dependency graph is locked in `infra/ai-council/cao-requirements.txt`. The Node dependency graph is locked in `infra/ai-council/cli-packages/package-lock.json`.
+
+The verified Kimi model identifier is:
+
+```text
+kimi-code/k3.1-pro
+```
+
+The provider-qualified form is required by the observed Kimi 2.9.0 installation. CAO accepts this value and forwards it to Kimi's `--model` option. A successful thinking-enabled response and a follow-up response were observed. Do not substitute the bare `k3.1-pro` without verifying the current provider configuration; the bare identifier was rejected by this installation.
+
+## 5. Repository isolation and runtime state
+
+Each checkout derives its Compose project name from a SHA-256 digest of its absolute path:
+
+```text
+aicouncil-<first-12-hex-digits>
+```
+
+Each checkout receives independent:
+
+- Container.
+- Network.
+- Named `council_home` volume.
+- Provider CLI login state.
+- CAO/dashboard token.
+
+Container mounts and paths:
+
+| Path | Purpose |
+|---|---|
+| `/workspace` | Current repository bind mount |
+| `/home/council` | Persistent home volume |
+| `/home/council/.cao-token` | Owner-only generated local API token |
+| `/home/council/cao.log` | CAO server log |
+| `/home/council/council-dashboard.log` | Dashboard log |
+| `/workspace/.cao/worktrees/<terminal-id>` | CAO-created worktree |
+| `/workspace/openspec/` | Project-owned OpenSpec artifacts |
+| `/workspace/.ai/cezar/` | Legacy Cezar runtime data; ignored and preserved |
+
+Security properties:
+
+- Container runs as non-root UID 1000.
+- Root filesystem is read-only.
+- `/tmp` is a bounded 512 MiB tmpfs and is non-executable in the observed runtime.
+- All Linux capabilities are dropped.
+- `no-new-privileges` is enabled.
+- Process and memory limits are 512 processes and 8 GiB.
+- No host Docker socket, host home directory, or other repository is mounted.
+- The three agents in one repository container share that repository's provider credentials. This is not per-provider credential isolation.
+
+Do not put provider secrets into Git, prompts, issue text, workflow artifacts, or logs.
+
+## 6. Launcher contract
+
+The public launcher is `./ai-council`.
+
+### Lifecycle
+
+```bash
+./ai-council up             # build and start/rebuild this repository's container
+./ai-council shell          # open a shell in the running container
+./ai-council login          # instructions plus a shell for provider authentication
+./ai-council doctor         # validate Compose and show running services
+./ai-council stop           # stop services, preserve home volume
+./ai-council down           # stop/remove services and network, preserve home volume
+./ai-council destroy        # confirmation-gated deletion of login/state volume
+```
+
+### Execution UI
+
+```bash
+./ai-council ui             # foreground CAO and dashboard
+./ai-council ui-background  # detached CAO and dashboard
+./ai-council url            # print the current random host-loopback URL
+./ai-council logs           # show CAO and dashboard logs
+```
+
+The dashboard URL changes when Docker recreates the container. Always use `./ai-council url` instead of bookmarking a permanent port.
+
+`tools/start_council.sh` performs the actual startup:
+
+1. Sets `CAO_MEMORY_ENABLED=false`.
+2. Creates `/home/council/.cao-token` if absent, with mode `0600`.
+3. Exports `CAO_AUTH_LOCAL_TOKEN`.
+4. Starts `cao-server` on container `127.0.0.1:9889`.
+5. Starts the dashboard on container `0.0.0.0:4322`.
+6. Writes logs into the persistent home volume.
+
+Only the dashboard is published to the host, on a random `127.0.0.1` port. CAO's API remains on container loopback.
+
+## 7. Template update propagation
+
+The template includes a non-destructive overlay updater in `tools/adopt.py`.
+
+### User-facing command
+
+```bash
+./ai-council update [TEMPLATE_PATH] [--apply]
+```
+
+Behavior:
+
+- Without `--apply`, prints a preview and writes nothing.
+- With `--apply`, updates managed files and writes the ignored manifest.
+- The first applied update stores the absolute template source in the manifest.
+- Later invocations can omit the template path.
+- Unknown options, duplicate `--apply`, and multiple paths are rejected before the updater runs.
+- The launcher uses `exec` so an applied update can safely replace the currently running launcher.
+- Existing project-owned `.ai/council/project.json` is preserved.
+- Customized files trigger `CONFLICT` and are not overwritten.
+- Untouched managed files are updated using previous-manifest SHA-256 hashes.
+- Obsolete files listed in `REMOVED_MANAGED` are removed only when their current hash matches the previous manifest. Customized obsolete files are preserved.
+- Runtime data, credentials, and Cezar history are not deleted by the migration.
+
+The manifest is `.ai/council/template-manifest.json` and contains:
+
+```json
+{
+  "schema": 1,
+  "source": "/absolute/template/path",
+  "files": {
+    "managed/path": "sha256"
+  }
+}
+```
+
+Projects created before the update command existed need a one-time bootstrap of the new `ai-council` and `tools/adopt.py`; an older launcher cannot execute a command it does not contain.
+
+## 8. OpenSpec workflow
+
+OpenSpec is initialized per project with:
+
+```bash
+./ai-council shell
+cd /workspace
+openspec init --tools kimi,codex,claude --scope project
+openspec validate --all --strict
+```
+
+The explicit `--scope project` is required for project-owned generated files. Without it, the observed CLI initially wrote shared skills under the container home. Those accidental global files were removed from the smoke home after the project-scoped initialization succeeded.
+
+Observed generated locations:
+
+- `.agents/skills/openspec-*/`
+- `.claude/skills/openspec-*/`
+
+The default `core` profile is intentional. Expanded workflows are not required for the current pilot.
+
+Typical change layout:
+
+```text
+openspec/
+├── config.yaml
+├── specs/
+└── changes/
+    └── <change-name>/
+        ├── proposal.md
+        ├── design.md
+        ├── tasks.md
+        └── specs/
+```
+
+Workflow contract:
+
+```text
+Issue → Proposal/specification/design/tasks → Human approval
+      → Implementation → Tests and independent review
+      → OpenSpec archive and human PR approval
+```
+
+Important distinctions:
+
+- OpenSpec validation proves artifact structure, not application correctness.
+- Application tests and code review must prove the implementation satisfies requirements.
+- Significant decisions belong in `design.md`, not only in chat history.
+- Keep one focused logical change per branch.
+- Human approval is not inferred from artifact existence or a successful process exit.
+
+## 9. CAO execution model
+
+CAO 2.5.5 supplies:
+
+- tmux-managed agent terminals.
+- Independent Git worktrees on request.
+- Provider-specific status detection.
+- Terminal output APIs.
+- Follow-up input APIs.
+- Session and provider inspection.
+
+Current provider discovery has observed Claude Code, Codex, and Kimi as installed. Other CAO provider drivers exist, but support is not claimed for every coding tool. Agent Plugins package skills and MCP servers; they are not provider-driver plugins. New providers require an upstream contribution or maintained fork.
+
+CAO memory is disabled. Fleet management, learning, scheduled flows, and multi-project control are not used by this pilot.
+
+### Worktree preservation invariant
+
+Never delete a CAO terminal or session when doing so could discard uncommitted or untracked work. CAO worktree cleanup can discard dirty contents. Before deletion:
+
+- Commit the work to a preserved branch, open a PR, or create a patch.
+- Verify that the branch, PR, or patch exists.
+- Inspect both tracked and untracked files.
+- Only then perform explicit cleanup.
+
+Launcher shutdown must never implicitly delete terminals or sessions.
+
+## 10. Thin dashboard
+
+The dashboard is implemented in:
+
+- `tools/council_dashboard.py`
+- `tools/dashboard/index.html`
+- `tools/dashboard/style.css`
+- `tools/dashboard/app.js`
+
+It uses Python standard-library HTTP facilities and vanilla HTML/CSS/JavaScript. There is no frontend framework, npm build, database, or second orchestration engine.
+
+### Current workflow nodes
+
+- **OpenSpec:** informational; requirements and decisions remain in OpenSpec.
+- **Human approval:** informational; approval remains external and human-owned.
+- **Implementation:** real CAO terminal nodes with provider, model, status, session, worktree, output, and follow-up form.
+- **Review:** informational; verification and PR approval remain external.
+
+Each terminal node uses native `<details>` and `<summary>`. Agent output is rendered as text, never as executable HTML. The first useful storage example is expanded by default. Other examples remain collapsible.
+
+The dashboard polls CAO at a bounded interval, refreshes terminal state and output, preserves existing node state, and exposes connection errors. It does not infer approval or associate a CAO session with an OpenSpec change automatically.
+
+### Proxy and security contract
+
+The dashboard proxies only exact required CAO route families:
+
+- Health.
+- Sessions.
+- Session terminals.
+- Individual terminal state.
+- Terminal output.
+- Provider discovery.
+- Terminal input for follow-up messages.
+
+It implements:
+
+- CAO bearer authentication.
+- Loopback Host checks.
+- Loopback Origin checks.
+- A per-dashboard action token for mutations.
+- Bounded request time and response size.
+- A maximum follow-up message size.
+- No DELETE/PUT/PATCH proxy surface.
+- No repository-wide static file serving.
+- No token logging.
+- Content Security Policy for the static site.
+
+## 11. Current dashboard limitations
+
+These are implemented limitations, not bugs to hide:
+
+1. **No launch form in the thin dashboard.** It visualizes existing CAO sessions and sends follow-ups. Creating new sessions currently requires a CAO CLI/API call or an operator-assisted task. A launch form is a future enhancement, not current behavior.
+2. **No OpenSpec/CAO association.** The dashboard cannot infer which CAO terminal implements which OpenSpec change.
+3. **Approval is informational.** The dashboard cannot enforce specification or PR approval by itself.
+4. **Output is a tail.** `mode=last` is not a complete history. Truncated or unavailable output must not be interpreted as a complete agent transcript.
+5. **Provider restrictions vary.** CAO's role restrictions are not equally enforceable across providers. Docker mounts and credentials remain the actual security boundaries.
+6. **Session recovery is not guaranteed by the custom dashboard.** Worktrees persist, but active sessions may need to be recreated after a CAO restart.
+7. **Legacy runtime metadata may contain absolute container paths.** Do not clean legacy worktrees blindly from the host.
+
+## 12. AI-agent operating rules
+
+An agent working in this repository must:
+
+1. Read `AGENTS.md` and `.ai/council/POLICY.md` first.
+2. Use the existing launcher and dependency/lockfile conventions; do not introduce a new framework without a reviewed reason.
+3. Treat OpenSpec as the durable requirement and decision store.
+4. Use a focused branch/worktree and never edit protected `main` directly.
+5. Add or update tests for behavioral changes.
+6. Run `bash .ai/scripts/quality-gate.sh` before completion.
+7. Never weaken checks, expose secrets, or print token contents.
+8. Never delete worktrees with uncommitted or untracked work.
+9. Never auto-push or auto-merge `main` unless the human explicitly requests the exact operation.
+10. Distinguish verified behavior from hypotheses, especially provider status and model selection.
+11. Record intentionally deferred work in the technical-debt epic and link each issue to the development project.
+12. Do not claim a UI control or workflow exists without verifying the running implementation.
+
+## 13. Verification evidence
+
+The following has been observed in the disposable smoke repository:
+
+- OpenSpec 2.3.0 initializes successfully for Kimi, Codex, and Claude with project scope.
+- Strict OpenSpec validation succeeds.
+- CAO 2.5.5 reports healthy service state.
+- Claude, Codex, and Kimi are discovered by CAO.
+- Kimi Code 2.9.0 completes a thinking-enabled turn with `kimi-code/k3.1-pro`.
+- Two independent CAO worktrees complete and expose separate output.
+- A follow-up receives an observed response.
+- The browser-facing proxy accepts a protected follow-up and the response is observed.
+- Cezar is absent from the rebuilt image.
+- A deliberately dirty worktree marker survives the replacement verification.
+- The current dashboard renders collapsible implementation nodes in headless Chrome.
+- JavaScript syntax and session-terminal discovery have automated regression tests.
+- The merged feature branch's quality-gate suite contains 33 tests.
+- The merged `main` GitHub Actions checks are green.
+
+## 14. Example usage
+
+### Open the current dashboard
+
+```bash
+cd /Users/lucian.hanga/private/lgit/ai-council-smoke.ITEHl4
+./ai-council url
+```
+
+If the dashboard is not running:
+
+```bash
+./ai-council up
+./ai-council ui-background
+./ai-council url
+```
+
+Cold CAO startup can take about 90 seconds in the observed environment.
+
+### Parallel consultation
+
+Storage example prompt:
+
+```text
+For a Post-it wall MVP, compare localStorage with IndexedDB.
+Recommend the simplest option and list two risks. Do not write code.
+```
+
+UI example prompt:
+
+```text
+Propose a minimal responsive and accessible layout for a Post-it wall MVP.
+List the main UI components and one keyboard interaction test.
+Do not write code.
+```
+
+Watch both terminal nodes independently, then record the decision:
+
+```text
+We will use localStorage. Record that decision in
+openspec/changes/add-postit-wall/design.md.
+Do not implement anything yet.
+```
+
+### Intended product sequence
+
+```text
+GitHub issue
+→ OpenSpec proposal
+→ Human specification approval
+→ Independent implementation worktrees
+→ Live questions and decisions
+→ Tests and independent review
+→ Human PR approval
+→ OpenSpec archive
+```
+
+## 15. Operational recipes
+
+### Refresh smoke after a merged template change
+
+```bash
+cd /Users/lucian.hanga/private/lgit/ai-council-smoke.ITEHl4
+./ai-council update --apply
+./ai-council up
+./ai-council ui-background
+./ai-council url
+```
+
+### Reauthenticate a provider
+
+```bash
+./ai-council shell
+kimi login
+exit
+```
+
+Use `claude` and `codex login` for the other providers. Normal template updates preserve the home volume; reauthentication is needed only for provider expiry/rejection or explicit volume deletion.
+
+### Diagnose the dashboard
+
+```bash
+./ai-council doctor
+./ai-council logs
+curl --fail --silent "$(./ai-council url)api/health"
+```
+
+If a URL stops working, get a fresh URL before debugging. Docker recreation changes the host port.
+
+### Handle a failed agent task
+
+Read the actual terminal error before retrying. Distinguish:
+
+- Missing host/browser dependency.
+- Provider authentication failure.
+- Provider session concurrency error.
+- Application test failure.
+- Orchestration or proxy defect.
+
+Do not reinstall packages or restart providers blindly.
+
+## 16. Current GitHub follow-up items
+
+- Issue #2: strengthen updater invalid-argument tests with updater-invocation evidence.
+- Issue #3: add coverage for spaced saved template paths and remembered-source apply.
+- Epic #5 is the durable home for future deferred improvements.
+- Completed issue #4 covered Cezar lease scoping.
+- Completed issue #8 covered the OpenSpec pilot.
+- Completed issue #10 covered the CAO replacement.
+
+## 17. Source references
+
+- `README.md` — current user-facing architecture and usage.
+- `AGENTS.md` — mandatory repository agent guidance.
+- `.ai/council/POLICY.md` — security and workflow policy.
+- `docs/BOOTSTRAP.md` — initialization and isolation.
+- `docs/superpowers/specs/2026-12-03-openspec-cezar-pilot-design.md` — OpenSpec pilot design.
+- `docs/superpowers/specs/2026-12-04-cao-replacement-design.md` — corrected CAO replacement design.
+- `docs/superpowers/plans/2026-12-04-cao-replacement.md` — CAO implementation plan.
+- `docs/images/ai-council-architecture.svg` — current visual architecture.
+- CAO upstream: https://github.com/awslabs/cli-agent-orchestrator
+- OpenSpec upstream: https://github.com/Fission-AI/OpenSpec
+- Kimi model documentation: https://www.kimi.com/code/docs/en/kimi-code/models.html

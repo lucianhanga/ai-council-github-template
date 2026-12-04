@@ -14,7 +14,7 @@ services:
     volumes:
       - ../..:/workspace
       - council_home:/home/council
-    # Cezar binds its loopback interface; socat forwards from the Docker network.
+    # The dashboard binds to the container interface and is published to a random host-loopback port.
     # Random localhost-only host port prevents collisions across cloned projects.
     ports:
       - "127.0.0.1::4322"

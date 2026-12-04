@@ -96,7 +96,7 @@ PY
     [ "$apply" -eq 0 ] || args+=(--apply)
     exec python3 "$updater" "${args[@]}" ;;
   destroy)
-    echo "WARNING: this permanently deletes this repository's CLI login and Cezar state volumes."
+    echo "WARNING: this permanently deletes this repository's CLI login and CAO/dashboard state volumes."
     echo "Type DELETE to proceed:"
     read -r answer
     [ "$answer" = DELETE ] || exit 1
