@@ -24,6 +24,9 @@ services:
       DO_NOT_TRACK: "1"
       CEZ_RELAY: "0"
       CEZ_WORKFLOW_WEBHOOKS: "0"
+      CEZ_SINGLE_PROJECT: "1"
+      CEZ_AUTOMATIONS: "0"
+      CEZ_MANAGERS: "0"
     cap_drop:
       - ALL
     security_opt:

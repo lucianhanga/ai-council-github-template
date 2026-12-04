@@ -114,6 +114,44 @@ GitHub Settings → Rules → Rulesets: require a PR to `main`, required `qualit
 
 Use Cezar's built-in **`review-council` graph** for true fresh parallel reviewers plus a judge and human decision gate; do not assume sequential workflow YAML establishes isolation or blind review.
 
+## OpenSpec with focused Cezar execution
+
+The layers have deliberately small roles: GitHub tracks work and approvals, OpenSpec stores requirements and decisions, Cezar shows live execution and conversations, and Docker isolates each repository. The container includes pinned `@fission-ai/openspec` 2.3.0. Cezar runs in single-project mode with managers and automations disabled; the default OpenSpec `core` profile is intentional.
+
+Initialize OpenSpec once in each project after starting the updated container:
+
+```bash
+./ai-council shell
+cd /workspace
+openspec init --tools kimi,codex,claude --scope project
+openspec validate --all --strict
+```
+
+This generates project-owned skills in `.agents/skills/` and `.claude/skills/` for the three agents. In Kimi, invoke them with `/skill:openspec-*` (for example `/skill:openspec-propose`). Codex uses `$openspec-*`; the OpenSpec 2.3.0 initializer prints `/openspec-*` for Claude. Keep one focused change per branch and review the proposal, specifications, design, and tasks before authorizing implementation.
+
+For a small Post-it wall, a first proposal could be:
+
+```text
+/skill:openspec-propose add-postit-wall
+Build a small Post-it wall MVP using plain HTML, CSS and JavaScript.
+Use localStorage, with no backend or login. Include create, edit, delete,
+color selection, mobile layout and focused tests.
+```
+
+After approving the planning artifacts, create two independent Cezar tasks:
+
+- **Storage:** implement only the approved note-storage tasks and tests; do not edit rendering files.
+- **UI:** implement only the approved wall rendering and responsive styling; do not edit storage files.
+
+In the cockpit you should see separate task rows and worktrees, live event streams, and diffs for each task. Open a running task to ask a follow-up question, for example:
+
+```text
+Why did you choose localStorage? Stop further UI changes while we decide.
+Compare localStorage with IndexedDB for this MVP and explain the trade-off.
+```
+
+Make the decision yourself, record it in the change's `design.md`, then continue with an updated instruction. Do not leave significant decisions only in chat history. Validate OpenSpec and project tests again before review and human PR approval.
+
 ## Create a local test or project repository
 
 Use the spawner from this template checkout:
