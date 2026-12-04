@@ -1,5 +1,7 @@
 import json
 import pathlib
+import shutil
+import subprocess
 import threading
 import unittest
 import urllib.error
@@ -21,6 +23,8 @@ class UpstreamHandler(BaseHTTPRequestHandler):
             body = b'{"status":"ok"}'
         elif self.path == '/sessions':
             body = b'[{"id":"session-1","name":"demo"}]'
+        elif self.path == '/sessions/demo/terminals':
+            body = b'[{"id":"abc12345","provider":"kimi_cli"}]'
         elif self.path == '/terminals/abc12345':
             body = b'{"id":"abc12345","status":"completed"}'
         elif self.path == '/terminals/abc12345/output?mode=last':
@@ -89,6 +93,11 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(len(normalize_terminals(payload)), 2)
         self.assertEqual(len(normalize_terminals({'terminals': payload})), 2)
 
+    def test_session_terminals_route_proxies(self):
+        status, body = self.request('/api/sessions/demo/terminals')
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)[0]['id'], 'abc12345')
+
     def test_health_and_terminal_routes_proxy_with_upstream_auth(self):
         self.assertEqual(self.request('/api/health')[0], 200)
         self.assertEqual(self.request('/api/terminals/abc12345')[0], 200)
@@ -114,6 +123,12 @@ class DashboardTests(unittest.TestCase):
     def test_host_header_is_required(self):
         status, _ = self.request('/api/health', {'Host': 'example.com'})
         self.assertEqual(status, 403)
+
+    @unittest.skipUnless(shutil.which('node'), 'Node.js is required for JavaScript syntax validation')
+    def test_javascript_is_syntactically_valid(self):
+        script = pathlib.Path(__file__).resolve().parents[1] / 'tools' / 'dashboard' / 'app.js'
+        result = subprocess.run(['node', '--check', str(script)], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_index_uses_native_collapsible_nodes(self):
         status, body = self.request('/')
