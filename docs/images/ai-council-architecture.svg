@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" role="img" aria-labelledby="title description">
   <title id="title">AI Council isolated repository architecture</title>
-  <desc id="description">Two project repositories each have an isolated Docker container, Claude, Codex and Kimi coding agents, a Cezar cockpit, worktrees, and a persistent authentication volume. Tasks flow through isolated worktrees, agent workflows, review and quality gates, and pull requests.</desc>
+  <desc id="description">Two project repositories each have an isolated Docker container, Claude, Codex and Kimi coding agents, a CAO dashboard, worktrees, and a persistent authentication volume. Tasks flow through isolated worktrees, agent workflows, review and quality gates, and pull requests.</desc>
   <defs>
     <linearGradient id="background" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0" stop-color="#101d2c"/>
@@ -90,13 +90,13 @@
         <text x="347" y="30" class="chip-text">Kimi</text>
         <rect x="462" width="194" height="46" rx="10" fill="#253b45"/>
         <circle cx="484" cy="23" r="6" fill="#75d1df"/>
-        <text x="501" y="30" class="chip-text">Cezar cockpit</text>
+        <text x="501" y="30" class="chip-text">CAO dashboard</text>
       </g>
 
       <rect x="32" y="414" width="314" height="42" rx="10" fill="none" stroke="#d4b678" stroke-dasharray="6 5"/>
       <text x="50" y="442" class="small mono" fill="#e2c78e">council_home volume</text>
       <rect x="360" y="414" width="328" height="42" rx="10" fill="none" stroke="#d4b678" stroke-dasharray="6 5"/>
-      <text x="378" y="442" class="small mono" fill="#e2c78e">.ai/cezar/worktrees/</text>
+      <text x="378" y="442" class="small mono" fill="#e2c78e">.cao/worktrees/</text>
       <rect x="32" y="467" width="656" height="1" fill="#33485a"/>
     </g>
 
@@ -132,13 +132,13 @@
         <text x="347" y="30" class="chip-text">Kimi</text>
         <rect x="462" width="194" height="46" rx="10" fill="#253b45"/>
         <circle cx="484" cy="23" r="6" fill="#75d1df"/>
-        <text x="501" y="30" class="chip-text">Cezar cockpit</text>
+        <text x="501" y="30" class="chip-text">CAO dashboard</text>
       </g>
 
       <rect x="32" y="414" width="314" height="42" rx="10" fill="none" stroke="#d4b678" stroke-dasharray="6 5"/>
       <text x="50" y="442" class="small mono" fill="#e2c78e">council_home volume</text>
       <rect x="360" y="414" width="328" height="42" rx="10" fill="none" stroke="#d4b678" stroke-dasharray="6 5"/>
-      <text x="378" y="442" class="small mono" fill="#e2c78e">.ai/cezar/worktrees/</text>
+      <text x="378" y="442" class="small mono" fill="#e2c78e">.cao/worktrees/</text>
       <rect x="32" y="467" width="656" height="1" fill="#33485a"/>
     </g>
 

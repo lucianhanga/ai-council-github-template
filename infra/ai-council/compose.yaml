@@ -20,20 +20,16 @@ services:
       - "127.0.0.1::4322"
     environment:
       HOME: /home/council
-      CEZ_TELEMETRY: "0"
+      CAO_MEMORY_ENABLED: "false"
       DO_NOT_TRACK: "1"
-      CEZ_RELAY: "0"
-      CEZ_WORKFLOW_WEBHOOKS: "0"
-      CEZ_SINGLE_PROJECT: "1"
-      CEZ_AUTOMATIONS: "0"
-      CEZ_MANAGERS: "0"
+      DASHBOARD_HOST: "0.0.0.0"
+      DASHBOARD_PORT: "4322"
     cap_drop:
       - ALL
     security_opt:
       - no-new-privileges:true
     pids_limit: 512
     mem_limit: 8g
-    command: >-
-      bash -lc 'socat TCP-LISTEN:4322,bind=0.0.0.0,reuseaddr,fork TCP:127.0.0.1:4321 & exec sleep infinity'
+    command: sleep infinity
 volumes:
   council_home:

@@ -25,19 +25,19 @@ Within the container use:
 MSG
     dc exec council bash ;;
   ui)
-    echo "Starting the repo's Cezar cockpit (this will keep your terminal open)."
+    echo "Starting the repo's CAO workflow dashboard (this will keep your terminal open)."
     echo "Use './ai-council url' in a second terminal to see the URL."
-    dc exec council bash -lc 'cd /workspace && export CEZ_INSTANCE_ID="$HOSTNAME" && exec cezar' ;;
+    dc exec council bash -lc 'cd /workspace && export CAO_MEMORY_ENABLED=false && exec bash tools/start_council.sh' ;;
   ui-background)
-    # Detached command; CEZAR attaches to the current project only (no other repo mounts).
-    dc exec -d council bash -lc 'cd /workspace && export CEZ_INSTANCE_ID="$HOSTNAME" && exec cezar > "$HOME/cezar.log" 2>&1'
+    # Detached command; CAO attaches to the current project only (no other repo mounts).
+    dc exec -d council bash -lc 'cd /workspace && export CAO_MEMORY_ENABLED=false && exec bash tools/start_council.sh'
     sleep 2
     "$0" url ;;
   url)
     port="$(dc port council 4322 | tail -n 1)" || { echo 'Start with ./ai-council up' >&2; exit 2; }
     [ -n "$port" ] || { echo 'Start with ./ai-council up' >&2; exit 2; }
     echo "http://127.0.0.1:${port##*:}" ;;
-  logs) dc exec council bash -lc 'tail -n 100 "$HOME/cezar.log"' ;;
+  logs) dc exec council bash -lc 'tail -n 100 "$HOME/cao.log" "$HOME/council-dashboard.log"' ;;
   doctor)
     echo "Compose project: $PROJECT"
     docker compose version

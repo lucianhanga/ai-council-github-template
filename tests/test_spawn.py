@@ -43,6 +43,8 @@ class SpawnCopyTests(unittest.TestCase):
         (self.source / '.ai/cezar/runs.json').write_text('{}\n')
         (self.source / '.ai/cezar/worktrees').mkdir()
         (self.source / '.ai/cezar/worktrees/state').write_text('do-not-copy\n')
+        (self.source / '.cao/worktrees').mkdir(parents=True)
+        (self.source / '.cao/worktrees/state').write_text('do-not-copy\n')
         (self.source / '.ai/council/reviews').mkdir(parents=True)
         (self.source / '.ai/council/reviews/codex.md').write_text('do-not-copy\n')
         (self.source / 'node_modules').mkdir()
@@ -72,7 +74,6 @@ class SpawnCopyTests(unittest.TestCase):
 
     def assert_clean_repository(self, repo):
         self.assertEqual((repo / 'uncommitted.txt').read_text(), 'current working files\n')
-        self.assertTrue((repo / '.ai/cezar/config.json').is_file())
         for relative in (
             '.env',
             '.env.local',
@@ -80,6 +81,7 @@ class SpawnCopyTests(unittest.TestCase):
             '.ai/cezar/launch-key',
             '.ai/cezar/runs.json',
             '.ai/cezar/worktrees/state',
+            '.cao/worktrees/state',
             '.ai/council/reviews/codex.md',
             'node_modules/dependency.js',
             '.venv/pyvenv.cfg',

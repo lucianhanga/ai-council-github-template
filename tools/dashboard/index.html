@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Council Workflow</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <a class="skip-link" href="#execution">Skip to implementation</a>
+  <header class="hero">
+    <p class="eyebrow">GITHUB + OPENSPEC + CAO</p>
+    <h1>Council workflow</h1>
+    <p>Live execution without another source of truth. Approval remains a human decision.</p>
+    <p id="connection-status" class="status-line" role="status" aria-live="polite">Connecting to CAO…</p>
+  </header>
+
+  <main>
+    <section class="workflow" aria-label="Workflow stages">
+      <details class="stage informational">
+        <summary>OpenSpec</summary>
+        <div class="stage-body">
+          <h2>Requirements and decisions</h2>
+          <p>Create the proposal, specifications, design and task list in your OpenSpec change. These artifacts remain the durable source of truth.</p>
+          <p>This node is informational; no approval state is inferred.</p>
+        </div>
+      </details>
+
+      <details class="stage informational">
+        <summary>Human approval</summary>
+        <div class="stage-body">
+          <h2>Your checkpoint</h2>
+          <p>Review and approve the specification before starting implementation. Review and approve the resulting pull request before merging.</p>
+          <p>GitHub and you own this gate—not the dashboard.</p>
+        </div>
+      </details>
+
+      <section id="execution" aria-labelledby="execution-title">
+        <div class="section-heading">
+          <h2 id="execution-title">Implementation</h2>
+          <p>Expand an agent to inspect its worktree and latest output.</p>
+        </div>
+        <div id="terminals" class="terminal-list"></div>
+        <p id="empty-state" class="empty-state">No CAO terminals yet. Launch an agent to see it here.</p>
+      </section>
+
+      <details class="stage informational">
+        <summary>Review</summary>
+        <div class="stage-body">
+          <h2>Verify before archive</h2>
+          <p>Compare the result against OpenSpec requirements, run the project checks, and inspect every worktree before preserving it in a branch or pull request.</p>
+        </div>
+      </details>
+    </section>
+  </main>
+
+  <footer>
+    <p>Local dashboard · Output shown as text · CAO memory disabled</p>
+  </footer>
+  <script src="/app.js" type="module"></script>
+</body>
+</html>

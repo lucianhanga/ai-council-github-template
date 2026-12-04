@@ -1,0 +1,127 @@
+import json
+import pathlib
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from tools.council_dashboard import DashboardServer, normalize_terminal, normalize_terminals
+
+
+class UpstreamHandler(BaseHTTPRequestHandler):
+    token = 'secret'
+
+    def do_GET(self):
+        if self.headers.get('Authorization') != f'Bearer {self.token}':
+            self.send_response(401)
+            self.end_headers()
+            return
+        if self.path == '/health':
+            body = b'{"status":"ok"}'
+        elif self.path == '/sessions':
+            body = b'[{"id":"session-1","name":"demo"}]'
+        elif self.path == '/terminals/abc12345':
+            body = b'{"id":"abc12345","status":"completed"}'
+        elif self.path == '/terminals/abc12345/output?mode=last':
+            body = b'{"output":"done","mode":"last"}'
+        elif self.path == '/agents/providers':
+            body = b'[{"name":"kimi_cli","installed":true}]'
+        else:
+            self.send_response(404)
+            self.end_headers()
+            return
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+class DashboardTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.upstream = ThreadingHTTPServer(('127.0.0.1', 0), UpstreamHandler)
+        cls.upstream_thread = threading.Thread(target=cls.upstream.serve_forever, daemon=True)
+        cls.upstream_thread.start()
+        cls.dashboard = DashboardServer(
+            host='127.0.0.1',
+            port=0,
+            upstream_url=f'http://127.0.0.1:{cls.upstream.server_port}',
+            dashboard_token='secret',
+            static_dir=pathlib.Path(__file__).resolve().parents[1] / 'tools' / 'dashboard',
+        )
+        cls.dashboard_thread = threading.Thread(target=cls.dashboard.serve_forever, daemon=True)
+        cls.dashboard_thread.start()
+        cls.base = f'http://127.0.0.1:{cls.dashboard.server_port}'
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.dashboard.shutdown()
+        cls.upstream.shutdown()
+        cls.dashboard_thread.join()
+        cls.upstream_thread.join()
+
+    def request(self, path, headers=None):
+        request = urllib.request.Request(self.base + path, headers=headers or {})
+        try:
+            with urllib.request.urlopen(request, timeout=5) as response:
+                return response.status, response.read()
+        except urllib.error.HTTPError as error:
+            return error.code, error.read()
+
+    def test_normalize_terminal_preserves_activity_fields(self):
+        terminal = normalize_terminal({
+            'id': 'abc12345',
+            'provider': 'kimi_cli',
+            'model': 'kimi-code/k3.1-pro',
+            'status': 'processing',
+            'session_name': 'cao-demo',
+            'last_active': 'now',
+        })
+        self.assertEqual(terminal['provider'], 'kimi_cli')
+        self.assertEqual(terminal['model'], 'kimi-code/k3.1-pro')
+        self.assertEqual(terminal['status'], 'processing')
+        self.assertEqual(terminal['worktree'], '')
+
+    def test_normalize_terminals_accepts_list_or_mapping(self):
+        payload = [{'id': 'one'}, {'id': 'two'}]
+        self.assertEqual(len(normalize_terminals(payload)), 2)
+        self.assertEqual(len(normalize_terminals({'terminals': payload})), 2)
+
+    def test_health_and_terminal_routes_proxy_with_upstream_auth(self):
+        self.assertEqual(self.request('/api/health')[0], 200)
+        self.assertEqual(self.request('/api/terminals/abc12345')[0], 200)
+        self.assertEqual(self.request('/api/terminals/abc12345/output?mode=last')[0], 200)
+        self.assertEqual(self.request('/api/agents/providers')[0], 200)
+
+    def test_unknown_routes_and_delete_are_rejected(self):
+        self.assertEqual(self.request('/api/unknown')[0], 404)
+        request = urllib.request.Request(self.base + '/api/terminals/abc12345', method='DELETE')
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            urllib.request.urlopen(request, timeout=5)
+        self.assertEqual(caught.exception.code, 405)
+
+    def test_followup_requires_origin_and_action_token(self):
+        path = '/api/terminals/abc12345/messages'
+        self.assertEqual(self.request(path)[0], 405)
+        headers = {'Origin': self.base, 'X-Council-Token': 'wrong'}
+        request = urllib.request.Request(self.base + path, data=b'hello', headers=headers, method='POST')
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            urllib.request.urlopen(request, timeout=5)
+        self.assertEqual(caught.exception.code, 403)
+
+    def test_host_header_is_required(self):
+        status, _ = self.request('/api/health', {'Host': 'example.com'})
+        self.assertEqual(status, 403)
+
+    def test_index_uses_native_collapsible_nodes(self):
+        status, body = self.request('/')
+        self.assertEqual(status, 200)
+        html = body.decode()
+        self.assertIn('<details', html)
+        self.assertIn('<summary', html)
+
+
+if __name__ == '__main__':
+    unittest.main()

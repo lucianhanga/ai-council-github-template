@@ -42,15 +42,25 @@ class CockpitLauncherTests(unittest.TestCase):
             text=True,
         )
 
-    def test_ui_scopes_cockpit_lease_to_current_container(self):
+    def test_ui_starts_cao_and_dashboard(self):
         result = self.run_launcher('ui')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('export CEZ_INSTANCE_ID="$HOSTNAME"', self.calls.read_text())
+        calls = self.calls.read_text()
+        self.assertIn('tools/start_council.sh', calls)
+        script = (ROOT / 'tools/start_council.sh').read_text()
+        self.assertIn('cao-server --host 127.0.0.1 --port 9889', script)
+        self.assertIn('tools/council_dashboard.py', script)
+        self.assertIn('CAO_MEMORY_ENABLED=false', script)
 
-    def test_ui_background_scopes_cockpit_lease_to_current_container(self):
+    def test_ui_background_starts_cao_and_dashboard(self):
         result = self.run_launcher('ui-background')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('export CEZ_INSTANCE_ID="$HOSTNAME"', self.calls.read_text())
+        calls = self.calls.read_text()
+        self.assertIn('tools/start_council.sh', calls)
+        script = (ROOT / 'tools/start_council.sh').read_text()
+        self.assertIn('cao-server --host 127.0.0.1 --port 9889', script)
+        self.assertIn('tools/council_dashboard.py', script)
+        self.assertIn('CAO_MEMORY_ENABLED=false', script)
         self.assertIn('http://127.0.0.1:49737', result.stdout)
 
 

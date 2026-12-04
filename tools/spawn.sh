@@ -31,6 +31,7 @@ copy_repository() {
         --exclude='__pycache__/' \
         --exclude='*.pyc' \
         --exclude='.superpowers/' \
+        --exclude='.cao/' \
         --filter=':- .gitignore' \
         "$SOURCE/" "$destination/"
     git -C "$destination" init -q -b main
