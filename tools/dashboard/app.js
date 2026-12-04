@@ -72,7 +72,7 @@ function createTerminal(raw) {
   formStatus.setAttribute('role', 'status');
   formStatus.setAttribute('aria-live', 'polite');
   form.append(label, submit, formStatus);
-  form.addEventListener('submit', (event) => sendFollowup(event, raw.id, textarea, submit, formStatus);
+  form.addEventListener('submit', (event) => sendFollowup(event, raw.id, textarea, submit, formStatus));
   body.append(form);
   details.append(body);
   return details;

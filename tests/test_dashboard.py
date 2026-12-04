@@ -1,5 +1,7 @@
 import json
 import pathlib
+import shutil
+import subprocess
 import threading
 import unittest
 import urllib.error
@@ -121,6 +123,12 @@ class DashboardTests(unittest.TestCase):
     def test_host_header_is_required(self):
         status, _ = self.request('/api/health', {'Host': 'example.com'})
         self.assertEqual(status, 403)
+
+    @unittest.skipUnless(shutil.which('node'), 'Node.js is required for JavaScript syntax validation')
+    def test_javascript_is_syntactically_valid(self):
+        script = pathlib.Path(__file__).resolve().parents[1] / 'tools' / 'dashboard' / 'app.js'
+        result = subprocess.run(['node', '--check', str(script)], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_index_uses_native_collapsible_nodes(self):
         status, body = self.request('/')
