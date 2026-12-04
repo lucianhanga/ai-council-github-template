@@ -4,9 +4,9 @@ Implementation remains blocked until M1 (#15) is integrated. Follow `docs/superp
 
 ## 1. Configuration and pure projection
 
-- [ ] 1.1 Write failing configuration, eligibility, status-mapping, iteration-calendar, coverage, and no-data tests with literal fixtures
-- [ ] 1.2 Implement `load_delivery_config`, `validate_delivery_config`, `normalize_project`, and `derive_delivery` in `tools/council_delivery.py`; verify pure tests pass
-- [ ] 1.3 Verify mixed repositories, missing fields, unknown options, exclusions, native dependencies, timezone boundaries, and no-iteration behavior
+- [x] 1.1 Write failing configuration, eligibility, status-mapping, iteration-calendar, coverage, and no-data tests with literal fixtures
+- [x] 1.2 Implement `load_delivery_config`, `validate_delivery_config`, `normalize_project`, and `derive_delivery` in `tools/council_delivery.py`; verify pure tests pass
+- [x] 1.3 Verify mixed repositories, missing fields, unknown options, exclusions, native dependencies, timezone boundaries, and no-iteration behavior
 
 ## 2. Read-only collector
 
