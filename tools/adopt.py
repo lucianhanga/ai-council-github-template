@@ -50,6 +50,7 @@ MANAGED = (
     'tools/__init__.py',
     'tools/council_dashboard.py',
     'tools/council_workflow.py',
+    'tools/cao_private_server.py',
     'tools/start_council.sh',
     'tools/dashboard/index.html',
     'tools/dashboard/style.css',

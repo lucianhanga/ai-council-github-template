@@ -86,6 +86,7 @@ class DashboardTests(unittest.TestCase):
             dashboard_token='secret',
             static_dir=pathlib.Path(__file__).resolve().parents[1] / 'tools' / 'dashboard',
             project_root=cls.workflow_root,
+            action_token='action-secret',
         )
         cls.dashboard_thread = threading.Thread(target=cls.dashboard.serve_forever, daemon=True)
         cls.dashboard_thread.start()
@@ -210,7 +211,7 @@ class DashboardTests(unittest.TestCase):
     def post_followup(self, extra_headers=None):
         headers = {
             'Origin': self.base,
-            'X-Council-Token': 'secret',
+            'X-Council-Token': 'action-secret',
             'X-Council-Intent': 'ask',
             'X-Council-Session-Incarnation': 'inc-1',
             'X-Council-Status-Generation': '7',
@@ -298,6 +299,17 @@ class DashboardTests(unittest.TestCase):
         payload = json.loads(body)
         self.assertTrue(payload['success'])
         self.assertEqual(payload['dispatch_boundary'], 0)
+
+    def test_browser_action_token_is_not_cao_admin_token(self):
+        status, body = self.request('/api/dashboard/config')
+        self.assertEqual(status, 200)
+        action_token = json.loads(body)['actionToken']
+        self.assertNotEqual(action_token, 'secret')
+
+    def test_cao_admin_token_cannot_authorize_dashboard_actions(self):
+        status, _ = self.post_followup({'X-Council-Token': 'secret'})
+        self.assertEqual(status, 403)
+        self.assertEqual(UpstreamHandler.post_paths, [])
 
     def test_followup_requires_origin_and_action_token(self):
         path = '/api/terminals/abc12345/messages'

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import hmac
 import http.client
 import json
 import mimetypes
@@ -49,8 +50,9 @@ def normalize_terminals(payload):
 
 
 class DashboardServer:
-    def __init__(self, host, port, upstream_url, dashboard_token, static_dir, project_root=None):
-        self.dashboard_token = dashboard_token
+    def __init__(self, host, port, upstream_url, dashboard_token, static_dir, project_root=None, action_token=None):
+        self.cao_token = dashboard_token
+        self.action_token = action_token or ''
         self.static_dir = pathlib.Path(static_dir).resolve()
         self.project_root = pathlib.Path(project_root or pathlib.Path.cwd()).resolve()
         parsed = urllib.parse.urlparse(upstream_url)
@@ -78,7 +80,7 @@ class DashboardServer:
                     dashboard._serve_workflow(self)
                 elif self.path == '/api/dashboard/config':
                     dashboard._send_json(self, 200, {
-                        'actionToken': dashboard.dashboard_token,
+                        'actionToken': dashboard.action_token,
                         'approvalMode': 'external',
                     })
                 elif self.path == '/api/health':
@@ -150,7 +152,8 @@ class DashboardServer:
         if hostname not in ('127.0.0.1', 'localhost'):
             self._send_json(handler, 403, {'error': 'invalid origin'})
             return False
-        if handler.headers.get('X-Council-Token') != self.dashboard_token:
+        provided = handler.headers.get('X-Council-Token', '')
+        if not provided or not self.action_token or not hmac.compare_digest(provided, self.action_token):
             self._send_json(handler, 403, {'error': 'invalid action token'})
             return False
         return True
@@ -214,7 +217,7 @@ class DashboardServer:
         connection = http.client.HTTPConnection(self.upstream_host, self.upstream_port, timeout=10)
         try:
             connection.request('GET', f'/terminals/{terminal_id}', headers={
-                'Authorization': f'Bearer {self.dashboard_token}',
+                'Authorization': f'Bearer {self.cao_token}',
                 'Content-Type': 'application/json',
             })
             response = connection.getresponse()
@@ -271,7 +274,7 @@ class DashboardServer:
         connection = http.client.HTTPConnection(self.upstream_host, self.upstream_port, timeout=30 if method == 'POST' else 10)
         try:
             connection.request(method, path, body=body, headers={
-                'Authorization': f'Bearer {self.dashboard_token}',
+                'Authorization': f'Bearer {self.cao_token}',
                 'Content-Type': 'application/json',
             })
             response = connection.getresponse()
@@ -313,10 +316,13 @@ def main():
     port = int(os.environ.get('DASHBOARD_PORT', '4322'))
     upstream = os.environ.get('CAO_API_URL', 'http://127.0.0.1:9889')
     token = os.environ.get('CAO_AUTH_LOCAL_TOKEN')
+    action_token = os.environ.get('COUNCIL_ACTION_TOKEN')
     if not token:
         raise SystemExit('CAO_AUTH_LOCAL_TOKEN is required')
+    if not action_token:
+        raise SystemExit('COUNCIL_ACTION_TOKEN is required')
     static_dir = pathlib.Path(__file__).resolve().parent / 'dashboard'
-    server = DashboardServer(host, port, upstream, token, static_dir)
+    server = DashboardServer(host, port, upstream, token, static_dir, action_token=action_token)
     print(f'Workflow dashboard listening on {host}:{server.server_port}', flush=True)
     try:
         server.serve_forever()
