@@ -41,6 +41,7 @@ function githubLink(value, text, focusKey = '') {
       if (url.protocol === 'https:' && url.hostname === 'github.com') {
         const link = element('a', text);
         link.href = value;
+        link.target = '_blank';
         link.rel = 'noopener noreferrer';
         if (focusKey) focusable(link, focusKey);
         return link;

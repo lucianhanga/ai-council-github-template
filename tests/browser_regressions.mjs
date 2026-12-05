@@ -78,6 +78,31 @@ assert.match(state.status, /1 current/);
 assert.match(state.text, /Latest output \(tail only\)/);
 console.log('PASS output availability and current identity');
 
+await evaluate(`(async () => {
+  const { renderDelivery } = await import('/delivery.js');
+  renderDelivery({
+    complete: true, freshness: 'fresh',
+    project: {title: 'Delivery', url: 'https://github.com/users/login/projects/21'},
+    iteration: null,
+    counts: {total: 1, todo: 1, inProgress: 0, review: 0, blocked: 0, done: 0, unmapped: 0},
+    items: [{itemId: 'item-1', number: 42, title: 'Linked issue', url: 'https://github.com/owner/name/issues/42', status: 'todo', statusName: 'Todo', iterationId: null, priority: null, estimate: null, parentUrl: null, blockedBy: [], issueState: 'OPEN', group: 'unscheduled'}],
+    coverage: {}, errors: [], attention: [],
+  }, {});
+})()`);
+state = await evaluate(`({
+  agentTarget: document.querySelector('#current-runs a')?.target,
+  agentRel: document.querySelector('#current-runs a')?.rel,
+  delivery: [...document.querySelectorAll('#delivery-project a, #backlog-groups a')].map((link) => ({target: link.target, rel: link.rel})),
+})`);
+assert.equal(state.agentTarget, '_blank');
+assert.ok(state.agentRel.includes('noopener') && state.agentRel.includes('noreferrer'));
+assert.ok(state.delivery.length >= 2);
+for (const link of state.delivery) {
+  assert.equal(link.target, '_blank');
+  assert.ok(link.rel.includes('noopener') && link.rel.includes('noreferrer'));
+}
+console.log('PASS GitHub links open new tab with opener/referrer protection');
+
 await control({fail_sessions: true});
 await sleep(3800);
 state = await evaluate(`document.getElementById('agents-status').textContent`);

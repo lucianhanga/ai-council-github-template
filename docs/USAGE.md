@@ -50,6 +50,8 @@ Review `CONFLICT` output and commit the overlay on a feature branch. Existing ap
 
 Open the returned `http://127.0.0.1:<port>` URL. `ui` runs in the foreground; `ui-background` returns to the terminal. Cold CAO startup can take time. If a URL stops working, retrieve a fresh URL before debugging.
 
+GitHub project, issue, parent, dependency, and attention links open in a new tab with `noopener noreferrer`; the dashboard's own Workflow/Progress/Backlog/Agents navigation stays in the current tab.
+
 Useful operations:
 
 ```bash
