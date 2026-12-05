@@ -44,7 +44,7 @@ query CouncilDelivery($owner: String!, $number: Int!, $after: String, $repositor
           }
         }
       }
-      items(first: 100, after: $after) {
+      items(first: 100, after: $after, archivedStates: [ARCHIVED, NOT_ARCHIVED]) {
         pageInfo { hasNextPage endCursor }
         nodes {
           id type isArchived
@@ -272,10 +272,10 @@ def normalize_item(raw, config):
         'type': raw.get('type'),
         'isArchived': bool(raw.get('isArchived')),
         'hasSubIssues': bool(content and (content.get('subIssuesSummary') or {}).get('total', 0)),
-        'labels': [label.get('name') for label in (content or {}).get('labels', {}).get('nodes', []) if isinstance(label, dict)],
+        'labels': [label.get('name') for label in ((content or {}).get('labels') or {}).get('nodes', []) if isinstance(label, dict)],
         'content': content,
         'fields': raw_fields,
-        'blockedBy': (content or {}).get('blockedBy', {}).get('nodes', []) if content else [],
+        'blockedBy': ((content or {}).get('blockedBy') or {}).get('nodes', []) if content else [],
     }
 
 

@@ -16,6 +16,7 @@ from tools.council_github import (
     discover,
     check,
     execute_query,
+    normalize_item,
     read_runtime_json,
     sync,
     write_runtime_json,
@@ -101,6 +102,7 @@ class GitHubCollectorTests(unittest.TestCase):
         self.assertEqual(transport.calls[1]['body']['variables']['after'], 'cursor-1')
         self.assertIn('query', transport.calls[0]['body']['query'])
         self.assertNotIn('userOrOrganization:', transport.calls[0]['body']['query'])
+        self.assertIn('archivedStates: [ARCHIVED, NOT_ARCHIVED]', transport.calls[0]['body']['query'])
         self.assertNotIn('mutation', transport.calls[0]['body']['query'].lower())
 
     def test_discover_and_check_live_schema(self):
@@ -163,6 +165,20 @@ class GitHubCollectorTests(unittest.TestCase):
                     collect(config(), FakeTransport([first, fixture('page-2')]))
                 self.assertEqual(caught.exception.code, 'partial')
                 self.assertIn(connection, str(caught.exception))
+
+    def test_missing_nested_connections_normalize_as_empty(self):
+        for content in (
+            {'__typename': 'PullRequest', 'number': 11, 'title': 'PR', 'url': 'https://github.com/owner/name/pull/11', 'repository': {'nameWithOwner': 'owner/name'}},
+            {'__typename': 'Issue', 'number': 12, 'title': 'Issue', 'url': 'https://github.com/owner/name/issues/12', 'repository': {'nameWithOwner': 'owner/name'}, 'labels': None, 'blockedBy': None},
+        ):
+            with self.subTest(typename=content['__typename']):
+                normalized = normalize_item({
+                    'id': 'item', 'type': 'PULL_REQUEST' if content['__typename'] == 'PullRequest' else 'ISSUE',
+                    'isArchived': False, 'fieldValues': {'pageInfo': {'hasNextPage': False}, 'nodes': []},
+                    'content': content,
+                }, config())
+                self.assertEqual(normalized['labels'], [])
+                self.assertEqual(normalized['blockedBy'], [])
 
     def test_private_repository_requires_minimum_read_scope(self):
         pages = [fixture('page-1'), fixture('page-2')]
