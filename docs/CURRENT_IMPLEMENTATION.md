@@ -367,6 +367,7 @@ It implements:
 - No DELETE/PUT/PATCH proxy surface.
 - No repository-wide static file serving.
 - A private CAO launcher wrapper that redacts follow-up `message` and credential query parameters from Uvicorn access/error records without modifying CAO source.
+- An output-query allowlist: only the exact terminal output route accepts one `mode=last` or `mode=full` parameter; missing, duplicate, unknown, and arbitrary parameters are rejected before any upstream request.
 - Controlled runtime logs restricted to 0600 on startup, including existing CAO log files; the startup umask is 077 and the CAO token file is 0600.
 - Content Security Policy for the static site.
 
