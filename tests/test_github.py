@@ -98,6 +98,7 @@ class GitHubCollectorTests(unittest.TestCase):
         self.assertEqual(transport.calls[0]['url'], 'https://api.github.com/graphql')
         self.assertEqual(transport.calls[0]['method'], 'POST')
         self.assertEqual(transport.calls[0]['headers']['Authorization'], f'Bearer {TOKEN_VALUE}')
+        self.assertEqual(transport.calls[0]['headers'].get('User-agent'), 'ai-council/1.0')
         self.assertNotIn('after', transport.calls[0]['body']['variables'])
         self.assertEqual(transport.calls[1]['body']['variables']['after'], 'cursor-1')
         self.assertIn('query', transport.calls[0]['body']['query'])
@@ -227,6 +228,13 @@ class GitHubCollectorTests(unittest.TestCase):
                     collect(config(), FakeTransport([response]))
                 self.assertEqual(caught.exception.code, code)
                 self.assert_sanitized(caught.exception)
+
+    def test_rejected_credential_precedes_scope_validation(self):
+        transport = FakeTransport([TransportResult(401, {}, b'{}')], scopes='')
+        with self.assertRaises(GitHubReadError) as caught:
+            collect(config(), transport)
+        self.assertEqual(caught.exception.code, 'auth-error')
+        self.assertEqual(str(caught.exception), 'GitHub credential was rejected')
 
     def test_token_file_and_scope_fail_closed(self):
         self.token_path.chmod(0o644)

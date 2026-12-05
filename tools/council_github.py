@@ -142,6 +142,7 @@ def execute_query(document, variables, token, transport):
         'Accept': 'application/vnd.github+json',
         'Content-Type': 'application/json',
         'X-GitHub-Api-Version': '2026-03-10',
+        'User-Agent': 'ai-council/1.0',
     })
     try:
         result = transport(request, REQUEST_TIMEOUT, MAX_RESPONSE_BYTES)
@@ -151,12 +152,12 @@ def execute_query(document, variables, token, transport):
         raise GitHubReadError('error', 'GitHub request failed or timed out')
     headers = {str(key).lower(): value for key, value in result.headers.items()}
     scopes = {scope.strip() for scope in headers.get('x-oauth-scopes', '').split(',') if scope.strip()}
+    if result.status == 401:
+        raise GitHubReadError('auth-error', 'GitHub credential was rejected')
     if 'read:project' not in scopes or 'project' in scopes:
         raise GitHubReadError('auth-error', 'GitHub token must provide read:project without project-write scope')
     if len(result.body) > MAX_RESPONSE_BYTES:
         raise GitHubReadError('error', 'GitHub response exceeds the 1 MiB limit')
-    if result.status == 401:
-        raise GitHubReadError('auth-error', 'GitHub credential was rejected')
     if result.status == 429 or (result.status == 403 and headers.get('x-ratelimit-remaining') == '0'):
         raise GitHubReadError('rate-limited', 'GitHub rate limit requires a later explicit sync', headers.get('retry-after'))
     if result.status != 200:
