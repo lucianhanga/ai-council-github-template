@@ -1,0 +1,34 @@
+{
+  "project": {"id": "PVT_test", "number": 21, "title": "Delivery", "url": "https://github.com/users/login/projects/21", "ownerType": "user", "owner": "login"},
+  "iterations": [
+    {"id": "iter-1", "title": "Sprint 1", "startDate": "2026-12-01", "duration": 14},
+    {"id": "iter-2", "title": "Sprint 2", "startDate": "2026-12-15", "duration": 14}
+  ],
+  "items": [
+    {
+      "id": "item-42", "type": "ISSUE", "isArchived": false, "hasSubIssues": false, "labels": [],
+      "content": {"number": 42, "title": "Upload documents", "url": "https://github.com/owner/name/issues/42", "repository": "owner/name", "state": "OPEN", "stateReason": null},
+      "fields": {"status": {"fieldId": "PVTSSF_test", "optionId": "opt-i", "name": "In Progress"}, "iteration": {"id": "iter-1"}, "priority": {"name": "P1"}, "estimate": null},
+      "blockedBy": [{"number": 41, "url": "https://github.com/owner/name/issues/41", "state": "OPEN"}]
+    },
+    {
+      "id": "item-43", "type": "ISSUE", "isArchived": false, "hasSubIssues": false, "labels": [],
+      "content": {"number": 43, "title": "Retrieve documents", "url": "https://github.com/owner/name/issues/43", "repository": "owner/name", "state": "CLOSED", "stateReason": "COMPLETED"},
+      "fields": {"status": {"fieldId": "PVTSSF_test", "optionId": "opt-d", "name": "Done"}, "iteration": {"id": "iter-1"}, "priority": null, "estimate": null},
+      "blockedBy": []
+    },
+    {
+      "id": "item-44", "type": "ISSUE", "isArchived": false, "hasSubIssues": false, "labels": [],
+      "content": {"number": 44, "title": "Future work", "url": "https://github.com/owner/name/issues/44", "repository": "owner/name", "state": "OPEN", "stateReason": null},
+      "fields": {"status": {"fieldId": "PVTSSF_test", "optionId": "opt-unknown", "name": "Custom"}, "iteration": {"id": "iter-2"}, "priority": null, "estimate": null},
+      "blockedBy": []
+    },
+    {
+      "id": "item-45", "type": "ISSUE", "isArchived": false, "hasSubIssues": false, "labels": [],
+      "content": {"number": 45, "title": "Closed outside Done", "url": "https://github.com/owner/name/issues/45", "repository": "owner/name", "state": "CLOSED", "stateReason": "NOT_PLANNED"},
+      "fields": {"status": {"fieldId": "PVTSSF_test", "optionId": "opt-i", "name": "In Progress"}, "iteration": {"id": "iter-1"}, "priority": null, "estimate": null},
+      "blockedBy": []
+    }
+  ],
+  "errors": []
+}

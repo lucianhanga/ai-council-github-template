@@ -1,4 +1,18 @@
-const state = { actionToken: '', terminals: new Map(), terminalIdentities: new Map(), terminalOutput: new Map(), workflowNodes: new Map(), timer: null, request: null };
+import { renderDelivery, setDashboardView } from '/delivery.js';
+
+const state = {
+  actionToken: '',
+  view: 'workflow',
+  terminals: new Map(),
+  terminalIdentities: new Map(),
+  terminalOutput: new Map(),
+  workflowNodes: new Map(),
+  timer: null,
+  request: null,
+  deliveryModel: null,
+  deliveryTimer: null,
+  deliveryRequest: null,
+};
 
 const byId = (id) => document.getElementById(id);
 
@@ -340,19 +354,60 @@ async function refresh() {
   }
 }
 
+async function refreshDelivery() {
+  if (state.deliveryRequest) return;
+  state.deliveryRequest = new AbortController();
+  try {
+    state.deliveryModel = await fetchJSON('/api/delivery', { signal: state.deliveryRequest.signal });
+  } catch (error) {
+    if (error.name === 'AbortError') return;
+    const detail = error.details?.join('; ') || error.message;
+    const previous = state.deliveryModel;
+    state.deliveryModel = {
+      complete: false,
+      coverage: {},
+      errors: [`Delivery read failed: ${detail}`],
+      freshness: 'error',
+      ...previous,
+    };
+    if (previous) {
+      state.deliveryModel.freshness = previous.complete ? 'stale' : 'error';
+      state.deliveryModel.errors = [...(previous.errors || []), `Current delivery read failed: ${detail}`].slice(0, 8);
+    }
+  } finally {
+    state.deliveryRequest = null;
+  }
+  renderDelivery(state.deliveryModel);
+}
+
+function syncView() {
+  const requested = window.location.hash.slice(1).split('?')[0];
+  if (['workflow', 'progress', 'backlog'].includes(requested)) state.view = requested;
+  setDashboardView(state.view);
+  if (state.deliveryModel) renderDelivery(state.deliveryModel);
+}
+
 async function start() {
+  syncView();
+  window.addEventListener('hashchange', syncView);
   const config = await fetchJSON('/api/dashboard/config');
   state.actionToken = config.actionToken;
-  await refresh();
+  await Promise.all([refresh(), refreshDelivery()]);
   state.timer = window.setInterval(refresh, 3000);
+  state.deliveryTimer = window.setInterval(refreshDelivery, 3000);
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
       window.clearInterval(state.timer);
+      window.clearInterval(state.deliveryTimer);
       state.timer = null;
+      state.deliveryTimer = null;
       state.request?.abort();
+      state.deliveryRequest?.abort();
     } else {
       refresh();
+      refreshDelivery();
       state.timer = window.setInterval(refresh, 3000);
+      state.deliveryTimer = window.setInterval(refreshDelivery, 3000);
     }
   });
 }

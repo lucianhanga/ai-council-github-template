@@ -1,0 +1,17 @@
+{
+  "project": {"id": "PVT_test", "number": 21, "title": "Delivery", "url": "https://github.com/users/login/projects/21", "ownerType": "user", "owner": "login"},
+  "iterations": [],
+  "items": [
+    {
+      "id": "item-local", "type": "ISSUE", "isArchived": false, "hasSubIssues": false, "labels": [],
+      "content": {"number": 1, "title": "Local issue", "url": "https://github.com/owner/name/issues/1", "repository": "owner/name", "state": "OPEN", "stateReason": null},
+      "fields": {"status": {"fieldId": "PVTSSF_test", "optionId": "opt-t", "name": "Todo"}}, "blockedBy": []
+    },
+    {
+      "id": "item-other", "type": "ISSUE", "isArchived": false, "hasSubIssues": false, "labels": [],
+      "content": {"number": 2, "title": "Other repository", "url": "https://github.com/other/repo/issues/2", "repository": "other/repo", "state": "OPEN", "stateReason": null},
+      "fields": {"status": {"fieldId": "PVTSSF_test", "optionId": "opt-t", "name": "Todo"}}, "blockedBy": []
+    }
+  ],
+  "errors": []
+}

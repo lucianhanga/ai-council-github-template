@@ -1,6 +1,6 @@
 # AI Council — Current Implementation Reference
 
-> Status date: 2026-12-04
+> Status date: 2026-12-05
 >
 > Audience: AI coding agents and operators maintaining or using the AI Council template. This document describes implemented behavior, not aspirational architecture. Read `AGENTS.md` and `.ai/council/POLICY.md` before changing the system.
 
@@ -13,7 +13,7 @@ The current model is:
 - **GitHub Issues and Projects** define and track work.
 - **OpenSpec** stores proposals, requirements, design decisions, and implementation tasks.
 - **AWS Labs CLI Agent Orchestrator (CAO)** executes agents in parallel tmux terminals and Git worktrees.
-- **A thin custom dashboard** visualizes CAO activity and delivers follow-up questions.
+- **A thin custom dashboard** visualizes Workflow, CAO activity, and read-only delivery snapshots and delivers follow-up questions.
 - **Docker Compose** isolates each repository and persists its provider home volume.
 - **GitHub Actions and human review** gate integration into `main`.
 
@@ -46,7 +46,7 @@ The ruleset currently requires zero approving reviews to support solo developmen
 | GitHub PRs | Review, CI, and human merge decisions |
 | OpenSpec | Durable requirements, design decisions, and tasks |
 | CAO | Provider execution, tmux sessions, worktrees, live output, and input |
-| Thin dashboard | Read-only workflow visualization plus authenticated follow-up messages |
+| Thin dashboard | Read-only Workflow/Progress/Backlog visualization plus authenticated follow-up messages |
 | Docker | Repository isolation and persistent home state |
 | Native AI CLIs | Model-specific reasoning, implementation, and review |
 
@@ -111,6 +111,7 @@ Container mounts and paths:
 | `/home/council/council-dashboard.log` | Dashboard log |
 | `/workspace/.cao/worktrees/<terminal-id>` | CAO-created worktree |
 | `/workspace/openspec/` | Project-owned OpenSpec artifacts |
+| `/workspace/.ai/council/runtime/github/` | Project-owned delivery snapshot and last-attempt metadata; ignored, modes 0700/0600 |
 | `/workspace/.ai/cezar/` | Legacy Cezar runtime data; ignored and preserved |
 
 Security properties:
@@ -287,6 +288,9 @@ The dashboard is implemented in:
 - `tools/dashboard/index.html`
 - `tools/dashboard/style.css`
 - `tools/dashboard/app.js`
+- `tools/dashboard/delivery.js`
+- `tools/council_github.py`
+- `tools/council_delivery.py`
 
 It uses Python standard-library HTTP facilities and vanilla HTML/CSS/JavaScript. There is no frontend framework, npm build, database, or second orchestration engine.
 
@@ -312,6 +316,18 @@ Artifact edits invalidate stale approvals, and invalid transitions, self-links, 
 Each terminal node uses native `<details>` and `<summary>`. Agent output is rendered as text, never as executable HTML. The first useful storage example is expanded by default. Other examples remain collapsible.
 
 The dashboard polls workflow state independently of CAO availability, refreshes terminal state and output, and preserves expansion and keyboard focus across unchanged and keyed node-set updates. Workflow errors expose bounded validation details and mark any prior nodes as `last valid`. Output is always rendered as text. CAO 2.5.5 currently returns `{output, mode}` rather than the browser's optional `stale`/`truncated` fields; `mode=last` is provider-specific last-response extraction with in-band partial/no-response markers, while `mode=full` is a bounded rolling buffer. Aligning labels with that reality is tracked in #30. The dashboard does not infer approval or associate a CAO session with an OpenSpec change automatically.
+
+### Delivery read model
+
+CR1 adds optional, repository-scoped GitHub Projects v2 mirroring. The operator approves a `delivery` object in `.ai/council/project.json` containing exact project, repository, field, and status-option IDs plus eligibility, calendar, and freshness bounds. Missing configuration produces `unconfigured`; invalid mappings or project/repository identity changes produce `config-invalid`, suppress counts, and never appear as a healthy empty backlog.
+
+On the host, `python3 tools/council_github.py discover`, `check`, and `sync` use fixed GraphQL read queries against only `https://api.github.com/graphql`. The separately provisioned token comes from `AI_COUNCIL_GITHUB_TOKEN_FILE` or `$HOME/.config/ai-council/github-read-token`; the file must be current-user-owned, non-symlink, and mode `0600`. The collector requires `read:project` and minimum repository-read access, refuses project-write scope by default, and never reads the `gh` login. Collection is bounded to 100 items per page, 25 pages, 2,000 normalized items, 15 seconds, and 1 MiB responses.
+
+Only a fully paginated, error-free, identity-matched collection atomically replaces `.ai/council/runtime/github/snapshot.json`. Bounded failure metadata goes to `last-attempt.json`; failed, partial, unauthorized, or rate-limited refreshes preserve the last complete snapshot and its original observation time. Runtime directories are 0700 and files 0600, symlinks are refused, and `.ai/council/runtime/.gitignore` keeps observations untracked. The updater treats configuration, runtime data, workflow state, and worktrees as project-owned.
+
+`GET /api/delivery` reads only local configuration/runtime files and derives current mappings at read time. It never invokes GitHub or writes runtime state. Workflow remains the default view. **Progress** shows the canonical project link, selected/current iteration or Unscheduled, exclusive end and remaining-day context, all issue-count status totals, attention items, coverage, freshness, and sanitized errors. **Backlog** groups eligible issues by iteration and mapped status, retains native blocked-by dependencies separately from Blocked status, and stores iteration/status/priority filters in the URL hash. Missing Iteration/Priority/Estimate mappings still support Unscheduled issue-count work without points or forecasts.
+
+Delivery polling has independent request/timer state. Workflow, CAO, and delivery failures remain visible without suppressing one another. Untrusted titles and diagnostics are text-only, and only validated `https://github.com/` links become clickable. Invalid configuration or unavailable data omits counts rather than substituting zeros.
 
 ### Follow-up safety
 
@@ -357,6 +373,9 @@ These are implemented limitations, not bugs to hide:
 5. **Provider restrictions vary.** CAO's role restrictions are not equally enforceable across providers. Docker mounts and credentials remain the actual security boundaries.
 6. **Session recovery is not guaranteed by the custom dashboard.** Worktrees persist, but active sessions may need to be recreated after a CAO restart.
 7. **Legacy runtime metadata may contain absolute container paths.** Do not clean legacy worktrees blindly from the host.
+8. **Delivery refresh is manual and host-run.** There is no daemon, browser refresh mutation, unattended scheduler, or in-container credential by default.
+9. **CR1 is current-state only.** It has no charts, historical observations, points sums, cross-repository aggregation, GitHub mutations, or inferred PR/OpenSpec correlation.
+10. **CR1 integration remains human-reviewed.** The separately authorized disposable GitHub smoke is complete; PR integration and archive remain separate decisions.
 
 ## 12. AI-agent operating rules
 
@@ -396,6 +415,8 @@ The following has been observed in the disposable smoke repository:
 - A disposable document-manager M1 run produced six committed inception artifacts, exact G1/G2 approvals, a validated handoff, and no application implementation or remote.
 - TD-1 regression tests cover processing, stale incarnation/generation, invalid intent, unsupported Kimi answers, native Claude/Codex answers, precheck outage, and exactly one forwarded POST; real Chrome checks cover zero/positive CAO dispatch boundaries, accepted-versus-observed messaging, replacement-run refusal, and draft preservation.
 - TD-2/TD-3 tests prove the browser action token differs from the CAO admin token, the CAO token cannot authorize dashboard actions, sensitive follow-up text and credentials are redacted, startup uses independent credentials, and controlled logs are 0600.
+- CR1 fixture tests cover configuration, eligibility, fixed-query collection, pagination/bounds, atomic snapshots, side-effect-free reads, and updater preservation. Real Chrome fixture checks cover 36 Progress/Backlog, keyboard/focus, URL-hash, malicious-content, independent-outage, and 320px/coarse-pointer cases.
+- The authorized disposable GitHub smoke verified discover/check/sync, 13 raw and 8 eligible items, exact current-iteration counts, all exclusion classes, native dependencies, updater/restart preservation, and five live Chrome checks. Revoking the token produced `auth-error` without changing the last-complete snapshot SHA-256; the local token file was then removed.
 
 ## 14. Example usage
 

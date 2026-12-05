@@ -8,7 +8,10 @@ import pathlib
 import re
 import threading
 import urllib.parse
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from tools.council_delivery import derive_delivery, load_delivery_config
+from tools.council_github import read_runtime_json
 from tools.council_workflow import ManifestTooLargeError, load_manifest, safe_path, validate_manifest
 
 
@@ -74,10 +77,12 @@ class DashboardServer:
             def do_GET(self):
                 if not dashboard._valid_host(self):
                     return
-                if self.path in ('/', '/index.html', '/style.css', '/app.js'):
+                if self.path in ('/', '/index.html', '/style.css', '/app.js', '/delivery.js'):
                     dashboard._serve_static(self)
                 elif self.path == '/api/workflow':
                     dashboard._serve_workflow(self)
+                elif self.path == '/api/delivery':
+                    dashboard._serve_delivery(self)
                 elif self.path == '/api/dashboard/config':
                     dashboard._send_json(self, 200, {
                         'actionToken': dashboard.action_token,
@@ -173,6 +178,26 @@ class DashboardServer:
         handler.send_header('Content-Security-Policy', "default-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'")
         handler.end_headers()
         handler.wfile.write(body)
+
+    def _serve_delivery(self, handler):
+        try:
+            config = load_delivery_config(self.project_root)
+            snapshot = read_runtime_json(self.project_root, 'snapshot.json')
+            attempt = read_runtime_json(self.project_root, 'last-attempt.json')
+            model = derive_delivery(snapshot, attempt, config, datetime.now(timezone.utc))
+            if len(json.dumps(model).encode()) > MAX_UPSTREAM_BODY:
+                self._send_json(handler, 413, {'error': 'delivery response too large'})
+                return
+            self._send_json(handler, 200, model)
+        except (OSError, ValueError, json.JSONDecodeError):
+            self._send_json(handler, 200, {
+                'schema': 1,
+                'source': {'kind': 'github', 'syncMode': 'host'},
+                'freshness': 'error',
+                'complete': False,
+                'iteration': None,
+                'errors': ['Delivery data is unavailable or invalid'],
+            })
 
     def _proxy_session_terminals(self, handler):
         session_name = handler.path[len('/api/sessions/'):-len('/terminals')]

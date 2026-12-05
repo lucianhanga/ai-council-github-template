@@ -7,12 +7,17 @@ import subprocess
 import sys
 import tempfile
 import threading
+from datetime import datetime, timezone
 import unittest
+import unittest.mock
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from html.parser import HTMLParser
 
 from tools.council_dashboard import DashboardServer, normalize_terminal, normalize_terminals
+from tools.council_github import write_runtime_json
+from tests.test_delivery import base_config
 
 
 class UpstreamHandler(BaseHTTPRequestHandler):
@@ -365,15 +370,47 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, 403)
         caught.exception.close()
 
+    def test_delivery_endpoint_reads_local_snapshot_without_network(self):
+        config = base_config()
+        config_path = self.workflow_root / '.ai/council/project.json'
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        config_path.write_text(json.dumps({'delivery': config}))
+        snapshot = {
+            'schema': 1,
+            'project': {'id': 'PVT_test', 'number': 21, 'title': 'Delivery', 'url': 'https://github.com/users/login/projects/21'},
+            'repository': 'owner/name',
+            'observedAt': datetime.now(timezone.utc).isoformat(),
+            'complete': True,
+            'items': [], 'iterations': [], 'coverage': {}, 'errors': [],
+        }
+        write_runtime_json(self.workflow_root, 'github/snapshot.json', snapshot)
+        with unittest.mock.patch('tools.council_github.https_transport', side_effect=AssertionError('network used')) as transport:
+            status, body = self.request('/api/delivery')
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)['counts']['total'], 0)
+        self.assertLess(len(body), 1024 * 1024)
+        self.assertEqual(transport.call_count, 0)
+        self.assertEqual(self.request('/api/delivery', {'Host': 'example.com'})[0], 403)
+        request = urllib.request.Request(
+            self.base + '/api/delivery', data=b'', method='POST',
+            headers={'Origin': self.base, 'X-Council-Token': 'action-secret'},
+        )
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            urllib.request.urlopen(request, timeout=5)
+        self.assertEqual(caught.exception.code, 404)
+        caught.exception.close()
+
     def test_host_header_is_required(self):
         status, _ = self.request('/api/health', {'Host': 'example.com'})
         self.assertEqual(status, 403)
 
     @unittest.skipUnless(shutil.which('node'), 'Node.js is required for JavaScript syntax validation')
     def test_javascript_is_syntactically_valid(self):
-        script = pathlib.Path(__file__).resolve().parents[1] / 'tools' / 'dashboard' / 'app.js'
-        result = subprocess.run(['node', '--check', str(script)], capture_output=True, text=True)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for name in ('app.js', 'delivery.js'):
+            with self.subTest(script=name):
+                script = pathlib.Path(__file__).resolve().parents[1] / 'tools' / 'dashboard' / name
+                result = subprocess.run(['node', '--check', str(script)], capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_index_uses_native_collapsible_nodes(self):
         status, body = self.request('/')
@@ -381,6 +418,44 @@ class DashboardTests(unittest.TestCase):
         html = body.decode()
         self.assertIn('<details', html)
         self.assertIn('<summary', html)
+
+    def test_delivery_script_is_served(self):
+        status, body = self.request('/delivery.js')
+        self.assertEqual(status, 200)
+        self.assertIn(b'export function renderDelivery', body)
+
+    def test_index_exposes_accessible_delivery_views(self):
+        class ViewParser(HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self.navigation = {}
+                self.current = []
+                self.views = {}
+
+            def handle_starttag(self, tag, attrs):
+                attributes = dict(attrs)
+                if tag == 'a' and attributes.get('data-view'):
+                    self.navigation[attributes['data-view']] = attributes.get('href')
+                    if attributes.get('aria-current') == 'page':
+                        self.current.append(attributes['data-view'])
+                if tag == 'section' and attributes.get('id', '').endswith('-view'):
+                    self.views[attributes['id']] = 'hidden' in attributes
+
+        status, body = self.request('/')
+        self.assertEqual(status, 200)
+        parser = ViewParser()
+        parser.feed(body.decode())
+        self.assertEqual(parser.navigation, {
+            'workflow': '#workflow',
+            'progress': '#progress',
+            'backlog': '#backlog',
+        })
+        self.assertEqual(parser.current, ['workflow'])
+        self.assertEqual(parser.views, {
+            'workflow-view': False,
+            'progress-view': True,
+            'backlog-view': True,
+        })
 
 
 if __name__ == '__main__':

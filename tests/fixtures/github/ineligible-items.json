@@ -1,0 +1,14 @@
+{
+  "project": {"id": "PVT_test", "number": 21, "title": "Delivery", "url": "https://github.com/users/login/projects/21", "ownerType": "user", "owner": "login"},
+  "iterations": [],
+  "items": [
+    {"id": "pr", "type": "PULL_REQUEST", "isArchived": false, "hasSubIssues": false, "labels": [], "content": {"number": 1, "title": "PR", "url": "https://github.com/owner/name/pull/1", "repository": "owner/name", "state": "OPEN"}, "fields": {}, "blockedBy": []},
+    {"id": "draft", "type": "DRAFT_ISSUE", "isArchived": false, "hasSubIssues": false, "labels": [], "content": {"number": null, "title": "Draft", "url": null, "repository": "owner/name", "state": null}, "fields": {}, "blockedBy": []},
+    {"id": "archived", "type": "ISSUE", "isArchived": true, "hasSubIssues": false, "labels": [], "content": {"number": 2, "title": "Archived", "url": "https://github.com/owner/name/issues/2", "repository": "owner/name", "state": "CLOSED"}, "fields": {}, "blockedBy": []},
+    {"id": "redacted", "type": "REDACTED", "isArchived": false, "hasSubIssues": false, "labels": [], "content": null, "fields": {}, "blockedBy": []},
+    {"id": "parent", "type": "ISSUE", "isArchived": false, "hasSubIssues": true, "labels": [], "content": {"number": 3, "title": "Epic", "url": "https://github.com/owner/name/issues/3", "repository": "owner/name", "state": "OPEN"}, "fields": {}, "blockedBy": []},
+    {"id": "label", "type": "ISSUE", "isArchived": false, "hasSubIssues": false, "labels": ["exclude-me"], "content": {"number": 4, "title": "Excluded label", "url": "https://github.com/owner/name/issues/4", "repository": "owner/name", "state": "OPEN"}, "fields": {}, "blockedBy": []},
+    {"id": "eligible", "type": "ISSUE", "isArchived": false, "hasSubIssues": false, "labels": [], "content": {"number": 5, "title": "Eligible", "url": "https://github.com/owner/name/issues/5", "repository": "owner/name", "state": "OPEN"}, "fields": {"status": {"fieldId": "PVTSSF_test", "optionId": "opt-t", "name": "Todo"}}, "blockedBy": []}
+  ],
+  "errors": []
+}

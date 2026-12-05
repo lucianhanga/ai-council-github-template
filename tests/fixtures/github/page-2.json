@@ -1,0 +1,13 @@
+{
+  "data": {"repository": {"nameWithOwner": "owner/name", "isPrivate": false}, "user": {"projectV2": {
+    "id": "PVT_test", "number": 21, "title": "Delivery", "url": "https://github.com/users/login/projects/21",
+    "fields": {"pageInfo": {"hasNextPage": false}, "nodes": []},
+    "items": {"pageInfo": {"hasNextPage": false, "endCursor": "cursor-2"}, "nodes": [{
+      "id": "item-43", "type": "ISSUE", "isArchived": false,
+      "fieldValues": {"pageInfo": {"hasNextPage": false}, "nodes": [
+        {"optionId": "opt-d", "name": "Done", "field": {"id": "PVTSSF_test", "name": "Status"}}
+      ]},
+      "content": {"__typename": "Issue", "number": 43, "title": "Retrieve documents", "url": "https://github.com/owner/name/issues/43", "state": "CLOSED", "stateReason": "COMPLETED", "repository": {"nameWithOwner": "owner/name"}, "parent": null, "subIssuesSummary": {"total": 0}, "labels": {"nodes": []}, "blockedBy": {"nodes": []}}
+    }] }
+  }}}
+}
