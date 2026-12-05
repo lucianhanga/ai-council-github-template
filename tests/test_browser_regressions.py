@@ -22,6 +22,7 @@ class UpstreamHandler(BaseHTTPRequestHandler):
     posts = 0
     fail_sessions = False
     fail_terminal = False
+    fail_output = False
 
     def log_message(self, *args):
         pass
@@ -44,12 +45,18 @@ class UpstreamHandler(BaseHTTPRequestHandler):
         if self.path == '/terminals/abc12345' and type(self).fail_terminal:
             self.send_error(503)
             return
+        if self.path == '/terminals/abc12345/output?mode=last' and type(self).fail_output:
+            self.send_error(503)
+            return
         routes = {
             '/health': {'status': 'ok'},
             '/sessions': [{'id': 'session-1', 'name': 'demo'}],
             '/sessions/demo/terminals': [{'id': 'abc12345', 'provider': 'kimi_cli'}],
             '/terminals/abc12345': type(self).state,
-            '/terminals/abc12345/output?mode=last': {'output': 'done', 'mode': 'last'},
+            '/terminals/abc12345/output?mode=last': {
+                'output': type(self).state.get('output_text', 'done'),
+                'mode': type(self).state.get('output_mode', 'last'),
+            },
             '/agents/providers': [{'name': 'kimi_cli', 'installed': True}],
         }
         if self.path in routes:
@@ -68,6 +75,8 @@ class UpstreamHandler(BaseHTTPRequestHandler):
                 type(self).fail_sessions = payload['fail_sessions']
             if 'fail_terminal' in payload:
                 type(self).fail_terminal = payload['fail_terminal']
+            if 'fail_output' in payload:
+                type(self).fail_output = payload['fail_output']
             self.send_json({'ok': True})
             return
         type(self).posts += 1
@@ -107,6 +116,7 @@ class BrowserRegressionTests(unittest.TestCase):
             UpstreamHandler.posts = 0
             UpstreamHandler.fail_sessions = False
             UpstreamHandler.fail_terminal = False
+            UpstreamHandler.fail_output = False
             upstream = ThreadingHTTPServer(('127.0.0.1', 0), UpstreamHandler)
             dashboard = DashboardServer(
                 host='127.0.0.1', port=0,

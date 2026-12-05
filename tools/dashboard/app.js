@@ -55,6 +55,27 @@ function field(label, value) {
   return paragraph;
 }
 
+function describeOutput(result) {
+  const output = typeof result.output === 'string' ? result.output : '';
+  if (result.mode === 'last' && output.includes('[PARTIAL RESPONSE]')) {
+    return 'Last response is partial (CAO marker); not a complete transcript.';
+  }
+  if (result.mode === 'last' && output.includes('[NO RESPONSE]')) {
+    return 'No response detected by CAO for this read.';
+  }
+  if (result.mode === 'last') {
+    return output.trim()
+      ? 'Latest response extracted by CAO; not a complete transcript.'
+      : 'No response text available from CAO.';
+  }
+  if (result.mode === 'full') {
+    return output.trim()
+      ? 'Latest output from CAO rolling buffer; older output may be truncated.'
+      : 'No output in the current CAO rolling buffer.';
+  }
+  return 'Output received, but its mode and completeness are unknown.';
+}
+
 function createTerminal(raw) {
   const details = document.createElement('details');
   details.className = 'terminal';
@@ -86,7 +107,7 @@ function createTerminal(raw) {
 
   const outputLabel = document.createElement('p');
   outputLabel.dataset.role = 'output-state';
-  outputLabel.textContent = raw.outputState || 'Latest output (tail only)';
+  outputLabel.textContent = raw.outputState || 'Output has not been read yet.';
   const output = document.createElement('pre');
   output.setAttribute('role', 'region');
   output.setAttribute('aria-label', `Output from ${raw.description || raw.id}`);
@@ -248,7 +269,7 @@ function updateTerminal(raw) {
     state.pendingReplies.delete(raw.id);
   }
   details.querySelector('[data-role="status"]').textContent = raw.status || 'unknown';
-  details.querySelector('[data-role="output-state"]').textContent = raw.outputState || 'Latest output (tail only)';
+  details.querySelector('[data-role="output-state"]').textContent = raw.outputState || 'Output has not been read yet.';
   details.querySelector('pre code').textContent = raw.output || 'No output yet.';
 }
 
@@ -377,16 +398,14 @@ async function refresh() {
         try {
           const result = await fetchJSON(`/api/terminals/${terminal.id}/output?mode=last`, { signal: state.request.signal });
           output = result.output || '';
-          outputState = result.stale
-            ? 'Latest available output is stale; showing tail only.'
-            : result.truncated ? 'Output truncated; showing latest available tail.' : 'Latest output (tail only).';
+          outputState = describeOutput(result);
           state.terminalOutput.set(terminal.id, { output, outputState });
         } catch (error) {
           if (error.name === 'AbortError') throw error;
           const cached = state.terminalOutput.get(terminal.id);
           output = cached?.output || '';
           outputState = cached
-            ? 'Output unavailable; showing stale tail from the last successful read.'
+            ? 'Output unavailable; showing the last successful read.'
             : `Output unavailable; terminal status is ${current.status || terminal.status || 'unknown'}.`;
         }
         seen.add(terminal.id);
