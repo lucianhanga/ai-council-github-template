@@ -16,6 +16,7 @@
       <a href="#workflow" data-view="workflow" aria-current="page">Workflow</a>
       <a href="#progress" data-view="progress">Progress</a>
       <a href="#backlog" data-view="backlog">Backlog</a>
+      <a href="#agents" data-view="agents">Agents</a>
     </nav>
     <p id="connection-status" class="status-line" role="status" aria-live="polite">Connecting to CAO…</p>
   </header>
@@ -109,6 +110,35 @@
       </search>
       <p id="backlog-status" class="status-line" role="status" aria-live="polite"></p>
       <div id="backlog-groups" class="backlog-groups"></div>
+    </section>
+
+    <section id="agents-view" class="dashboard-view" aria-labelledby="agents-title" hidden>
+      <div class="section-heading">
+        <p class="eyebrow">EXACT-RUN WORKSPACES</p>
+        <h2 id="agents-title">Agents</h2>
+        <p>Linked issue and OpenSpec work, exact CAO identity, and current/past run metadata.</p>
+      </div>
+      <p id="agents-status" class="status-line" role="status" aria-live="polite">No linked agent runs loaded.</p>
+      <details class="stage informational">
+        <summary>Link an exact run manually</summary>
+        <div class="stage-body">
+          <p>Inspect the current identity, then use the shown incarnation in the link command. No browser write or agent launch occurs.</p>
+          <pre><code>python3 tools/council_runs.py show --terminal &lt;terminal-id&gt;
+python3 tools/council_runs.py link --terminal &lt;terminal-id&gt; --incarnation &lt;current-incarnation&gt; --issue owner/name#42 --change add-safe-agent-workspaces --role implementer</code></pre>
+        </div>
+      </details>
+      <section class="delivery-panel" aria-labelledby="current-runs-title">
+        <h3 id="current-runs-title">Current runs</h3>
+        <div id="current-runs" class="run-groups"></div>
+      </section>
+      <section class="delivery-panel" aria-labelledby="past-runs-title">
+        <h3 id="past-runs-title">Past and unavailable runs</h3>
+        <div id="past-runs" class="run-groups"></div>
+      </section>
+      <section class="delivery-panel" aria-labelledby="run-errors-title">
+        <h3 id="run-errors-title">Record diagnostics</h3>
+        <ul id="run-errors" class="error-list"></ul>
+      </section>
     </section>
   </main>
 

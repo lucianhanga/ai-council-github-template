@@ -41,21 +41,23 @@ The M1 workflow utility validates schema, nested types, unique IDs, transitions,
 
 The dashboard reads the validated manifest through `GET /api/workflow` and renders stages, owners, revisions, sessions, handoffs, gates, checks, and CAO terminals. It preserves expansion/focus, uses text-only output, and continues showing workflow state when CAO is unavailable. It never serves arbitrary repository files or infers approval from agent completion.
 
+CR2 adds project-owned exact-run records under `.ai/council/runtime/runs/`, written only by the manually validated `council_runs.py link` command. `GET /api/runs` reads those bounded records without writing or launching. The Agents view derives current/past state from exact terminal/session/incarnation identity; records remain observational and contain no raw dialogue or approval authority.
+
 ## UI visual language
 
 The user-approved reference is [the AI Council UI theme](images/ai-council-ui-theme.svg): dark navy surfaces, mint primary accents, amber attention states, compact cards/chips, monospace metadata, and clear workflow hierarchy. All views use semantic controls, visible keyboard focus, responsive layouts, and status text rather than color alone. See the [control-room design](superpowers/specs/2026-12-04-delivery-control-room-design.md) for the complete rules.
 
-## Planned delivery control room
+## Delivery control room
 
-The companion CR1–CR4 roadmap is approved for planning; it is not current implementation:
+The companion roadmap is implemented incrementally:
 
-1. **CR1:** host-synchronized, read-only GitHub Projects v2 Progress and Backlog views.
-2. **CR2:** safe exact-run agent workspaces after CAO safety/privacy prerequisites.
-3. **CR3:** bounded observations and trustworthy sprint history.
-4. **CR4:** agent and delivery statistics.
+1. **CR1:** host-synchronized, read-only GitHub Projects v2 Progress and Backlog views are implemented.
+2. **CR2:** safe exact-run agent workspaces add manual linking, an Agents view, and provider-correct dialogue states after CAO safety/privacy prerequisites.
+3. **CR3:** bounded observations and trustworthy sprint history remain future work.
+4. **CR4:** agent and delivery statistics remain future work.
 5. **E2E:** final recovery, security, accessibility, updater, and retention acceptance.
 
-CR1 uses host-run sync by default so its read credential stays outside the agent container. `GET /api/delivery` is planned to be side-effect-free: it will read only the last complete local snapshot, never trigger a GitHub request. No new orchestrator, database service, frontend framework, or cross-repository fleet is planned.
+CR1 uses host-run sync so its read credential stays outside the agent container. `GET /api/delivery` reads only the last complete local snapshot and never triggers a GitHub request. No new orchestrator, database service, frontend framework, or cross-repository fleet is added.
 
 ## Security references
 

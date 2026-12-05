@@ -1,4 +1,5 @@
 import { renderDelivery, setDashboardView } from '/delivery.js';
+import { renderAgents } from '/agents.js';
 
 const state = {
   actionToken: '',
@@ -7,6 +8,10 @@ const state = {
   terminalIdentities: new Map(),
   terminalOutput: new Map(),
   workflowNodes: new Map(),
+  currentTerminals: new Map(),
+  runsModel: null,
+  runsTimer: null,
+  runsRequest: null,
   timer: null,
   request: null,
   deliveryModel: null,
@@ -182,6 +187,7 @@ async function sendFollowup(event, terminalId, intent, textarea, submit, status)
 }
 
 function updateTerminal(raw) {
+  state.currentTerminals.set(raw.id, raw);
   let details = state.terminals.get(raw.id);
   if (!details) {
     details = createTerminal(raw);
@@ -319,6 +325,7 @@ async function refresh() {
   try {
     await refreshWorkflow();
     const sessions = await fetchJSON('/api/sessions', { signal: state.request.signal });
+    state.currentTerminals.clear();
     const seen = new Set();
     for (const session of sessions) {
       const terminals = await fetchJSON(`/api/sessions/${encodeURIComponent(session.name)}/terminals`, { signal: state.request.signal });
@@ -346,6 +353,7 @@ async function refresh() {
       }
     }
     byId('empty-state').hidden = seen.size > 0;
+    if (state.runsModel) renderAgents(state.runsModel, [...state.currentTerminals.values()]);
     setConnection(`Updated ${new Date().toLocaleTimeString()}`);
   } catch (error) {
     if (error.name !== 'AbortError') setConnection('CAO is unavailable. Retrying…', true);
@@ -380,11 +388,30 @@ async function refreshDelivery() {
   renderDelivery(state.deliveryModel);
 }
 
+async function refreshAgents() {
+  if (state.runsRequest) return;
+  state.runsRequest = new AbortController();
+  try {
+    state.runsModel = await fetchJSON('/api/runs', { signal: state.runsRequest.signal });
+  } catch (error) {
+    if (error.name === 'AbortError') return;
+    const detail = error.details?.join('; ') || error.message;
+    state.runsModel = {
+      runs: state.runsModel?.runs || [],
+      errors: [...(state.runsModel?.errors || []), `Current run-record read failed: ${detail}`].slice(0, 8),
+    };
+  } finally {
+    state.runsRequest = null;
+  }
+  renderAgents(state.runsModel, [...state.currentTerminals.values()]);
+}
+
 function syncView() {
   const requested = window.location.hash.slice(1).split('?')[0];
-  if (['workflow', 'progress', 'backlog'].includes(requested)) state.view = requested;
+  if (['workflow', 'progress', 'backlog', 'agents'].includes(requested)) state.view = requested;
   setDashboardView(state.view);
   if (state.deliveryModel) renderDelivery(state.deliveryModel);
+  if (state.runsModel) renderAgents(state.runsModel, [...state.currentTerminals.values()]);
 }
 
 async function start() {
@@ -392,22 +419,28 @@ async function start() {
   window.addEventListener('hashchange', syncView);
   const config = await fetchJSON('/api/dashboard/config');
   state.actionToken = config.actionToken;
-  await Promise.all([refresh(), refreshDelivery()]);
+  await Promise.all([refresh(), refreshDelivery(), refreshAgents()]);
   state.timer = window.setInterval(refresh, 3000);
   state.deliveryTimer = window.setInterval(refreshDelivery, 3000);
+  state.runsTimer = window.setInterval(refreshAgents, 3000);
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
       window.clearInterval(state.timer);
       window.clearInterval(state.deliveryTimer);
+      window.clearInterval(state.runsTimer);
       state.timer = null;
       state.deliveryTimer = null;
+      state.runsTimer = null;
       state.request?.abort();
       state.deliveryRequest?.abort();
+      state.runsRequest?.abort();
     } else {
       refresh();
       refreshDelivery();
+      refreshAgents();
       state.timer = window.setInterval(refresh, 3000);
       state.deliveryTimer = window.setInterval(refreshDelivery, 3000);
+      state.runsTimer = window.setInterval(refreshAgents, 3000);
     }
   });
 }

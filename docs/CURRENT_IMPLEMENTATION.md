@@ -289,7 +289,9 @@ The dashboard is implemented in:
 - `tools/dashboard/style.css`
 - `tools/dashboard/app.js`
 - `tools/dashboard/delivery.js`
+- `tools/dashboard/agents.js`
 - `tools/council_github.py`
+- `tools/council_runs.py`
 - `tools/council_delivery.py`
 
 It uses Python standard-library HTTP facilities and vanilla HTML/CSS/JavaScript. There is no frontend framework, npm build, database, or second orchestration engine.
@@ -316,6 +318,12 @@ Artifact edits invalidate stale approvals, and invalid transitions, self-links, 
 Each terminal node uses native `<details>` and `<summary>`. Agent output is rendered as text, never as executable HTML. The first useful storage example is expanded by default. Other examples remain collapsible.
 
 The dashboard polls workflow state independently of CAO availability, refreshes terminal state and output, and preserves expansion and keyboard focus across unchanged and keyed node-set updates. Workflow errors expose bounded validation details and mark any prior nodes as `last valid`. Output is always rendered as text. CAO 2.5.5 currently returns `{output, mode}` rather than the browser's optional `stale`/`truncated` fields; `mode=last` is provider-specific last-response extraction with in-band partial/no-response markers, while `mode=full` is a bounded rolling buffer. Aligning labels with that reality is tracked in #30. The dashboard does not infer approval or associate a CAO session with an OpenSpec change automatically.
+
+### Agent workspace read model
+
+CR2 adds `tools/council_runs.py` and project-owned exact-run records under `.ai/council/runtime/runs/`. `show` exposes only current terminal identity; `link` requires the current session incarnation and validates issue, OpenSpec change, explicit role, repository, and confined worktree before an atomic write. Terminal-ID reuse cannot overwrite a previous incarnation's record. Runtime directories use 0700, files 0600, and symlink/oversize/malformed inputs fail with bounded errors.
+
+`GET /api/runs` reads only confined records and never writes, launches agents, calls GitHub, or serves artifact content. The accessible **Agents** view derives current versus past/unavailable state from exact terminal, session, and incarnation matches with current CAO state. It shows issue/change, role, provider/model, worktree, and last-seen metadata as text and includes the manual show/link commands. Run-record polling is independent of Workflow, CAO, and delivery failures. Records contain no raw prompts, output, follow-up text, credentials, or approval state. M5 may write this contract later; CR2 does not add launch authority.
 
 ### Delivery read model
 
@@ -367,7 +375,7 @@ It implements:
 These are implemented limitations, not bugs to hide:
 
 1. **No launch form in the thin dashboard.** It visualizes existing CAO sessions and sends follow-ups. Creating new sessions currently requires a CAO CLI/API call or an operator-assisted task. A launch form is a future enhancement, not current behavior.
-2. **No OpenSpec/CAO association.** The dashboard cannot infer which CAO terminal implements which OpenSpec change.
+2. **No automatic OpenSpec/CAO association.** CR2 supports manually validated exact-run links, but the dashboard cannot infer which CAO terminal implements which OpenSpec change.
 3. **Approval is informational.** The dashboard cannot enforce specification or PR approval by itself.
 4. **Output is incomplete.** `mode=last` is a provider-specific last-response extraction, not a tail or complete history; `mode=full` is a bounded rolling buffer. Partial, unavailable, or stale output must not be interpreted as a complete agent transcript.
 5. **Provider restrictions vary.** CAO's role restrictions are not equally enforceable across providers. Docker mounts and credentials remain the actual security boundaries.

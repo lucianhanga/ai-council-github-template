@@ -8,10 +8,10 @@
 
 ## 2. Confined run reads and accessible Agents view
 
-- [ ] 2.1 Add failing route/browser checks for current/past/unavailable identity derivation, malformed/oversized records, bounded output, no GET side effects, malicious text/links, and independent Workflow/CAO/delivery failures; verify the new route/view are absent before implementation
-- [ ] 2.2 Implement confined `GET /api/runs` and its validation/error states; verify route, Host, size, symlink, and no-mutation tests pass
-- [ ] 2.3 Implement native Agents navigation, current/past sections, exact metadata, manual-link guidance, and responsive/focus-preserving rendering; verify JavaScript syntax, dashboard tests, and real Chrome desktop/mobile/keyboard checks
-- [ ] 2.4 Update current-implementation/architecture guidance for implemented Agents behavior; verify examples match the running dashboard
+- [x] 2.1 Add failing route/browser checks for current/past/unavailable identity derivation, malformed/oversized records, bounded output, no GET side effects, malicious text/links, and independent Workflow/CAO/delivery failures; verify the new route/view are absent before implementation
+- [x] 2.2 Implement confined `GET /api/runs` and its validation/error states; verify route, Host, size, symlink, and no-mutation tests pass
+- [x] 2.3 Implement native Agents navigation, current/past sections, exact metadata, manual-link guidance, and responsive/focus-preserving rendering; verify JavaScript syntax, dashboard tests, and real Chrome desktop/mobile/keyboard checks
+- [x] 2.4 Update current-implementation/architecture guidance for implemented Agents behavior; verify examples match the running dashboard
 
 ## 3. Exact-run dialogue state machine
 
