@@ -17,6 +17,7 @@ from html.parser import HTMLParser
 
 from tools.council_dashboard import DashboardServer, normalize_terminal, normalize_terminals
 from tools.council_github import write_runtime_json
+from tools.council_runs import exact_run_id, write_record
 from tests.test_delivery import base_config
 
 
@@ -400,13 +401,66 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, 404)
         caught.exception.close()
 
+    def write_run_record(self):
+        return write_record(self.workflow_root, {
+            'schema': 1,
+            'runId': exact_run_id('cao-demo', 'inc-1'),
+            'repository': str(self.workflow_root.resolve()),
+            'issue': 'owner/name#42',
+            'change': 'add-safe-agent-workspaces',
+            'terminalId': 'abc12345',
+            'sessionName': 'cao-demo',
+            'incarnation': 'inc-1',
+            'role': 'implementer',
+            'provider': 'kimi_cli',
+            'model': 'kimi-code/k3.1-pro',
+            'worktree': str(self.workflow_root / '.cao/worktrees/abc12345'),
+            'firstSeenAt': '2026-12-05T12:00:00Z',
+            'lastSeenAt': '2026-12-05T12:05:00Z',
+        })
+
+    def test_runs_endpoint_reads_bounded_records_without_side_effects(self):
+        record = self.write_run_record()
+        path = self.workflow_root / '.ai/council/runtime/runs' / f"{record['runId']}.json"
+        before = path.read_bytes()
+        with unittest.mock.patch('tools.council_github.https_transport', side_effect=AssertionError('network used')) as transport:
+            status, body = self.request('/api/runs')
+        self.assertEqual(status, 200)
+        payload = json.loads(body)
+        self.assertEqual(payload['runs'][0]['issue'], 'owner/name#42')
+        self.assertEqual(payload['errors'], [])
+        self.assertEqual(transport.call_count, 0)
+        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(self.request('/api/runs', {'Host': 'example.com'})[0], 403)
+
+    def test_runs_endpoint_reports_malformed_oversized_and_symlink_records(self):
+        directory = self.workflow_root / '.ai/council/runtime/runs'
+        directory.mkdir(parents=True, exist_ok=True)
+        for path in directory.iterdir():
+            path.unlink()
+        for content in (b'{invalid', b' ' * (64 * 1024 + 1)):
+            with self.subTest(size=len(content)):
+                (directory / 'bad.json').write_bytes(content)
+                status, body = self.request('/api/runs')
+                self.assertEqual(status, 200)
+                payload = json.loads(body)
+                self.assertEqual(payload['runs'], [])
+                self.assertTrue(payload['errors'])
+        (directory / 'bad.json').unlink()
+        target = self.workflow_root / 'target.json'
+        target.write_text('{}')
+        (directory / 'linked.json').symlink_to(target)
+        status, body = self.request('/api/runs')
+        self.assertEqual(status, 200)
+        self.assertIn('non-symlink', json.loads(body)['errors'][0])
+
     def test_host_header_is_required(self):
         status, _ = self.request('/api/health', {'Host': 'example.com'})
         self.assertEqual(status, 403)
 
     @unittest.skipUnless(shutil.which('node'), 'Node.js is required for JavaScript syntax validation')
     def test_javascript_is_syntactically_valid(self):
-        for name in ('app.js', 'delivery.js'):
+        for name in ('app.js', 'delivery.js', 'agents.js'):
             with self.subTest(script=name):
                 script = pathlib.Path(__file__).resolve().parents[1] / 'tools' / 'dashboard' / name
                 result = subprocess.run(['node', '--check', str(script)], capture_output=True, text=True)
@@ -423,6 +477,11 @@ class DashboardTests(unittest.TestCase):
         status, body = self.request('/delivery.js')
         self.assertEqual(status, 200)
         self.assertIn(b'export function renderDelivery', body)
+
+    def test_agents_script_is_served(self):
+        status, body = self.request('/agents.js')
+        self.assertEqual(status, 200)
+        self.assertIn(b'export function renderAgents', body)
 
     def test_index_exposes_accessible_delivery_views(self):
         class ViewParser(HTMLParser):
@@ -449,12 +508,14 @@ class DashboardTests(unittest.TestCase):
             'workflow': '#workflow',
             'progress': '#progress',
             'backlog': '#backlog',
+            'agents': '#agents',
         })
         self.assertEqual(parser.current, ['workflow'])
         self.assertEqual(parser.views, {
             'workflow-view': False,
             'progress-view': True,
             'backlog-view': True,
+            'agents-view': True,
         })
 
 

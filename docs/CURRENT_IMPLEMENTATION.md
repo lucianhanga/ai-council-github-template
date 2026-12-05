@@ -289,7 +289,9 @@ The dashboard is implemented in:
 - `tools/dashboard/style.css`
 - `tools/dashboard/app.js`
 - `tools/dashboard/delivery.js`
+- `tools/dashboard/agents.js`
 - `tools/council_github.py`
+- `tools/council_runs.py`
 - `tools/council_delivery.py`
 
 It uses Python standard-library HTTP facilities and vanilla HTML/CSS/JavaScript. There is no frontend framework, npm build, database, or second orchestration engine.
@@ -317,6 +319,12 @@ Each terminal node uses native `<details>` and `<summary>`. Agent output is rend
 
 The dashboard polls workflow state independently of CAO availability, refreshes terminal state and output, and preserves expansion and keyboard focus across unchanged and keyed node-set updates. Workflow errors expose bounded validation details and mark any prior nodes as `last valid`. Output is always rendered as text. CAO 2.5.5 currently returns `{output, mode}` rather than the browser's optional `stale`/`truncated` fields; `mode=last` is provider-specific last-response extraction with in-band partial/no-response markers, while `mode=full` is a bounded rolling buffer. Aligning labels with that reality is tracked in #30. The dashboard does not infer approval or associate a CAO session with an OpenSpec change automatically.
 
+### Agent workspace read model
+
+CR2 adds `tools/council_runs.py` and project-owned exact-run records under `.ai/council/runtime/runs/`. `show` exposes only current terminal identity; `link` requires the current session incarnation and validates issue, OpenSpec change, explicit role, repository, and confined worktree before an atomic write. Terminal-ID reuse cannot overwrite a previous incarnation's record. Runtime directories use 0700, files 0600, and symlink/oversize/malformed inputs fail with bounded errors.
+
+`GET /api/runs` reads only confined records and never writes, launches agents, calls GitHub, or serves artifact content. The accessible **Agents** view derives current versus past/unavailable state from exact terminal, session, and incarnation matches with current CAO state. It shows issue/change, role, provider/model, worktree, and last-seen metadata as text and includes the manual show/link commands. Run-record polling is independent of Workflow, CAO, and delivery failures. Records contain no raw prompts, output, follow-up text, credentials, or approval state. M5 may write this contract later; CR2 does not add launch authority.
+
 ### Delivery read model
 
 CR1 adds optional, repository-scoped GitHub Projects v2 mirroring. The operator approves a `delivery` object in `.ai/council/project.json` containing exact project, repository, field, and status-option IDs plus eligibility, calendar, and freshness bounds. Missing configuration produces `unconfigured`; invalid mappings or project/repository identity changes produce `config-invalid`, suppress counts, and never appear as a healthy empty backlog.
@@ -333,7 +341,7 @@ Delivery polling has independent request/timer state. Workflow, CAO, and deliver
 
 TD-1 adds a server-side current-state check before every dashboard follow-up. The request must match the terminal's exact session incarnation and current status generation. Processing, unknown, exited, and otherwise unsafe states are refused without forwarding input. Ask/guide intents are accepted only for idle/completed terminals; answer intent requires an observed `waiting_user_answer` state on a provider verified to support it (currently Claude Code and Codex, not Kimi).
 
-The browser performs the same current-state read immediately before submission, preserves unsent drafts, and never auto-retries. Each form remains bound to the originally displayed session/incarnation; terminal-ID reuse or a replacement run is refused rather than silently receiving an old draft. Intent and text are captured before asynchronous work and locked during submission. CAO's `dispatch_boundary` is a nonnegative integer output generation, including valid `0`; `success` plus that boundary is reported as **accepted, not yet observed**, not as delivered or complied with. Unknown upstream outcomes and network/5xx errors are uncertain and require operator reconciliation. The remaining time-of-check/time-of-use race is small but real; the server precheck is the safety boundary, not the browser.
+The browser performs the same current-state read immediately before submission, preserves unsent drafts, and never auto-retries. Each form remains bound to the originally displayed session/incarnation; terminal-ID reuse or a replacement run is refused rather than silently receiving an old draft. Intent and text are captured before asynchronous work and locked during submission. CAO's `dispatch_boundary` is a nonnegative integer output generation, including valid `0`; `success` plus that boundary is reported as **accepted, not yet observed**, not as delivered or complied with. When the exact run's `output_generation` advances beyond the boundary, the form reports **response observed**, without claiming semantic compliance. Unknown upstream outcomes and network/5xx errors are uncertain and require operator reconciliation. The remaining time-of-check/time-of-use race is small but real; the server precheck is the safety boundary, not the browser.
 
 ### Proxy and security contract
 
@@ -367,7 +375,7 @@ It implements:
 These are implemented limitations, not bugs to hide:
 
 1. **No launch form in the thin dashboard.** It visualizes existing CAO sessions and sends follow-ups. Creating new sessions currently requires a CAO CLI/API call or an operator-assisted task. A launch form is a future enhancement, not current behavior.
-2. **No OpenSpec/CAO association.** The dashboard cannot infer which CAO terminal implements which OpenSpec change.
+2. **No automatic OpenSpec/CAO association.** CR2 supports manually validated exact-run links, but the dashboard cannot infer which CAO terminal implements which OpenSpec change.
 3. **Approval is informational.** The dashboard cannot enforce specification or PR approval by itself.
 4. **Output is incomplete.** `mode=last` is a provider-specific last-response extraction, not a tail or complete history; `mode=full` is a bounded rolling buffer. Partial, unavailable, or stale output must not be interpreted as a complete agent transcript.
 5. **Provider restrictions vary.** CAO's role restrictions are not equally enforceable across providers. Docker mounts and credentials remain the actual security boundaries.
@@ -417,6 +425,8 @@ The following has been observed in the disposable smoke repository:
 - TD-2/TD-3 tests prove the browser action token differs from the CAO admin token, the CAO token cannot authorize dashboard actions, sensitive follow-up text and credentials are redacted, startup uses independent credentials, and controlled logs are 0600.
 - CR1 fixture tests cover configuration, eligibility, fixed-query collection, pagination/bounds, atomic snapshots, side-effect-free reads, and updater preservation. Real Chrome fixture checks cover 36 Progress/Backlog, keyboard/focus, URL-hash, malicious-content, independent-outage, and 320px/coarse-pointer cases.
 - The authorized disposable GitHub smoke verified discover/check/sync, 13 raw and 8 eligible items, exact current-iteration counts, all exclusion classes, native dependencies, updater/restart preservation, and five live Chrome checks. Revoking the token produced `auth-error` without changing the last-complete snapshot SHA-256; the local token file was then removed.
+- CR2 Chrome checks cover exact current/past Agents identity, text-only hostile metadata, record diagnostics, focus, and 320px/coarse-pointer behavior, plus draft/submitting/refused/accepted/observed/uncertain dialogue states, unsupported Kimi answers, replacement-run refusal, and no automatic retry.
+- The disposable CR2 smoke linked a real CAO terminal/incarnation to issue #34, rejected a stale incarnation, and preserved the record through update/restart. Kimi provider initialization timed out and was recorded as failure, not a response; the real failed run appeared past/unavailable, refused follow-up with HTTP 409, and disclosed no smoke text or credential in controlled logs.
 
 ## 14. Example usage
 

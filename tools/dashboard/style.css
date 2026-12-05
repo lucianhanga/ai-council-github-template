@@ -130,6 +130,11 @@ footer { color: var(--muted); padding: 2rem 0; font-size: 0.9rem; }
 @container (min-width: 32rem) {
   .issue-heading { grid-template-columns: minmax(0, 1fr) auto; align-items: start; }
 }
+.run-list { display: grid; gap: 0.75rem; }
+.run-metadata { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 0.35rem 0.8rem; margin-block: 0.75rem; }
+.run-metadata dt { color: var(--muted); }
+.run-metadata dd { margin: 0; font-family: "SFMono-Regular", Consolas, monospace; overflow-wrap: anywhere; }
+.run-card > a { display: inline-flex; min-block-size: 2rem; }
 @media (pointer: coarse) {
   .dashboard-nav a, .project-link a, .issue-card a, .attention-list a, button, select, summary { min-block-size: 44px; }
 }

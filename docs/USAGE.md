@@ -66,6 +66,42 @@ Before a follow-up, choose **Ask**, **Guide**, or **Answer a verified provider p
 
 An accepted CAO response means **accepted, not yet observed**, not that the agent read or complied. CAO's nonnegative integer dispatch boundary `0` is valid. Failed prechecks/refusals preserve the draft. If a terminal ID is reused for a replacement run, an old draft is refused rather than rebound; copy it and reload before deliberately working with the new run. Network, unknown upstream, and 5xx outcomes are uncertain: reconcile the run before explicitly retrying. The dashboard never auto-retries a follow-up. The CAO privacy wrapper redacts follow-up message text and credential query values from request logs, and controlled runtime logs are restricted to 0600. Avoid putting secrets in prompts regardless of redaction.
 
+The form distinguishes these states:
+
+- **Draft not sent:** text is local and unsubmitted.
+- **Submitting after exact-run checks:** current identity and delivery are in progress.
+- **Refused:** provider/state/identity validation rejected the action; nothing was sent and the draft remains.
+- **Accepted by CAO; response not yet observed:** a valid dispatch boundary exists, but no response generation has advanced.
+- **Response observed:** the exact run's output generation advanced beyond that boundary; this is not a claim of semantic compliance.
+- **Delivery uncertain:** the upstream result is unknown; reconcile before any deliberate retry.
+
+These states are transient browser state, not durable run history. Run records and controlled logs never store the follow-up text.
+
+## Link an exact agent run
+
+From the running project's container, inspect the current terminal identity before linking it:
+
+```bash
+./ai-council shell
+cd /workspace
+python3 tools/council_runs.py show --terminal <terminal-id>
+```
+
+The `show` output contains only terminal ID, session name, incarnation, provider/model, and worktree—no token, follow-up text, or output. Use the displayed incarnation in the exact link:
+
+```bash
+python3 tools/council_runs.py link \
+  --terminal <terminal-id> \
+  --incarnation <current-incarnation> \
+  --issue owner/name#42 \
+  --change add-safe-agent-workspaces \
+  --role implementer
+```
+
+Roles are `discovery`, `architect`, `planner`, `reviewer`, or `implementer`; never infer them from the provider. The utility reads the current CAO terminal through loopback and refuses stale incarnations, cross-repository worktrees, invalid references, and symlinked runtime paths. Repeating the same link preserves `firstSeenAt` and updates `lastSeenAt`.
+
+Each exact run is stored as `.ai/council/runtime/runs/<sha256-session-incarnation>.json` with schema `1`, repository, issue/change, terminal/session/incarnation, role, provider/model, worktree, and first/last-seen timestamps. Records contain no prompt, follow-up, output, credentials, or approval state. They are project-owned runtime observations, not proof of completion. Later M5 automation may write this same record after its own validation gates.
+
 ## Initialize OpenSpec
 
 Run once in each project after starting its container:

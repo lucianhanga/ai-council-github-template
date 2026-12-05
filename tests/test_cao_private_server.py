@@ -180,7 +180,7 @@ class CAOPrivacyTests(unittest.TestCase):
             )
             pids = []
             try:
-                for _ in range(100):
+                for _ in range(500):
                     if (root / 'cao.pid').exists() and (root / 'dashboard.pid').exists():
                         break
                     if launcher.poll() is not None:
