@@ -75,8 +75,35 @@ await send('Runtime.enable');
 await navigate('#agents');
 let state = await evaluate(`({status: document.getElementById('agents-status').textContent, text: document.getElementById('current-runs').textContent})`);
 assert.match(state.status, /1 current/);
-assert.match(state.text, /Latest output \(tail only\)/);
+assert.match(state.text, /Latest response extracted by CAO; not a complete transcript\./);
 console.log('PASS output availability and current identity');
+
+for (const [mode, output, expected] of [
+  ['last', '[PARTIAL RESPONSE]\npartial answer', /partial \(CAO marker\)/],
+  ['last', '[NO RESPONSE]\nno answer', /No response detected by CAO/],
+  ['full', 'rolling text', /rolling buffer; older output may be truncated/],
+  ['full', '[PARTIAL RESPONSE]\nliteral rolling text', /rolling buffer; older output may be truncated/],
+]) {
+  await control({state: {output_mode: mode, output_text: output}});
+  await sleep(3800);
+  state = await evaluate(`document.querySelector('#terminals [data-role="output-state"]').textContent`);
+  assert.match(state, expected);
+}
+await control({state: {output_mode: 'unknown-mode', output_text: 'received but unclassified'}});
+await sleep(3800);
+state = await evaluate(`({label: document.querySelector('#terminals [data-role="output-state"]').textContent, output: document.querySelector('#terminals pre code').textContent})`);
+assert.match(state.label, /received, but its mode and completeness are unknown/);
+assert.equal(state.output, 'received but unclassified');
+
+await control({state: {output_mode: 'last', output_text: 'cached answer'}});
+await sleep(3800);
+await control({fail_output: true});
+await sleep(3800);
+state = await evaluate(`({label: document.querySelector('#terminals [data-role="output-state"]').textContent, output: document.querySelector('#terminals pre code').textContent})`);
+assert.match(state.label, /showing the last successful read/);
+assert.equal(state.output, 'cached answer');
+await control({fail_output: false});
+console.log('PASS CAO mode, marker scope, unknown mode, and cached-output labels');
 
 await evaluate(`(async () => {
   const { renderDelivery } = await import('/delivery.js');
