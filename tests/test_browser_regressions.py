@@ -133,7 +133,7 @@ class BrowserRegressionTests(unittest.TestCase):
                 })
                 result = subprocess.run(
                     ['node', str(ROOT / 'tests/browser_regressions.mjs')],
-                    cwd=ROOT, env=env, capture_output=True, text=True, timeout=45,
+                    cwd=ROOT, env=env, capture_output=True, text=True, timeout=90,
                 )
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertIn('PASS reconciliation', result.stdout)

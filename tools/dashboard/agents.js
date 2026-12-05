@@ -15,6 +15,7 @@ function issueLink(issue, runId) {
   if (!match) return null;
   const link = element('a', issue);
   link.href = `https://github.com/${match[1]}/${match[2]}/issues/${match[3]}`;
+  link.target = '_blank';
   link.rel = 'noopener noreferrer';
   return focusable(link, `issue:${runId}`);
 }
