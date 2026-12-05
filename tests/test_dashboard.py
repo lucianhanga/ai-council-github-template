@@ -25,6 +25,7 @@ class UpstreamHandler(BaseHTTPRequestHandler):
     token = 'secret'
     terminal_state = {}
     post_paths = []
+    get_paths = []
     fail_state = False
 
     def do_POST(self):
@@ -42,6 +43,7 @@ class UpstreamHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
+        type(self).get_paths.append(self.path)
         if self.headers.get('Authorization') != f'Bearer {self.token}':
             self.send_response(401)
             self.end_headers()
@@ -60,6 +62,8 @@ class UpstreamHandler(BaseHTTPRequestHandler):
             body = json.dumps(type(self).terminal_state).encode()
         elif self.path == '/terminals/abc12345/output?mode=last':
             body = b'{"output":"done","mode":"last"}'
+        elif self.path == '/terminals/abc12345/output?mode=full':
+            body = b'{"output":"buffer","mode":"full"}'
         elif self.path == '/agents/providers':
             body = b'[{"name":"kimi_cli","installed":true}]'
         else:
@@ -453,6 +457,30 @@ class DashboardTests(unittest.TestCase):
         status, body = self.request('/api/runs')
         self.assertEqual(status, 200)
         self.assertIn('non-symlink', json.loads(body)['errors'][0])
+
+    def test_output_query_allowlist_accepts_only_last_and_full(self):
+        for mode, expected in (('last', 'done'), ('full', 'buffer')):
+            with self.subTest(mode=mode):
+                status, body = self.request(f'/api/terminals/abc12345/output?mode={mode}')
+                self.assertEqual(status, 200)
+                self.assertEqual(json.loads(body)['output'], expected)
+
+    def test_output_query_allowlist_rejects_unknown_duplicate_and_arbitrary_params(self):
+        paths = (
+            '/api/terminals/abc12345/output',
+            '/api/terminals/abc12345/output?mode=',
+            '/api/terminals/abc12345/output?mode=other',
+            '/api/terminals/abc12345/output?mode=last&mode=full',
+            '/api/terminals/abc12345/output?mode=last&token=secret',
+            '/api/terminals/abc12345/output?mode=/messages',
+            '/api/terminals/abc12345?mode=last',
+        )
+        for path in paths:
+            with self.subTest(path=path):
+                UpstreamHandler.get_paths = []
+                status, _ = self.request(path)
+                self.assertEqual(status, 400)
+                self.assertEqual(UpstreamHandler.get_paths, [])
 
     def test_host_header_is_required(self):
         status, _ = self.request('/api/health', {'Host': 'example.com'})

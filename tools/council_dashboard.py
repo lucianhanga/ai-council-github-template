@@ -99,7 +99,7 @@ class DashboardServer:
                     dashboard._proxy(self, 'GET', '/sessions')
                 elif self.path == '/api/agents/providers':
                     dashboard._proxy(self, 'GET', '/agents/providers')
-                elif self.path.startswith('/api/terminals/') and self.path.endswith('/messages'):
+                elif self.path.split('?', 1)[0].startswith('/api/terminals/') and self.path.split('?', 1)[0].endswith('/messages'):
                     dashboard._send_json(self, 405, {'error': 'method not allowed'})
                 elif self.path.startswith('/api/terminals/'):
                     dashboard._proxy_terminal(self)
@@ -245,11 +245,24 @@ class DashboardServer:
             self._send_json(handler, 404, {'error': 'not found'})
             return
         remainder = suffix[len(terminal_id):]
-        base, _, _ = remainder.partition('?')
+        base, separator, query = remainder.partition('?')
         if base not in ('', '/output'):
             self._send_json(handler, 404, {'error': 'not found'})
             return
-        self._proxy(handler, 'GET', f'/terminals/{terminal_id}{remainder}')
+        if not base:
+            if separator:
+                self._send_json(handler, 400, {'error': 'terminal state accepts no query parameters'})
+                return
+            self._proxy(handler, 'GET', f'/terminals/{terminal_id}')
+            return
+        try:
+            parameters = urllib.parse.parse_qsl(query, keep_blank_values=True, strict_parsing=True)
+        except ValueError:
+            parameters = []
+        if len(parameters) != 1 or parameters[0][0] != 'mode' or parameters[0][1] not in ('last', 'full'):
+            self._send_json(handler, 400, {'error': 'output accepts exactly one mode parameter: last or full'})
+            return
+        self._proxy(handler, 'GET', f'/terminals/{terminal_id}/output?mode={parameters[0][1]}')
 
     def _read_terminal(self, terminal_id):
         connection = http.client.HTTPConnection(self.upstream_host, self.upstream_port, timeout=10)
