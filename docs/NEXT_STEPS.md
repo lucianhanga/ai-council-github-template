@@ -8,6 +8,8 @@ Last updated: 2026-12-05.
 - CR1 read-only delivery visibility merged in [PR #45](https://github.com/lucianhanga/ai-council-github-template/pull/45), including the authorized disposable GitHub smoke and revoked-token preservation.
 - The CR1 OpenSpec change is archived in [PR #46](https://github.com/lucianhanga/ai-council-github-template/pull/46); `delivery-visibility` is now a main capability spec.
 - CR2 safe exact-run workspaces merged in [PR #50](https://github.com/lucianhanga/ai-council-github-template/pull/50), adding the Agents view, manual run linking, provider-correct dialogue outcomes, and explicit uncertain-delivery reconciliation.
+- M2 independent architecture review is implemented and green in [PR #55](https://github.com/lucianhanga/ai-council-github-template/pull/55), awaiting human integration and archive.
+- The M3 local dependency-planning and no-write preview increment adds an interactive Plan workspace; GitHub publication remains a separate approved credential-gated change.
 - The dashboard's approved visual language is registered in `AGENTS.md`, the control-room design, and `docs/images/ai-council-ui-theme.svg`.
 - TD-1 [#27](https://github.com/lucianhanga/ai-council-github-template/issues/27) implements guarded follow-up delivery with exact run/state checks, provider-aware answers, and draft preservation.
 - TD-2 [#28](https://github.com/lucianhanga/ai-council-github-template/issues/28) separates dashboard action and CAO admin credentials; TD-3 [#29](https://github.com/lucianhanga/ai-council-github-template/issues/29) redacts follow-up text/credentials and restricts controlled logs to 0600.
@@ -15,18 +17,15 @@ Last updated: 2026-12-05.
 
 ## Recommended order
 
-### 1. Address verified CAO technical debt
+### 1. Integrate and archive M2
 
-Continue with:
+Review and integrate PR #55, then archive `add-independent-architecture-review`. The provider-unavailable smoke is honest failure evidence, not a successful real review; rerun with authenticated providers when available.
 
-- [#30](https://github.com/lucianhanga/ai-council-github-template/issues/30): align output labels with actual CAO 2.5.5 responses; this is the next recommended correctness fix.
-- [#31](https://github.com/lucianhanga/ai-council-github-template/issues/31): allowlist output query parameters.
+### 2. Complete M3 publication separately
 
-#27–#29 are complete before CR2. CR1 deferred minors #41–#44 remain separate, lower-priority improvements.
+The local Plan editor and preview are implemented with dependency validation, exact approval, and no GitHub writes. Actual publication requires a separate focused change, explicit write credential, duplicate detection, idempotent retry, and human-edit conflict handling. Do not reuse the read-only token.
 
-### 2. Plan M2 against the integrated dashboard
-
-M2 independent architecture review and future dashboard work should preserve the integrated Workflow, Progress, Backlog, and Agents views and their independent polling/error boundaries. Sequence dashboard implementation PRs rather than introducing unreviewed conflicts.
+CR1 deferred minors #41–#44 remain separate, lower-priority improvements.
 
 ## Later increments
 

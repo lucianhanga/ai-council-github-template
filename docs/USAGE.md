@@ -50,7 +50,7 @@ Review `CONFLICT` output and commit the overlay on a feature branch. Existing ap
 
 Open the returned `http://127.0.0.1:<port>` URL. `ui` runs in the foreground; `ui-background` returns to the terminal. Cold CAO startup can take time. If a URL stops working, retrieve a fresh URL before debugging.
 
-GitHub project, issue, parent, dependency, and attention links open in a new tab with `noopener noreferrer`; the dashboard's own Workflow/Progress/Backlog/Agents/Review navigation stays in the current tab.
+GitHub project, issue, parent, dependency, and attention links open in a new tab with `noopener noreferrer`; the dashboard's own Workflow/Plan/Progress/Backlog/Agents/Review navigation stays in the current tab.
 
 Useful operations:
 
@@ -103,6 +103,19 @@ python3 tools/council_runs.py link \
 Roles are `discovery`, `architect`, `planner`, `reviewer`, or `implementer`; never infer them from the provider. The utility reads the current CAO terminal through loopback and refuses stale incarnations, cross-repository worktrees, invalid references, and symlinked runtime paths. Repeating the same link preserves `firstSeenAt` and updates `lastSeenAt`.
 
 Each exact run is stored as `.ai/council/runtime/runs/<sha256-session-incarnation>.json` with schema `1`, repository, issue/change, terminal/session/incarnation, role, provider/model, worktree, and first/last-seen timestamps. Records contain no prompt, follow-up, output, credentials, or approval state. They are project-owned runtime observations, not proof of completion. Later M5 automation may write this same record after its own validation gates.
+
+## Build and approve a local dependency plan
+
+Open **Plan** in the dashboard. This is a persistent local preview, not a GitHub mirror or publication control.
+
+1. In **Create work item**, enter a stable key such as `DOC-001`, a title, kind (`epic`, `feature`, or `task`), priority, optional parent, comma-separated blocking keys, and description/acceptance criteria. Select **Create item**.
+2. Edit any card and select **Save changes**. Parent and dependency references must exist; self-links, duplicates, missing keys, and cycles are refused without changing the stored plan.
+3. If another tab changes the plan, your dirty card retains its draft and reports the conflict. Select **Reset draft** only when you deliberately want the latest server values. Failed saves never clear your input. Newer edits made while a save/create response is pending are also preserved. If an item is deleted elsewhere, its dirty card remains visible until you explicitly reset it.
+4. **Delete** requires a second **Confirm delete** click. References left invalid by deletion are rejected instead of damaging the plan.
+5. Enter a human name and select **Approve current revision**. Approval binds the exact item-content revision. Any later create/edit/delete leaves the old approval visible as stale.
+6. Select **Preview publication** to see dependency-ordered issue creation followed by parent and blocked-by operations. Preview works without approval and always reports `Publication: not-attempted`.
+
+Plans persist as `.ai/council/runtime/planning.json` with locked atomic writes and 0700/0600 permissions. Workflow remains the default view, and plan polling preserves dirty forms and other views during failures. This increment has no GitHub publish route and uses no GitHub credential; actual publication requires a separate approved change and write credential.
 
 ## Start an independent architecture review
 

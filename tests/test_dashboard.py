@@ -19,6 +19,7 @@ from tools.council_dashboard import DashboardServer, normalize_terminal, normali
 from tools.council_github import write_runtime_json
 from tools.council_runs import exact_run_id, write_record
 from tools.council_review import assign_reviewer, record_reviewer, start_review
+from tools.council_planning import create_item, load_plan
 from tests.test_delivery import base_config
 
 
@@ -120,6 +121,9 @@ class DashboardTests(unittest.TestCase):
         reviews = self.workflow_root / '.ai/council/runtime/reviews'
         if reviews.exists():
             shutil.rmtree(reviews)
+        plan = self.workflow_root / '.ai/council/runtime/planning.json'
+        if plan.exists():
+            plan.unlink()
 
     @classmethod
     def tearDownClass(cls):
@@ -462,6 +466,174 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn('non-symlink', json.loads(body)['errors'][0])
 
+    def plan_request(self, method, path, payload=None, headers=None):
+        request_headers = {
+            'Origin': self.base, 'X-Council-Token': 'action-secret',
+            'Content-Type': 'application/json',
+        }
+        if headers:
+            request_headers.update(headers)
+        body = None if payload is None else json.dumps(payload).encode()
+        request = urllib.request.Request(self.base + path, data=body, headers=request_headers, method=method)
+        try:
+            with urllib.request.urlopen(request, timeout=5) as response:
+                return response.status, json.loads(response.read())
+        except urllib.error.HTTPError as error:
+            try:
+                return error.code, json.loads(error.read())
+            finally:
+                error.close()
+
+    @staticmethod
+    def plan_item(key='DOC-001', **changes):
+        item = {
+            'key': key, 'title': 'Document manager skeleton',
+            'description': 'Upload and retrieve one document', 'kind': 'feature',
+            'priority': 'high', 'parent': '', 'dependsOn': [],
+        }
+        item.update(changes)
+        return item
+
+    def test_plan_routes_support_guarded_crud_approval_and_no_write_preview(self):
+        status, empty = self.plan_request('GET', '/api/plan')
+        self.assertEqual(status, 200)
+        self.assertEqual(empty['items'], [])
+        status, created = self.plan_request('POST', '/api/plan/items', {
+            'baseRevision': empty['revision'], 'item': self.plan_item(),
+        })
+        self.assertEqual(status, 200, created)
+        self.assertEqual(created['items'][0]['key'], 'DOC-001')
+        status, updated = self.plan_request('PATCH', '/api/plan/items/DOC-001', {
+            'baseRevision': created['revision'], 'item': self.plan_item(title='Edited skeleton'),
+        })
+        self.assertEqual(status, 200, updated)
+        self.assertEqual(updated['items'][0]['title'], 'Edited skeleton')
+        status, approved = self.plan_request('POST', '/api/plan/approve', {
+            'baseRevision': updated['revision'], 'approver': 'human-owner',
+        })
+        self.assertEqual(status, 200, approved)
+        self.assertEqual(approved['approvalStatus'], 'approved')
+        UpstreamHandler.get_paths = []
+        with unittest.mock.patch('tools.council_github.https_transport', side_effect=AssertionError('network used')) as transport:
+            status, preview = self.plan_request('GET', '/api/plan/preview')
+        self.assertEqual(status, 200)
+        self.assertEqual(preview['revision'], updated['revision'])
+        self.assertEqual(preview['operations'][0]['action'], 'create-issue')
+        self.assertEqual(preview['publication'], 'not-attempted')
+        self.assertEqual(UpstreamHandler.get_paths, [])
+        self.assertEqual(transport.call_count, 0)
+        status, deleted = self.plan_request('DELETE', '/api/plan/items/DOC-001', {
+            'baseRevision': updated['revision'],
+        })
+        self.assertEqual(status, 200, deleted)
+        self.assertEqual(deleted['items'], [])
+        self.assertEqual(deleted['approvalStatus'], 'stale')
+
+    def test_plan_mutations_require_origin_token_and_current_revision_without_write(self):
+        empty = self.plan_request('GET', '/api/plan')[1]
+        created = self.plan_request('POST', '/api/plan/items', {
+            'baseRevision': empty['revision'], 'item': self.plan_item(),
+        })[1]
+        path = self.workflow_root / '.ai/council/runtime/planning.json'
+        before = path.read_bytes()
+        payload = {'baseRevision': created['revision'], 'item': self.plan_item(title='Unauthorized')}
+        for headers in (
+            {'Origin': 'https://example.com'},
+            {'X-Council-Token': 'wrong'},
+            {'X-Council-Token': ''},
+        ):
+            with self.subTest(headers=headers):
+                status, _ = self.plan_request('PATCH', '/api/plan/items/DOC-001', payload, headers)
+                self.assertEqual(status, 403)
+                self.assertEqual(path.read_bytes(), before)
+        status, _ = self.plan_request('PATCH', '/api/plan/items/DOC-001', {
+            'baseRevision': '0' * 64, 'item': self.plan_item(title='Stale'),
+        })
+        self.assertEqual(status, 409)
+        self.assertEqual(path.read_bytes(), before)
+        status, _ = self.plan_request('PATCH', '/api/plan/items/DOC-001', payload, {'Host': 'example.com'})
+        self.assertEqual(status, 403)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_plan_api_rejects_unknown_fields_routes_and_invalid_content(self):
+        empty = self.plan_request('GET', '/api/plan')[1]
+        cases = (
+            ('POST', '/api/plan/items', {'baseRevision': empty['revision'], 'item': self.plan_item(), 'prompt': 'no'}),
+            ('POST', '/api/plan/items', {'baseRevision': empty['revision'], 'item': self.plan_item(dependsOn=['MISSING-001'])}),
+            ('POST', '/api/plan/items', {'baseRevision': empty['revision'], 'item': self.plan_item(parent=0)}),
+            ('PATCH', '/api/plan/items/DOC-001', {'baseRevision': empty['revision'], 'item': []}),
+            ('POST', '/api/plan/approve', {'baseRevision': empty['revision'], 'approver': 'kimi_cli'}),
+        )
+        for method, path, payload in cases:
+            with self.subTest(path=path, payload=payload):
+                status, body = self.plan_request(method, path, payload)
+                self.assertIn(status, (400, 422))
+                self.assertTrue(body.get('error') or body.get('details'))
+        self.assertFalse((self.workflow_root / '.ai/council/runtime/planning.json').exists())
+        oversized = self.plan_item(description='x' * (64 * 1024))
+        status, body = self.plan_request('POST', '/api/plan/items', {
+            'baseRevision': empty['revision'], 'item': oversized,
+        })
+        self.assertEqual(status, 413)
+        self.assertFalse((self.workflow_root / '.ai/council/runtime/planning.json').exists())
+        for method, path in (
+            ('POST', '/api/plan/publish'), ('PATCH', '/api/plan/items/not-a-key'),
+            ('GET', '/api/plan/items/DOC-001'), ('POST', '/api/plan/items/DOC-001/extra'),
+        ):
+            with self.subTest(method=method, path=path):
+                self.assertEqual(self.plan_request(method, path, {})[0], 404)
+
+    def test_plan_reads_report_malformed_state_without_side_effects(self):
+        create_item(self.workflow_root, self.plan_item(), load_plan(self.workflow_root)['revision'])
+        path = self.workflow_root / '.ai/council/runtime/planning.json'
+        original = path.read_bytes()
+        path.write_text('{invalid')
+        try:
+            status, body = self.plan_request('GET', '/api/plan')
+            self.assertEqual(status, 200)
+            self.assertEqual(body['items'], [])
+            self.assertTrue(body['errors'])
+            self.assertEqual(self.plan_request('GET', '/api/plan/preview')[0], 422)
+        finally:
+            path.write_bytes(original)
+        status, body = self.plan_request('GET', '/api/plan')
+        self.assertEqual(status, 200)
+        self.assertEqual(body['items'][0]['key'], 'DOC-001')
+        self.assertEqual(path.read_bytes(), original)
+
+    def test_plan_malformed_content_length_and_write_failure_are_bounded(self):
+        empty = self.plan_request('GET', '/api/plan')[1]
+        connection = http.client.HTTPConnection('127.0.0.1', self.dashboard.server_port, timeout=5)
+        connection.putrequest('POST', '/api/plan/items')
+        connection.putheader('Host', 'localhost')
+        connection.putheader('Origin', self.base)
+        connection.putheader('X-Council-Token', 'action-secret')
+        connection.putheader('Content-Length', 'not-a-number')
+        connection.endheaders()
+        response = connection.getresponse()
+        self.assertEqual(response.status, 400)
+        response.read()
+        connection.close()
+        self.assertFalse((self.workflow_root / '.ai/council/runtime/planning.json').exists())
+        created = create_item(self.workflow_root, self.plan_item(), empty['revision'])
+        path = self.workflow_root / '.ai/council/runtime/planning.json'
+        before = path.read_bytes()
+        from tools import council_planning
+        real_write = council_planning.atomic_write
+
+        def fail_plan(target, body):
+            if pathlib.Path(target).name == 'planning.json':
+                raise OSError('injected write failure')
+            real_write(target, body)
+
+        with unittest.mock.patch('tools.council_planning.atomic_write', side_effect=fail_plan):
+            status, body = self.plan_request('PATCH', '/api/plan/items/DOC-001', {
+                'baseRevision': created['revision'], 'item': self.plan_item(title='Uncertain'),
+            })
+        self.assertEqual(status, 503)
+        self.assertIn('re-read', json.dumps(body).lower())
+        self.assertEqual(path.read_bytes(), before)
+
     def make_review(self, name='blueprint'):
         relative = f'docs/architecture/{name}.md'
         artifact = self.workflow_root / relative
@@ -603,7 +775,7 @@ class DashboardTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which('node'), 'Node.js is required for JavaScript syntax validation')
     def test_javascript_is_syntactically_valid(self):
-        for name in ('app.js', 'delivery.js', 'agents.js', 'review.js'):
+        for name in ('app.js', 'delivery.js', 'agents.js', 'review.js', 'planning.js'):
             with self.subTest(script=name):
                 script = pathlib.Path(__file__).resolve().parents[1] / 'tools' / 'dashboard' / name
                 result = subprocess.run(['node', '--check', str(script)], capture_output=True, text=True)
@@ -625,6 +797,11 @@ class DashboardTests(unittest.TestCase):
         status, body = self.request('/agents.js')
         self.assertEqual(status, 200)
         self.assertIn(b'export function renderAgents', body)
+
+    def test_planning_script_is_served(self):
+        status, body = self.request('/planning.js')
+        self.assertEqual(status, 200)
+        self.assertIn(b'export function renderPlan', body)
 
     def test_review_script_is_served(self):
         status, body = self.request('/review.js')
@@ -654,6 +831,7 @@ class DashboardTests(unittest.TestCase):
         parser.feed(body.decode())
         self.assertEqual(parser.navigation, {
             'workflow': '#workflow',
+            'plan': '#plan',
             'progress': '#progress',
             'backlog': '#backlog',
             'agents': '#agents',
@@ -662,6 +840,7 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(parser.current, ['workflow'])
         self.assertEqual(parser.views, {
             'workflow-view': False,
+            'plan-view': True,
             'progress-view': True,
             'backlog-view': True,
             'agents-view': True,

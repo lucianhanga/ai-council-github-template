@@ -14,12 +14,17 @@ from tools.council_delivery import derive_delivery, load_delivery_config
 from tools.council_github import read_runtime_json
 from tools.council_runs import load_records
 from tools.council_review import load_reviews
+from tools.council_planning import (
+    KEY as PLAN_KEY, PlanningError, RevisionConflict, approve_plan, create_item,
+    delete_item, empty_plan, load_plan, preview_plan, update_item,
+)
 from tools.council_workflow import ManifestTooLargeError, load_manifest, safe_path, validate_manifest
 
 
 TERMINAL_ID = re.compile(r'^[a-f0-9]{8}$')
 MAX_UPSTREAM_BODY = 1024 * 1024
 MAX_MESSAGE_BODY = 16 * 1024
+MAX_PLAN_BODY = 64 * 1024
 SAFE_QUESTION_STATUSES = {'idle', 'completed'}
 NATIVE_ANSWER_PROVIDERS = {'claude_code', 'codex'}
 
@@ -79,7 +84,7 @@ class DashboardServer:
             def do_GET(self):
                 if not dashboard._valid_host(self):
                     return
-                if self.path in ('/', '/index.html', '/style.css', '/app.js', '/delivery.js', '/agents.js', '/review.js'):
+                if self.path in ('/', '/index.html', '/style.css', '/app.js', '/delivery.js', '/agents.js', '/review.js', '/planning.js'):
                     dashboard._serve_static(self)
                 elif self.path == '/api/workflow':
                     dashboard._serve_workflow(self)
@@ -89,6 +94,10 @@ class DashboardServer:
                     dashboard._serve_runs(self)
                 elif self.path == '/api/reviews':
                     dashboard._serve_reviews(self)
+                elif self.path == '/api/plan':
+                    dashboard._serve_plan(self)
+                elif self.path == '/api/plan/preview':
+                    dashboard._serve_plan_preview(self)
                 elif self.path == '/api/dashboard/config':
                     dashboard._send_json(self, 200, {
                         'actionToken': dashboard.action_token,
@@ -111,6 +120,15 @@ class DashboardServer:
 
             def do_POST(self):
                 if not dashboard._valid_host(self):
+                    return
+                if self.path == '/api/plan/items':
+                    dashboard._mutate_plan(self, 'create')
+                    return
+                if self.path == '/api/plan/approve':
+                    dashboard._mutate_plan(self, 'approve')
+                    return
+                if self.path.startswith('/api/plan/'):
+                    dashboard._send_json(self, 404, {'error': 'not found'})
                     return
                 if not self.path.startswith('/api/terminals/') or not self.path.endswith('/messages'):
                     dashboard._send_json(self, 404, {'error': 'not found'})
@@ -140,12 +158,30 @@ class DashboardServer:
                 dashboard._proxy(self, 'POST', f'/terminals/{terminal_id}/input?{query}', body=b'')
 
             def do_DELETE(self):
+                if not dashboard._valid_host(self):
+                    return
+                if self.path.startswith('/api/plan/items/'):
+                    key = self.path.removeprefix('/api/plan/items/')
+                    if PLAN_KEY.fullmatch(key):
+                        dashboard._mutate_plan(self, 'delete', key)
+                    else:
+                        dashboard._send_json(self, 404, {'error': 'not found'})
+                    return
                 dashboard._send_json(self, 405, {'error': 'method not allowed'})
 
             def do_PUT(self):
                 dashboard._send_json(self, 405, {'error': 'method not allowed'})
 
             def do_PATCH(self):
+                if not dashboard._valid_host(self):
+                    return
+                if self.path.startswith('/api/plan/items/'):
+                    key = self.path.removeprefix('/api/plan/items/')
+                    if PLAN_KEY.fullmatch(key):
+                        dashboard._mutate_plan(self, 'update', key)
+                    else:
+                        dashboard._send_json(self, 404, {'error': 'not found'})
+                    return
                 dashboard._send_json(self, 405, {'error': 'method not allowed'})
 
         return Handler
@@ -194,6 +230,67 @@ class DashboardServer:
             self._send_json(handler, 200, model)
         except (OSError, ValueError) as error:
             self._send_json(handler, 200, {'schema': 1, 'runs': [], 'errors': [str(error)[:200]]})
+
+    def _serve_plan(self, handler):
+        try:
+            model = load_plan(self.project_root)
+            model['errors'] = []
+        except (OSError, ValueError) as error:
+            model = empty_plan()
+            model['errors'] = [str(error)[:500]]
+        self._send_json(handler, 200, model)
+
+    def _serve_plan_preview(self, handler):
+        try:
+            self._send_json(handler, 200, preview_plan(self.project_root))
+        except (OSError, ValueError) as error:
+            self._send_json(handler, 422, {'error': 'invalid plan', 'details': [str(error)[:500]]})
+
+    def _mutate_plan(self, handler, action, key=None):
+        if not self._valid_action(handler):
+            return
+        try:
+            try:
+                length = int(handler.headers.get('Content-Length', '0'))
+            except ValueError:
+                self._send_json(handler, 400, {'error': 'invalid Content-Length'})
+                return
+            if length < 1 or length > MAX_PLAN_BODY:
+                self._send_json(handler, 413, {'error': 'invalid plan size'})
+                return
+            payload = json.loads(handler.rfile.read(length))
+            if not isinstance(payload, dict):
+                raise PlanningError('Plan mutation must be a JSON object')
+            expected = {
+                'create': {'baseRevision', 'item'},
+                'update': {'baseRevision', 'item'},
+                'delete': {'baseRevision'},
+                'approve': {'baseRevision', 'approver'},
+            }[action]
+            if set(payload) != expected:
+                raise PlanningError(f'Plan mutation requires exactly: {", ".join(sorted(expected))}')
+            if action == 'create':
+                model = create_item(self.project_root, payload['item'], payload['baseRevision'])
+            elif action == 'update':
+                model = update_item(self.project_root, key, payload['item'], payload['baseRevision'])
+            elif action == 'delete':
+                model = delete_item(self.project_root, key, payload['baseRevision'])
+            else:
+                model = approve_plan(self.project_root, payload['baseRevision'], payload['approver'])
+            self._send_json(handler, 200, model)
+        except RevisionConflict as error:
+            self._send_json(handler, 409, {'error': 'revision-conflict', 'details': [str(error)[:500]]})
+        except json.JSONDecodeError:
+            self._send_json(handler, 400, {'error': 'invalid plan JSON'})
+        except PlanningError as error:
+            self._send_json(handler, 422, {'error': 'invalid plan', 'details': [str(error)[:500]]})
+        except UnicodeDecodeError:
+            self._send_json(handler, 400, {'error': 'plan mutation could not be decoded'})
+        except OSError:
+            self._send_json(handler, 503, {
+                'error': 'mutation-outcome-uncertain',
+                'details': ['Re-read the current plan and reconcile before retrying'],
+            })
 
     def _serve_reviews(self, handler):
         try:

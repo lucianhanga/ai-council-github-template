@@ -60,6 +60,20 @@ async function navigate(hash) {
   await Promise.race([loaded, sleep(5000).then(() => { throw new Error('Browser regression page load timeout'); })]);
   await sleep(700);
 }
+async function waitFor(expression, description = expression) {
+  for (let attempt = 0; attempt < 80; attempt++) {
+    if (await evaluate(expression)) return;
+    await sleep(100);
+  }
+  const diagnostic = await evaluate(`({
+    create: document.getElementById('plan-create-status')?.textContent,
+    plan: document.getElementById('plan-status')?.textContent,
+    initialized: document.getElementById('plan-create-form')?.dataset.initialized,
+    cards: document.querySelectorAll('.plan-card').length,
+    visibility: document.visibilityState,
+  })`);
+  throw new Error(`Timed out waiting for ${description}: ${JSON.stringify(diagnostic)}`);
+}
 async function control(payload) {
   const response = await fetch(`${upstream}/control`, {
     method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload),
@@ -141,7 +155,7 @@ state = await evaluate(`({
   synthesis: document.querySelector('[data-review-current="true"] .review-synthesis')?.textContent,
   escalation: document.querySelector('[data-review-current="true"] .review-escalation')?.textContent,
 })`);
-assert.deepEqual(state.navigation, ['workflow', 'progress', 'backlog', 'agents', 'review']);
+assert.deepEqual(state.navigation, ['workflow', 'plan', 'progress', 'backlog', 'agents', 'review']);
 assert.match(state.status, /1 current/);
 assert.match(state.status, /1 historical/);
 assert.equal(state.current, 1);
@@ -259,6 +273,213 @@ await sleep(600);
 assert.equal(await evaluate(`document.querySelector('#terminals .form-status').dataset.state`), 'accepted');
 assert.equal(await posts(), 2);
 console.log('PASS reconciliation gates retry until explicitly acknowledged');
+
+await navigate('#plan');
+state = await evaluate(`({
+  navigation: [...document.querySelectorAll('[data-view]')].map((node) => node.dataset.view),
+  createVisible: !document.getElementById('plan-create-form').hidden,
+  empty: document.getElementById('plan-status').textContent,
+})`);
+assert.deepEqual(state.navigation, ['workflow', 'plan', 'progress', 'backlog', 'agents', 'review']);
+assert.equal(state.createVisible, true);
+assert.match(state.empty, /0 items/);
+
+await evaluate(`(() => {
+  const form = document.getElementById('plan-create-form');
+  form.elements.key.value = 'DOC-001';
+  form.elements.title.value = 'Document manager skeleton';
+  form.elements.description.value = 'Upload and retrieve one document';
+  form.elements.kind.value = 'epic';
+  form.querySelector('[name="priority"]').value = 'high';
+  form.requestSubmit();
+})()`);
+await waitFor(`document.querySelectorAll('.plan-card').length === 1`, 'first plan card');
+await evaluate(`(() => {
+  const form = document.getElementById('plan-create-form');
+  form.elements.key.value = 'DOC-002';
+  form.elements.title.value = 'Upload slice';
+  form.elements.description.value = 'Implement the walking skeleton';
+  form.elements.kind.value = 'feature';
+  form.querySelector('[name="priority"]').value = 'urgent';
+  form.elements.parent.value = 'DOC-001';
+  form.elements.dependsOn.value = 'DOC-001';
+  form.requestSubmit();
+})()`);
+await waitFor(`document.querySelectorAll('.plan-card').length === 2`, 'dependent plan card');
+
+await evaluate(`(() => {
+  const card = document.querySelector('[data-plan-key="DOC-001"]');
+  const input = card.querySelector('[data-field="dependsOn"]');
+  input.value = 'DOC-002';
+  input.dispatchEvent(new Event('input', {bubbles: true}));
+  card.querySelector('.plan-editor').requestSubmit();
+})()`);
+await waitFor(`document.querySelector('[data-plan-key="DOC-001"] .plan-form-status').textContent.includes('cycle')`, 'cycle refusal');
+assert.equal(await evaluate(`document.querySelector('[data-plan-key="DOC-001"] [data-field="dependsOn"]').value`), 'DOC-002');
+await evaluate(`(() => {
+  const card = document.querySelector('[data-plan-key="DOC-001"]');
+  const input = card.querySelector('[data-field="dependsOn"]');
+  input.value = '';
+  input.dispatchEvent(new Event('input', {bubbles: true}));
+  card.querySelector('.plan-editor').requestSubmit();
+})()`);
+await waitFor(`document.querySelector('[data-plan-key="DOC-001"] .plan-form-status').textContent.includes('Saved')`, 'valid save');
+
+await evaluate(`(() => {
+  window.staleGetStarted = false;
+  window.staleGetOriginalFetch = window.fetch;
+  window.fetch = (input, options) => {
+    if (String(input) === '/api/plan') {
+      window.staleGetStarted = true;
+      return new Promise((resolve) => setTimeout(() => resolve(window.staleGetOriginalFetch(input, options)), 800));
+    }
+    return window.staleGetOriginalFetch(input, options);
+  };
+})()`);
+await waitFor(`window.staleGetStarted === true`, 'delayed plan read');
+await evaluate(`(() => {
+  const input = document.querySelector('[data-plan-key="DOC-001"] [data-field="title"]');
+  input.value = 'Newest revision after delayed read';
+  input.dispatchEvent(new Event('input', {bubbles: true}));
+  document.querySelector('[data-plan-key="DOC-001"] .plan-editor').requestSubmit();
+})()`);
+await waitFor(`document.querySelector('[data-plan-key="DOC-001"] .plan-form-status').textContent === 'Saved.'`, 'save during delayed read');
+await sleep(900);
+assert.equal(await evaluate(`document.querySelector('[data-plan-key="DOC-001"] [data-field="title"]').value`), 'Newest revision after delayed read');
+await evaluate(`window.fetch = window.staleGetOriginalFetch`);
+
+await evaluate(`(() => {
+  window.saveOriginalFetch = window.fetch;
+  window.fetch = (input, options) => String(input).endsWith('/api/plan/items/DOC-001') && options?.method === 'PATCH'
+    ? new Promise((resolve) => setTimeout(() => resolve(window.saveOriginalFetch(input, options)), 600))
+    : window.saveOriginalFetch(input, options);
+  const input = document.querySelector('[data-plan-key="DOC-001"] [data-field="title"]');
+  input.value = 'Earlier submitted title';
+  input.dispatchEvent(new Event('input', {bubbles: true}));
+  document.querySelector('[data-plan-key="DOC-001"] .plan-editor').requestSubmit();
+})()`);
+await sleep(50);
+await evaluate(`(() => {
+  const input = document.querySelector('[data-plan-key="DOC-001"] [data-field="title"]');
+  input.value = 'Unsaved local draft';
+  input.dispatchEvent(new Event('input', {bubbles: true}));
+})()`);
+await waitFor(`document.querySelector('[data-plan-key="DOC-001"] .plan-form-status').textContent.includes('newer')`, 'newer input survives delayed save');
+assert.equal(await evaluate(`document.querySelector('[data-plan-key="DOC-001"] [data-field="title"]').value`), 'Unsaved local draft');
+await evaluate(`window.fetch = window.saveOriginalFetch`);
+await evaluate(`(async () => {
+  const config = await fetch('/api/dashboard/config').then((response) => response.json());
+  const plan = await fetch('/api/plan').then((response) => response.json());
+  await fetch('/api/plan/items', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json', 'X-Council-Token': config.actionToken},
+    body: JSON.stringify({baseRevision: plan.revision, item: {
+      key: 'DOC-003', title: 'External edit', description: '', kind: 'task', priority: 'low', parent: '', dependsOn: [],
+    }}),
+  });
+})()`);
+await sleep(3500);
+assert.equal(await evaluate(`document.querySelector('[data-plan-key="DOC-001"] [data-field="title"]').value`), 'Unsaved local draft');
+assert.match(await evaluate(`document.querySelector('[data-plan-key="DOC-001"] .plan-form-status').textContent`), /changed elsewhere/i);
+await evaluate(`document.querySelector('[data-plan-key="DOC-001"] .plan-editor').requestSubmit()`);
+await waitFor(`document.querySelector('[data-plan-key="DOC-001"] .plan-form-status').textContent.includes('Conflict')`, 'stale editor conflict');
+assert.equal(await evaluate(`document.querySelector('[data-plan-key="DOC-001"] [data-field="title"]').value`), 'Unsaved local draft');
+await evaluate(`document.querySelector('[data-plan-key="DOC-001"] [data-action="reset"]').click()`);
+await waitFor(`document.querySelector('[data-plan-key="DOC-001"] [data-field="title"]').value === 'Earlier submitted title'`, 'draft reset');
+
+await evaluate(`(() => {
+  const input = document.querySelector('[data-plan-key="DOC-003"] [data-field="title"]');
+  input.value = 'Deleted elsewhere draft';
+  input.dispatchEvent(new Event('input', {bubbles: true}));
+})()`);
+await evaluate(`(async () => {
+  const config = await fetch('/api/dashboard/config').then((response) => response.json());
+  const plan = await fetch('/api/plan').then((response) => response.json());
+  await fetch('/api/plan/items/DOC-003', {
+    method: 'DELETE', headers: {'Content-Type': 'application/json', 'X-Council-Token': config.actionToken},
+    body: JSON.stringify({baseRevision: plan.revision}),
+  });
+})()`);
+await waitFor(`document.querySelector('[data-plan-key="DOC-003"] .plan-form-status')?.textContent.includes('deleted elsewhere')`, 'dirty card survives remote deletion');
+assert.equal(await evaluate(`document.querySelector('[data-plan-key="DOC-003"] [data-field="title"]').value`), 'Deleted elsewhere draft');
+await evaluate(`document.querySelector('[data-plan-key="DOC-003"] [data-action="reset"]').click()`);
+await waitFor(`!document.querySelector('[data-plan-key="DOC-003"]')`, 'acknowledge remote deletion');
+
+await evaluate(`(() => {
+  window.createOriginalFetch = window.fetch;
+  window.fetch = (input, options) => String(input).endsWith('/api/plan/items') && options?.method === 'POST'
+    ? new Promise((resolve) => setTimeout(() => resolve(window.createOriginalFetch(input, options)), 600))
+    : window.createOriginalFetch(input, options);
+  const form = document.getElementById('plan-create-form');
+  form.elements.key.value = 'DOC-003';
+  form.elements.title.value = 'Earlier create title';
+  form.elements.description.value = '';
+  form.elements.kind.value = 'task';
+  form.querySelector('[name="priority"]').value = 'low';
+  form.elements.parent.value = '';
+  form.elements.dependsOn.value = '';
+  form.requestSubmit();
+})()`);
+await sleep(50);
+await evaluate(`(() => {
+  const input = document.getElementById('plan-create-form').elements.title;
+  input.value = 'Newer create draft';
+  input.dispatchEvent(new Event('input', {bubbles: true}));
+})()`);
+await waitFor(`document.getElementById('plan-create-status').textContent.includes('newer')`, 'newer create input survives response');
+assert.equal(await evaluate(`document.getElementById('plan-create-form').elements.title.value`), 'Newer create draft');
+await evaluate(`window.fetch = window.createOriginalFetch`);
+
+await evaluate(`(() => {
+  const form = document.getElementById('plan-approval-form');
+  form.elements.approver.value = 'human-owner';
+  form.requestSubmit();
+})()`);
+await waitFor(`document.getElementById('plan-approval-status').textContent.includes('approved')`, 'human approval');
+await evaluate(`(() => {
+  const card = document.querySelector('[data-plan-key="DOC-001"]');
+  const input = card.querySelector('[data-field="title"]');
+  input.value = '<img src=x onerror=alert(1)> approved title edit';
+  input.dispatchEvent(new Event('input', {bubbles: true}));
+  card.querySelector('.plan-editor').requestSubmit();
+})()`);
+await waitFor(`document.getElementById('plan-approval-status').textContent.includes('stale')`, 'stale approval');
+assert.equal(await evaluate(`document.querySelectorAll('#plan-view img, #plan-view a').length`), 0);
+assert.match(await evaluate(`document.querySelector('[data-plan-key="DOC-001"] [data-field="title"]').value`), /<img/);
+
+await evaluate(`document.getElementById('plan-preview-button').click()`);
+await waitFor(`document.getElementById('plan-preview-content').textContent.includes('set-blocked-by')`, 'publication preview');
+state = await evaluate(`document.getElementById('plan-preview-content').textContent`);
+assert.match(state, /create-issue/);
+assert.match(state, /DOC-002/);
+assert.match(state, /not-attempted/);
+assert.doesNotMatch(state, /published successfully/i);
+
+await evaluate(`document.querySelector('[data-plan-key="DOC-003"] [data-action="delete"]').click()`);
+assert.match(await evaluate(`document.querySelector('[data-plan-key="DOC-003"] [data-action="delete"]').textContent`), /Confirm/);
+await evaluate(`document.querySelector('[data-plan-key="DOC-003"] [data-action="delete"]').click()`);
+await waitFor(`document.querySelectorAll('.plan-card').length === 2`, 'confirmed delete');
+
+await evaluate(`document.getElementById('plan-create-form').elements.key.focus()`);
+await send('Input.dispatchKeyEvent', {type: 'rawKeyDown', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9});
+await send('Input.dispatchKeyEvent', {type: 'keyUp', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9});
+assert.equal(await evaluate(`document.activeElement.dataset.field || document.activeElement.name`), 'title');
+await send('Emulation.setDeviceMetricsOverride', {width: 375, height: 812, deviceScaleFactor: 1, mobile: true});
+assert.equal(await evaluate(`document.documentElement.scrollWidth <= window.innerWidth`), true);
+await send('Emulation.clearDeviceMetricsOverride');
+console.log('PASS planning workspace');
+
+await evaluate(`(() => {
+  window.planOriginalFetch = window.fetch;
+  window.fetch = (input, options) => String(input).split('?')[0].endsWith('/api/plan')
+    ? Promise.reject(new Error('forced planning outage'))
+    : window.planOriginalFetch(input, options);
+})()`);
+await waitFor(`document.getElementById('plan-status').textContent.includes('unavailable')`, 'planning outage');
+assert.match(await evaluate(`document.getElementById('agents-status').textContent`), /current/);
+await evaluate(`window.fetch = window.planOriginalFetch`);
+await waitFor(`!document.getElementById('plan-status').textContent.includes('unavailable')`, 'planning recovery');
+console.log('PASS planning polling isolation');
 
 await fetch(`http://127.0.0.1:${debugPort}/json/close/${target.id}`);
 socket.close();

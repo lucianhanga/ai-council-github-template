@@ -13,7 +13,7 @@ The current model is:
 - **GitHub Issues and Projects** define and track work.
 - **OpenSpec** stores proposals, requirements, design decisions, and implementation tasks.
 - **AWS Labs CLI Agent Orchestrator (CAO)** executes agents in parallel tmux terminals and Git worktrees.
-- **A thin custom dashboard** visualizes Workflow, CAO activity, architecture reviews, and read-only delivery snapshots and delivers follow-up questions.
+- **A thin custom dashboard** visualizes Workflow, CAO activity, architecture reviews, and read-only delivery snapshots, edits local dependency plans, and delivers follow-up questions.
 - **Docker Compose** isolates each repository and persists its provider home volume.
 - **GitHub Actions and human review** gate integration into `main`.
 
@@ -291,7 +291,9 @@ The dashboard is implemented in:
 - `tools/dashboard/delivery.js`
 - `tools/dashboard/agents.js`
 - `tools/dashboard/review.js`
+- `tools/dashboard/planning.js`
 - `tools/council_review.py`
+- `tools/council_planning.py`
 - `tools/council_github.py`
 - `tools/council_runs.py`
 - `tools/council_delivery.py`
@@ -332,6 +334,12 @@ CR2 adds `tools/council_runs.py` and project-owned exact-run records under `.ai/
 M2 adds `tools/council_review.py` and project-owned records under `.ai/council/runtime/reviews/`. Each record binds the canonical blueprint path, exact SHA-256 content hash, and one of at most two rounds to independent Claude Code/Codex exact-run links and separate worktrees. `start`, `assign`, `record`, `synthesize`, and `resolve` validate confined paths, schema fields, bounded structured input, provenance, and current content before atomic 0600 writes in 0700 directories. Per-review interprocess locks serialize complete transitions so concurrent findings are not lost. Terminal reviewer evidence and synthesis are immutable within a round; recording revalidates both runs, and only a current unresolved review can receive one human decision. Provider failures/unavailability produce incomplete synthesis and escalation, never approval; changed artifacts retain historical evidence under a distinct review ID.
 
 `GET /api/reviews` applies per-file, count, aggregate, and response bounds without writing, launching, contacting GitHub, or exposing artifact contents. The accessible **Review** view follows Agents and preserves Workflow as the default. It presents current and historical/stale records, inert finding text, run provenance, synthesis/escalation state, and human-resolution metadata with stable keyboard focus and responsive cards. Its request/timer state is independent of Workflow, CAO, Agents, and delivery.
+
+### Dependency planning workspace
+
+The M3 preview increment adds `tools/council_planning.py` and a visible **Plan** view. Operators can create, edit, reset, and confirm-delete stable keyed epics/features/tasks with titles, descriptions, priorities, parent links, and blocked-by keys. Missing references, duplicates, self-links, and cycles are refused without changing the previous plan. The complete item content determines an exact revision; all mutations require that base revision and hold a shared lock through atomic 0600 writes. Human approval binds the current revision and becomes stale after edits.
+
+The guarded API uses the existing loopback Host/Origin and independent action-token checks, exact JSON fields, body/collection limits, and 409 conflict responses. Dirty editor cards retain input during polling and external changes, including remote deletion and newer edits made during in-flight saves/creates; mutation sequencing prevents older reads from replacing newer responses. The publication preview returns dependency-ordered issue/parent/blocked-by operations with `publication: not-attempted`; it never calls GitHub and no publish endpoint exists. Backlog filters are scoped to their own form so delivery polling cannot mutate Plan controls.
 
 ### Delivery read model
 

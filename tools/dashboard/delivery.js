@@ -1,4 +1,4 @@
-const VIEW_NAMES = new Set(['workflow', 'progress', 'backlog', 'agents', 'review']);
+const VIEW_NAMES = new Set(['workflow', 'plan', 'progress', 'backlog', 'agents', 'review']);
 const GROUPS = [
   ['sprint', 'Selected sprint'],
   ['future', 'Future'],
@@ -68,7 +68,7 @@ function hashFilters() {
 function filteredItems(model) {
   const filters = Object.fromEntries(FILTER_NAMES.map((name) => [
     name,
-    document.querySelector(`select[name="${name}"]`)?.value || '',
+    byId('backlog-filters')?.querySelector(`select[name="${name}"]`)?.value || '',
   ]));
   return (Array.isArray(model.items) ? model.items : []).filter((item) => {
     if (filters.status && (filters.status === 'unmapped' ? item.status !== null : item.status !== filters.status)) return false;
@@ -79,7 +79,7 @@ function filteredItems(model) {
 }
 
 function updateFilter(name, values, allLabel, selected) {
-  const select = document.querySelector(`select[name="${name}"]`);
+  const select = byId('backlog-filters')?.querySelector(`select[name="${name}"]`);
   if (!select) return;
   const options = [element('option', allLabel)];
   options[0].value = '';
@@ -272,7 +272,7 @@ byId('backlog-filters').addEventListener('submit', (event) => {
   event.preventDefault();
   const params = new URLSearchParams();
   for (const name of FILTER_NAMES) {
-    const value = document.querySelector(`select[name="${name}"]`)?.value || '';
+    const value = byId('backlog-filters')?.querySelector(`select[name="${name}"]`)?.value || '';
     if (value) params.set(name, value);
   }
   backlogHash = `#backlog${params.size ? `?${params}` : ''}`;

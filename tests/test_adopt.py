@@ -115,7 +115,10 @@ class AdoptionTests(unittest.TestCase):
             'tests/browser_regressions.mjs',
             'tools/council_runs.py',
             'tools/council_review.py',
+            'tools/council_planning.py',
             'tools/dashboard/agents.js',
+            'tools/dashboard/planning.js',
+            'tests/test_planning.py',
             'tools/dashboard/review.js',
             'tests/test_council_review.py',
             'tests/fixtures/github/valid.json',
@@ -150,6 +153,7 @@ class AdoptionTests(unittest.TestCase):
             '.ai/council/runtime/runs/run-1.json': '{"id":"run-1"}\n',
             '.ai/council/runtime/reviews/review-1.json': '{"id":"review-1"}\n',
             '.ai/council/runtime/review-input/claude.json': '{"status":"unavailable"}\n',
+            '.ai/council/runtime/planning.json': '{"items":[],"approval":{"revision":"original"}}\n',
             'docs/product/vision.md': 'customized product vision\n',
             'docs/architecture/blueprint.md': 'customized architecture\n',
         }
