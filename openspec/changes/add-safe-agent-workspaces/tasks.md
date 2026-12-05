@@ -2,9 +2,9 @@
 
 ## 1. Exact-run records and manual linking
 
-- [ ] 1.1 Add failing `tests/test_runs.py` cases for valid records, stale/reused incarnations, cross-repository/symlink paths, invalid issue/change/role fields, immutable identity, and atomic write failure; verify each failure is actionable and leaves existing records unchanged
-- [ ] 1.2 Implement `tools/council_runs.py` validation, CAO current-run read, hashed run identity, confined atomic `link` writes, and idempotent last-seen updates; verify all run tests and direct CLI startup pass
-- [ ] 1.3 Document the run schema and exact `link` command in README/usage guidance; verify `--help` and a validated disposable link work without exposing the CAO token
+- [x] 1.1 Add failing `tests/test_runs.py` cases for valid records, stale/reused incarnations, cross-repository/symlink paths, invalid issue/change/role fields, immutable identity, and atomic write failure; verify each failure is actionable and leaves existing records unchanged
+- [x] 1.2 Implement `tools/council_runs.py` validation, CAO current-run read, hashed run identity, confined atomic `link` writes, and idempotent last-seen updates; verify all run tests and direct CLI startup pass
+- [x] 1.3 Document the run schema and exact `link` command in README/usage guidance; verify `--help` and a validated disposable link work without exposing the CAO token
 
 ## 2. Confined run reads and accessible Agents view
 
