@@ -28,5 +28,26 @@ if [ -d "$cao_home/logs" ]; then
   find "$cao_home/logs" -type f -name '*.log' ! -type l -exec chmod 600 {} +
 fi
 
+cao_pid=''
+dashboard_pid=''
+cleanup() {
+  for pid in "$dashboard_pid" "$cao_pid"; do
+    if [ -n "$pid" ]; then kill "$pid" 2>/dev/null || true; fi
+  done
+  for pid in "$dashboard_pid" "$cao_pid"; do
+    if [ -n "$pid" ]; then wait "$pid" 2>/dev/null || true; fi
+  done
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
 "${CAO_PYTHON:-/opt/cao/bin/python}" -m tools.cao_private_server --host 127.0.0.1 --port 9889 > "$HOME/cao.log" 2>&1 &
-exec python3 -m tools.council_dashboard > "$HOME/council-dashboard.log" 2>&1
+cao_pid=$!
+python3 -m tools.council_dashboard > "$HOME/council-dashboard.log" 2>&1 &
+dashboard_pid=$!
+if wait "$dashboard_pid"; then
+  exit 0
+else
+  exit "$?"
+fi
