@@ -8,8 +8,8 @@ Last updated: 2026-12-05.
 - CR1 read-only delivery visibility merged in [PR #45](https://github.com/lucianhanga/ai-council-github-template/pull/45), including the authorized disposable GitHub smoke and revoked-token preservation.
 - The CR1 OpenSpec change is archived in [PR #46](https://github.com/lucianhanga/ai-council-github-template/pull/46); `delivery-visibility` is now a main capability spec.
 - CR2 safe exact-run workspaces merged in [PR #50](https://github.com/lucianhanga/ai-council-github-template/pull/50), adding the Agents view, manual run linking, provider-correct dialogue outcomes, and explicit uncertain-delivery reconciliation.
-- M2 independent architecture review is implemented and green in [PR #55](https://github.com/lucianhanga/ai-council-github-template/pull/55), awaiting human integration and archive.
-- The M3 local dependency-planning and no-write preview increment adds an interactive Plan workspace; GitHub publication remains a separate approved credential-gated change.
+- M2 independent architecture review merged in [PR #55](https://github.com/lucianhanga/ai-council-github-template/pull/55); its accepted capability spec is archived.
+- The M3 local dependency-planning preview merged in [PR #56](https://github.com/lucianhanga/ai-council-github-template/pull/56); its accepted capability spec is archived. GitHub publication remains a separate approved credential-gated change.
 - The dashboard's approved visual language is registered in `AGENTS.md`, the control-room design, and `docs/images/ai-council-ui-theme.svg`.
 - TD-1 [#27](https://github.com/lucianhanga/ai-council-github-template/issues/27) implements guarded follow-up delivery with exact run/state checks, provider-aware answers, and draft preservation.
 - TD-2 [#28](https://github.com/lucianhanga/ai-council-github-template/issues/28) separates dashboard action and CAO admin credentials; TD-3 [#29](https://github.com/lucianhanga/ai-council-github-template/issues/29) redacts follow-up text/credentials and restricts controlled logs to 0600.
@@ -17,9 +17,9 @@ Last updated: 2026-12-05.
 
 ## Recommended order
 
-### 1. Integrate and archive M2
+### 1. M2 is integrated and archived
 
-Review and integrate PR #55, then archive `add-independent-architecture-review`. The provider-unavailable smoke is honest failure evidence, not a successful real review; rerun with authenticated providers when available.
+PR #55 and the archive are complete. The provider-unavailable smoke is honest failure evidence, not a successful real review; rerun with authenticated providers when available.
 
 ### 2. Complete M3 publication separately
 

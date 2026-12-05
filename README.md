@@ -32,6 +32,8 @@ This is the target visual language for UI changes, not a claim that every depict
 - **TD-2/TD-3 credential and log privacy are implemented:** separate dashboard/CAO credentials, redacted follow-up text, and restricted runtime logs.
 - **CR1 adds a read-only GitHub Projects mirror:** host-run synchronization feeds local Progress and Backlog views without browser credentials or GitHub writes.
 - **CR2 adds exact agent run linking:** manual CAO identity checks connect current/past work to issues and OpenSpec changes without storing raw dialogue.
+- **M2 adds independent architecture reviews:** exact-revision Claude/Codex findings, Kimi synthesis, escalation, human decisions, and a Review view.
+- **M3 adds a local planning workspace:** create/edit/delete dependency-aware work items, approve exact revisions, and preview publication without GitHub writes.
 - **Human approval remains mandatory** for specifications, publication, and PR integration.
 
 See [Next steps](docs/NEXT_STEPS.md) for the prioritized plan and [Current implementation](docs/CURRENT_IMPLEMENTATION.md) for verified behavior.
