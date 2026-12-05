@@ -4,7 +4,7 @@ const dashboard = process.env.DASHBOARD_URL;
 const upstream = process.env.UPSTREAM_URL;
 const debugPort = process.env.CHROME_DEBUG_PORT;
 let target;
-for (let attempt = 0; attempt < 100; attempt++) {
+for (let attempt = 0; attempt < 400; attempt++) {
   try {
     target = await fetch(`http://127.0.0.1:${debugPort}/json/new?about:blank`, { method: 'PUT' }).then((response) => response.json());
     break;
