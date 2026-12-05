@@ -160,6 +160,8 @@ class DeliveryProjectionTests(unittest.TestCase):
     def test_current_iteration_counts_and_attention(self):
         model = derive_delivery(self.normalize(), None, base_config(), NOW)
         self.assertEqual(model['freshness'], 'fresh')
+        self.assertEqual(model.get('project', {}).get('title'), 'Delivery')
+        self.assertEqual(model.get('project', {}).get('url'), 'https://github.com/users/login/projects/21')
         self.assertEqual(model['iteration']['id'], 'iter-1')
         self.assertEqual(model['iteration']['endDate'], '2026-12-15')
         self.assertEqual(model['counts'], {
@@ -205,6 +207,18 @@ class DeliveryProjectionTests(unittest.TestCase):
         model = derive_delivery(self.normalize(), None, config, NOW)
         self.assertEqual(model['freshness'], 'config-invalid')
         self.assertNotIn('counts', model)
+
+    def test_invalid_configuration_does_not_present_snapshot_as_complete(self):
+        invalid = base_config()
+        invalid['repository'] = 'invalid'
+        identity = base_config()
+        identity['project']['id'] = 'PVT_other'
+        for config in (invalid, identity):
+            with self.subTest(config=config):
+                model = derive_delivery(self.normalize(), None, config, NOW)
+                self.assertEqual(model['freshness'], 'config-invalid')
+                self.assertFalse(model['complete'])
+                self.assertNotIn('counts', model)
 
     def test_mapping_change_applies_without_recollection(self):
         config = base_config()

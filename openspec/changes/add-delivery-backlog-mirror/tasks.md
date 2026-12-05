@@ -22,9 +22,9 @@ Implementation remains blocked until M1 (#15) is integrated. Follow `docs/superp
 
 ## 4. Accessible Progress and Backlog views
 
-- [ ] 4.1 Add failing browser checks for valid, Unscheduled, empty, unmapped, stale/partial/rate-limited/auth/config/error, and malicious title/URL examples
-- [ ] 4.2 Implement `tools/dashboard/delivery.js` and exact static-route/navigation/styles changes while preserving Workflow as default
-- [ ] 4.3 Verify JavaScript syntax and record Chrome desktop/mobile, keyboard/focus, URL-hash filter, text-only, unsent-draft, and independent-outage evidence
+- [x] 4.1 Add failing browser checks for valid, Unscheduled, empty, unmapped, stale/partial/rate-limited/auth/config/error, and malicious title/URL examples
+- [x] 4.2 Implement `tools/dashboard/delivery.js` and exact static-route/navigation/styles changes while preserving Workflow as default
+- [x] 4.3 Verify JavaScript syntax and record Chrome desktop/mobile, keyboard/focus, URL-hash filter, text-only, unsent-draft, and independent-outage evidence
 
 ## 5. Propagation, documentation, and acceptance
 

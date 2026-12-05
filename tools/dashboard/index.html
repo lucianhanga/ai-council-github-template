@@ -3,26 +3,35 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Council Workflow</title>
+  <title>Workflow | AI Council</title>
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-  <a class="skip-link" href="#execution">Skip to implementation</a>
+  <a class="skip-link" href="#main-content">Skip to main content</a>
   <header class="hero">
     <p class="eyebrow">GITHUB + OPENSPEC + CAO</p>
-    <h1>Council workflow</h1>
-    <p>Live execution without another source of truth. Approval remains a human decision.</p>
+    <h1>AI Council</h1>
+    <p>Live execution and delivery without another source of truth. Approval remains a human decision.</p>
+    <nav class="dashboard-nav" aria-label="Dashboard views">
+      <a href="#workflow" data-view="workflow" aria-current="page">Workflow</a>
+      <a href="#progress" data-view="progress">Progress</a>
+      <a href="#backlog" data-view="backlog">Backlog</a>
+    </nav>
     <p id="connection-status" class="status-line" role="status" aria-live="polite">Connecting to CAO…</p>
   </header>
 
-  <main>
-    <section class="workflow" aria-label="Workflow stages">
+  <main id="main-content" tabindex="-1">
+    <section id="workflow-view" class="workflow dashboard-view" aria-labelledby="workflow-title">
+      <div class="section-heading">
+        <h2 id="workflow-title">Workflow</h2>
+        <p>Stages, decisions, quality evidence, and exact CAO terminal activity.</p>
+      </div>
       <p id="workflow-status" class="status-line" role="status" aria-live="polite"></p>
       <div id="workflow-stages" class="workflow-stages" hidden></div>
       <details class="stage informational">
         <summary>OpenSpec</summary>
         <div class="stage-body">
-          <h2>Requirements and decisions</h2>
+          <h3>Requirements and decisions</h3>
           <p>Create the proposal, specifications, design and task list in your OpenSpec change. These artifacts remain the durable source of truth.</p>
           <p>This node is informational; no approval state is inferred.</p>
         </div>
@@ -31,7 +40,7 @@
       <details class="stage informational">
         <summary>Human approval</summary>
         <div class="stage-body">
-          <h2>Your checkpoint</h2>
+          <h3>Your checkpoint</h3>
           <p>Review and approve the specification before starting implementation. Review and approve the resulting pull request before merging.</p>
           <p>GitHub and you own this gate—not the dashboard.</p>
         </div>
@@ -39,7 +48,7 @@
 
       <section id="execution" aria-labelledby="execution-title">
         <div class="section-heading">
-          <h2 id="execution-title">Implementation</h2>
+          <h3 id="execution-title">Implementation</h3>
           <p>Expand an agent to inspect its worktree and latest output.</p>
         </div>
         <div id="terminals" class="terminal-list"></div>
@@ -49,15 +58,62 @@
       <details class="stage informational">
         <summary>Review</summary>
         <div class="stage-body">
-          <h2>Verify before archive</h2>
+          <h3>Verify before archive</h3>
           <p>Compare the result against OpenSpec requirements, run the project checks, and inspect every worktree before preserving it in a branch or pull request.</p>
         </div>
       </details>
     </section>
+
+    <section id="progress-view" class="dashboard-view" aria-labelledby="progress-title" hidden>
+      <div class="section-heading">
+        <p class="eyebrow">READ-ONLY GITHUB MIRROR</p>
+        <h2 id="progress-title">Progress</h2>
+        <p>Current issue counts and iteration context from the last complete host-run snapshot.</p>
+      </div>
+      <p id="delivery-status" class="status-line" role="status" aria-live="polite">No delivery data loaded.</p>
+      <div id="delivery-project" class="project-link"></div>
+      <dl id="delivery-context" class="metadata-grid"></dl>
+      <div id="delivery-counts" class="metric-grid" aria-label="Issue counts"></div>
+      <section class="delivery-panel" aria-labelledby="attention-title">
+        <h3 id="attention-title">Attention</h3>
+        <ul id="delivery-attention" class="attention-list"></ul>
+      </section>
+      <section class="delivery-panel" aria-labelledby="diagnostics-title">
+        <h3 id="diagnostics-title">Sync diagnostics</h3>
+        <ul id="delivery-errors" class="error-list"></ul>
+      </section>
+    </section>
+
+    <section id="backlog-view" class="dashboard-view" aria-labelledby="backlog-title" hidden>
+      <div class="section-heading">
+        <p class="eyebrow">ELIGIBLE ISSUES</p>
+        <h2 id="backlog-title">Backlog</h2>
+        <p>Filter the current repository-scoped snapshot. GitHub remains the authority.</p>
+      </div>
+      <search>
+        <form id="backlog-filters" class="backlog-filters" action="#backlog" method="get">
+          <div class="filter-field">
+            <label for="filter-iteration">Iteration</label>
+            <select id="filter-iteration" name="iteration"><option value="">All iterations</option></select>
+          </div>
+          <div class="filter-field">
+            <label for="filter-status">Status</label>
+            <select id="filter-status" name="status"><option value="">All statuses</option></select>
+          </div>
+          <div class="filter-field">
+            <label for="filter-priority">Priority</label>
+            <select id="filter-priority" name="priority"><option value="">All priorities</option></select>
+          </div>
+          <button type="submit">Apply filters</button>
+        </form>
+      </search>
+      <p id="backlog-status" class="status-line" role="status" aria-live="polite"></p>
+      <div id="backlog-groups" class="backlog-groups"></div>
+    </section>
   </main>
 
   <footer>
-    <p>Local dashboard · Output shown as text · CAO memory disabled</p>
+    <p>Local dashboard · Output shown as text · CAO memory disabled · GitHub sync is host-run only</p>
   </footer>
   <script src="/app.js" type="module"></script>
 </body>

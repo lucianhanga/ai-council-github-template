@@ -13,6 +13,7 @@ import unittest.mock
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from html.parser import HTMLParser
 
 from tools.council_dashboard import DashboardServer, normalize_terminal, normalize_terminals
 from tools.council_github import write_runtime_json
@@ -405,9 +406,11 @@ class DashboardTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which('node'), 'Node.js is required for JavaScript syntax validation')
     def test_javascript_is_syntactically_valid(self):
-        script = pathlib.Path(__file__).resolve().parents[1] / 'tools' / 'dashboard' / 'app.js'
-        result = subprocess.run(['node', '--check', str(script)], capture_output=True, text=True)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for name in ('app.js', 'delivery.js'):
+            with self.subTest(script=name):
+                script = pathlib.Path(__file__).resolve().parents[1] / 'tools' / 'dashboard' / name
+                result = subprocess.run(['node', '--check', str(script)], capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_index_uses_native_collapsible_nodes(self):
         status, body = self.request('/')
@@ -415,6 +418,44 @@ class DashboardTests(unittest.TestCase):
         html = body.decode()
         self.assertIn('<details', html)
         self.assertIn('<summary', html)
+
+    def test_delivery_script_is_served(self):
+        status, body = self.request('/delivery.js')
+        self.assertEqual(status, 200)
+        self.assertIn(b'export function renderDelivery', body)
+
+    def test_index_exposes_accessible_delivery_views(self):
+        class ViewParser(HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self.navigation = {}
+                self.current = []
+                self.views = {}
+
+            def handle_starttag(self, tag, attrs):
+                attributes = dict(attrs)
+                if tag == 'a' and attributes.get('data-view'):
+                    self.navigation[attributes['data-view']] = attributes.get('href')
+                    if attributes.get('aria-current') == 'page':
+                        self.current.append(attributes['data-view'])
+                if tag == 'section' and attributes.get('id', '').endswith('-view'):
+                    self.views[attributes['id']] = 'hidden' in attributes
+
+        status, body = self.request('/')
+        self.assertEqual(status, 200)
+        parser = ViewParser()
+        parser.feed(body.decode())
+        self.assertEqual(parser.navigation, {
+            'workflow': '#workflow',
+            'progress': '#progress',
+            'backlog': '#backlog',
+        })
+        self.assertEqual(parser.current, ['workflow'])
+        self.assertEqual(parser.views, {
+            'workflow-view': False,
+            'progress-view': True,
+            'backlog-view': True,
+        })
 
 
 if __name__ == '__main__':

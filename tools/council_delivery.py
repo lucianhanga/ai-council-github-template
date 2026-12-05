@@ -304,6 +304,7 @@ def derive_delivery(snapshot, attempt, config, now):
         'schema': 1,
         'source': {'kind': 'github', 'syncMode': 'host'},
         'observedAt': snapshot.get('observedAt') if snapshot else None,
+        'project': snapshot.get('project') if snapshot else None,
         'complete': bool(snapshot and snapshot.get('complete')),
         'errors': [],
     }
@@ -311,7 +312,7 @@ def derive_delivery(snapshot, attempt, config, now):
         return {**base, 'freshness': 'unconfigured', 'iteration': None}
     config_errors = validate_delivery_config(config)
     if config_errors:
-        return {**base, 'freshness': 'config-invalid', 'iteration': None, 'errors': config_errors}
+        return {**base, 'complete': False, 'freshness': 'config-invalid', 'iteration': None, 'errors': config_errors}
     if not snapshot or not snapshot.get('complete'):
         errors = bounded_errors((attempt or {}).get('errors', []))
         return {
@@ -323,6 +324,7 @@ def derive_delivery(snapshot, attempt, config, now):
     if snapshot.get('project', {}).get('id') != config['project']['id'] or snapshot.get('repository') != config['repository']:
         return {
             **base,
+            'complete': False,
             'freshness': 'config-invalid',
             'iteration': None,
             'errors': ['Snapshot project or repository does not match current configuration'],
@@ -334,7 +336,7 @@ def derive_delivery(snapshot, attempt, config, now):
     if selected_id:
         selected = [iteration for iteration in iterations if iteration.get('id') == selected_id]
         if not selected:
-            return {**base, 'freshness': 'config-invalid', 'iteration': None, 'errors': ['Selected iteration is missing']}
+            return {**base, 'complete': False, 'freshness': 'config-invalid', 'iteration': None, 'errors': ['Selected iteration is missing']}
     else:
         selected = []
         for iteration in iterations:
@@ -349,7 +351,7 @@ def derive_delivery(snapshot, attempt, config, now):
             except (TypeError, ValueError, KeyError):
                 continue
         if len(selected) > 1:
-            return {**base, 'freshness': 'config-invalid', 'iteration': None, 'errors': ['Multiple current iterations are ambiguous']}
+            return {**base, 'complete': False, 'freshness': 'config-invalid', 'iteration': None, 'errors': ['Multiple current iterations are ambiguous']}
     selected_iteration = selected[0] if selected else None
     selected_id = selected_iteration.get('id') if selected_iteration else None
     if selected_iteration:
