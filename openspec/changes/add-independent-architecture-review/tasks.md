@@ -25,7 +25,7 @@
 - [x] 4.1 Add failing adoption/update coverage for new template-owned review utility, dashboard, and test paths, then implement the minimal managed-path changes; verify existing review history, runtime records, project-owned documents, and dirty worktrees remain untouched.
 - [x] 4.2 Run a disposable exact-revision council smoke with separate Claude Code and Codex worktrees/run links and a distinct Kimi synthesis run; verify the dashboard presents both reviewers, structured evidence, disagreement/escalation, and human resolution, or records honest incomplete evidence if a provider is unavailable.
 - [x] 4.3 Run the full project quality gate, committed real-browser suite, and strict OpenSpec validation; obtain independent implementation review, resolve verified findings, and verify the final diff contains only approved M2 files.
-- [ ] 4.4 Open the M2 pull request with test and provider evidence, address CI/review feedback, and verify all required checks pass before human-authorized integration.
+- [x] 4.4 Open the M2 pull request with test and provider evidence, address CI/review feedback, and verify all required checks pass before human-authorized integration.
 
 ## Workflow follow-up
 
