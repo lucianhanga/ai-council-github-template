@@ -11,6 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from tools.council_dashboard import DashboardServer
 from tools.council_runs import exact_run_id, write_record
+from tools.council_review import assign_reviewer, record_reviewer, start_review
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -86,6 +87,39 @@ class UpstreamHandler(BaseHTTPRequestHandler):
         self.send_json({'success': True, 'dispatch_boundary': type(self).state['output_generation']})
 
 
+def make_browser_review(project, name, failed=False):
+    relative = f'docs/architecture/{name}.md'
+    artifact = project / relative
+    artifact.parent.mkdir(parents=True, exist_ok=True)
+    artifact.write_text(f'# {name}\n\nBrowser architecture fixture.\n')
+    review = start_review(project, relative)
+    for index, provider in enumerate(('claude_code', 'codex')):
+        worktree = project / '.worktrees' / f'{name}-{provider}'
+        worktree.mkdir(parents=True)
+        (worktree / '.git').write_text('gitdir: fixture\n')
+        run_id = exact_run_id(f'cao-{name}-{provider}', f'inc-{name}-{provider}')
+        write_record(project, {
+            'schema': 1, 'runId': run_id, 'repository': str(project.resolve()),
+            'issue': 'owner/name#42', 'change': 'add-independent-architecture-review',
+            'terminalId': f'abc1234{index}', 'sessionName': f'cao-{name}-{provider}',
+            'incarnation': f'inc-{name}-{provider}', 'role': 'reviewer', 'provider': provider,
+            'model': f'{provider}-model', 'worktree': str(worktree),
+            'firstSeenAt': '2026-12-05T12:00:00Z', 'lastSeenAt': '2026-12-05T12:05:00Z',
+        })
+        assign_reviewer(project, review['reviewId'], provider, run_id)
+        status = 'failed' if failed and provider == 'codex' else 'complete'
+        findings = [] if status == 'failed' else [{
+            'id': f'{name}-boundary', 'severity': 'high',
+            'evidence': '<img src=x onerror=alert(1)> browser evidence',
+            'location': f'{relative}:3',
+        }]
+        input_path = project / f'.ai/council/runtime/review-input/{name}-{provider}.json'
+        input_path.parent.mkdir(parents=True, exist_ok=True)
+        input_path.write_text(json.dumps({'status': status, 'findings': findings}))
+        review = record_reviewer(project, review['reviewId'], provider, str(input_path.relative_to(project)))
+    return review, artifact
+
+
 @unittest.skipUnless(shutil.which('node'), 'Node.js is required for browser regressions')
 class BrowserRegressionTests(unittest.TestCase):
     def test_dialogue_and_agents_regressions_in_real_chrome(self):
@@ -107,6 +141,9 @@ class BrowserRegressionTests(unittest.TestCase):
                 'worktree': str(project / '.cao/worktrees/abc12345'),
                 'firstSeenAt': '2026-12-05T12:00:00Z', 'lastSeenAt': '2026-12-05T12:05:00Z',
             })
+            make_browser_review(project, 'current', failed=True)
+            _, stale_artifact = make_browser_review(project, 'historical')
+            stale_artifact.write_text('# historical\n\nChanged after review.\n')
             UpstreamHandler.state = {
                 'id': 'abc12345', 'status': 'completed', 'provider': 'kimi_cli',
                 'session_name': 'cao-demo', 'session_incarnation_id': 'inc-1',
@@ -149,6 +186,8 @@ class BrowserRegressionTests(unittest.TestCase):
                 self.assertIn('PASS reconciliation', result.stdout)
                 self.assertIn('PASS total CAO outage', result.stdout)
                 self.assertIn('PASS partial CAO outage', result.stdout)
+                self.assertIn('PASS architecture review view', result.stdout)
+                self.assertIn('PASS review polling isolation', result.stdout)
             finally:
                 process.terminate()
                 try:

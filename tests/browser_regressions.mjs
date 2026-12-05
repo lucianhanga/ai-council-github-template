@@ -130,6 +130,82 @@ for (const link of state.delivery) {
 }
 console.log('PASS GitHub links open new tab with opener/referrer protection');
 
+await navigate('#review');
+state = await evaluate(`({
+  navigation: [...document.querySelectorAll('[data-view]')].map((node) => node.dataset.view),
+  status: document.getElementById('review-status').textContent,
+  current: document.querySelectorAll('[data-review-current="true"]').length,
+  historical: document.querySelectorAll('[data-review-current="false"]').length,
+  finding: document.querySelector('[data-review-current="true"] .finding-evidence')?.textContent,
+  hostileNodes: document.querySelectorAll('#review-view img, #review-view a').length,
+  synthesis: document.querySelector('[data-review-current="true"] .review-synthesis')?.textContent,
+  escalation: document.querySelector('[data-review-current="true"] .review-escalation')?.textContent,
+})`);
+assert.deepEqual(state.navigation, ['workflow', 'progress', 'backlog', 'agents', 'review']);
+assert.match(state.status, /1 current/);
+assert.match(state.status, /1 historical/);
+assert.equal(state.current, 1);
+assert.equal(state.historical, 1);
+assert.match(state.finding, /<img src=x onerror=alert\(1\)>/);
+assert.equal(state.hostileNodes, 0);
+assert.match(state.synthesis, /incomplete/);
+assert.match(state.escalation, /required/i);
+assert.equal(await evaluate(`document.querySelector('[data-review-current="false"] .finding-evidence').textContent.includes('browser evidence')`), true);
+
+await evaluate(`(() => {
+  const summary = document.querySelector('#review-list .review-card summary');
+  summary.closest('details').open = false;
+  summary.focus();
+})()`);
+await send('Input.dispatchKeyEvent', {type: 'keyDown', key: ' ', code: 'Space', windowsVirtualKeyCode: 32, text: ' '});
+await send('Input.dispatchKeyEvent', {type: 'keyUp', key: ' ', code: 'Space', windowsVirtualKeyCode: 32});
+assert.equal(await evaluate(`document.querySelector('#review-list .review-card').open`), true);
+await sleep(3800);
+assert.equal(await evaluate(`document.activeElement === document.querySelector('#review-list .review-card summary')`), true);
+assert.equal(await evaluate(`document.querySelector('#review-list .review-card').open`), true);
+await send('Emulation.setDeviceMetricsOverride', {width: 375, height: 812, deviceScaleFactor: 1, mobile: true});
+assert.equal(await evaluate(`document.documentElement.scrollWidth <= window.innerWidth`), true);
+await send('Emulation.clearDeviceMetricsOverride');
+
+await evaluate(`(async () => {
+  const { renderReviews } = await import('/review.js');
+  renderReviews({schema: 1, errors: [], reviews: [{
+    schema: 1, reviewId: 'a'.repeat(64), artifact: 'docs/architecture/current.md',
+    artifactHash: 'b'.repeat(64), round: 2, current: true,
+    createdAt: '2026-12-05T12:00:00Z', updatedAt: '2026-12-05T12:10:00Z',
+    reviewers: [
+      {provider: 'claude_code', runId: 'c'.repeat(64), status: 'complete', findings: [{id: 'shared', severity: 'high', evidence: 'Claude minority position', location: 'docs/architecture/current.md:3'}]},
+      {provider: 'codex', runId: 'd'.repeat(64), status: 'complete', findings: [{id: 'other', severity: 'medium', evidence: 'Codex majority position', location: 'docs/architecture/current.md:3'}]},
+    ],
+    synthesis: {provider: 'kimi_cli', runId: 'e'.repeat(64), status: 'complete', agreement: [], disagreement: [{summary: 'Material storage disagreement', references: [{provider: 'claude_code', findingId: 'shared'}, {provider: 'codex', findingId: 'other'}]}], unresolved: []},
+    escalation: {required: true, reason: 'Material disagreement', status: 'resolved'},
+    resolution: {approver: 'human-owner', decision: 'changes-required', rationale: 'Resolve storage ownership before implementation', resolvedAt: '2026-12-05T12:20:00Z'},
+  }]});
+})()`);
+state = await evaluate(`document.getElementById('review-list').textContent`);
+assert.match(state, /Claude minority position/);
+assert.match(state, /Codex majority position/);
+assert.match(state, /Material storage disagreement/);
+assert.match(state, /human-owner/);
+assert.match(state, /changes-required/);
+assert.match(state, /Resolve storage ownership/);
+console.log('PASS architecture review view');
+
+await evaluate(`(() => {
+  window.reviewOriginalFetch = window.fetch;
+  window.fetch = (input, options) => String(input).includes('/api/reviews')
+    ? Promise.reject(new Error('forced review read failure'))
+    : window.reviewOriginalFetch(input, options);
+})()`);
+await sleep(3800);
+state = await evaluate(`({review: document.getElementById('review-status').textContent, agents: document.getElementById('agents-status').textContent})`);
+assert.match(state.review, /unavailable/i);
+assert.match(state.agents, /1 current/);
+await evaluate(`window.fetch = window.reviewOriginalFetch`);
+await sleep(3800);
+assert.doesNotMatch(await evaluate(`document.getElementById('review-status').textContent`), /unavailable/i);
+console.log('PASS review polling isolation');
+
 await control({fail_sessions: true});
 await sleep(3800);
 state = await evaluate(`document.getElementById('agents-status').textContent`);

@@ -18,6 +18,7 @@ from html.parser import HTMLParser
 from tools.council_dashboard import DashboardServer, normalize_terminal, normalize_terminals
 from tools.council_github import write_runtime_json
 from tools.council_runs import exact_run_id, write_record
+from tools.council_review import assign_reviewer, record_reviewer, start_review
 from tests.test_delivery import base_config
 
 
@@ -116,6 +117,9 @@ class DashboardTests(unittest.TestCase):
         }
         UpstreamHandler.post_paths = []
         UpstreamHandler.fail_state = False
+        reviews = self.workflow_root / '.ai/council/runtime/reviews'
+        if reviews.exists():
+            shutil.rmtree(reviews)
 
     @classmethod
     def tearDownClass(cls):
@@ -458,6 +462,117 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn('non-symlink', json.loads(body)['errors'][0])
 
+    def make_review(self, name='blueprint'):
+        relative = f'docs/architecture/{name}.md'
+        artifact = self.workflow_root / relative
+        artifact.parent.mkdir(parents=True, exist_ok=True)
+        artifact.write_text(f'# {name}\n\nExact architecture content.\n')
+        review = start_review(self.workflow_root, relative)
+        for index, provider in enumerate(('claude_code', 'codex')):
+            worktree = self.workflow_root / '.worktrees' / f'{name}-{provider}'
+            worktree.mkdir(parents=True)
+            (worktree / '.git').write_text('gitdir: fixture\n')
+            run_id = exact_run_id(f'cao-{name}-{provider}', f'inc-{name}-{provider}')
+            write_record(self.workflow_root, {
+                'schema': 1, 'runId': run_id, 'repository': str(self.workflow_root.resolve()),
+                'issue': 'owner/name#42', 'change': 'add-independent-architecture-review',
+                'terminalId': f'abc1234{index}', 'sessionName': f'cao-{name}-{provider}',
+                'incarnation': f'inc-{name}-{provider}', 'role': 'reviewer', 'provider': provider,
+                'model': f'{provider}-model', 'worktree': str(worktree),
+                'firstSeenAt': '2026-12-05T12:00:00Z', 'lastSeenAt': '2026-12-05T12:05:00Z',
+            })
+            assign_reviewer(self.workflow_root, review['reviewId'], provider, run_id)
+            findings = self.workflow_root / f'.ai/council/runtime/review-input/{name}-{provider}.json'
+            findings.parent.mkdir(parents=True, exist_ok=True)
+            findings.write_text(json.dumps({'status': 'complete', 'findings': [{
+                'id': f'{name}-finding', 'severity': 'high',
+                'evidence': '<img src=x onerror=alert(1)> exact evidence',
+                'location': f'{relative}:3',
+            }]}))
+            review = record_reviewer(
+                self.workflow_root, review['reviewId'], provider,
+                str(findings.relative_to(self.workflow_root)),
+            )
+        return review, artifact
+
+    def test_reviews_endpoint_reads_current_and_historical_records_without_side_effects(self):
+        old, artifact = self.make_review('old')
+        artifact.write_text('# old\n\nChanged architecture.\n')
+        current, _ = self.make_review('current')
+        directory = self.workflow_root / '.ai/council/runtime/reviews'
+        before = {path.name: path.read_bytes() for path in directory.iterdir()}
+        UpstreamHandler.get_paths = []
+        with unittest.mock.patch('tools.council_github.https_transport', side_effect=AssertionError('network used')) as transport:
+            status, body = self.request('/api/reviews')
+        self.assertEqual(status, 200)
+        payload = json.loads(body)
+        self.assertEqual(len(payload['reviews']), 2)
+        self.assertEqual(payload['errors'], [])
+        stale = next(item for item in payload['reviews'] if item['reviewId'] == old['reviewId'])
+        fresh = next(item for item in payload['reviews'] if item['reviewId'] == current['reviewId'])
+        self.assertFalse(stale['current'])
+        self.assertTrue(fresh['current'])
+        self.assertEqual(stale['reviewers'][0]['status'], 'stale')
+        self.assertEqual(stale['reviewers'][0]['findings'][0]['id'], 'old-finding')
+        self.assertNotIn('Changed architecture', body.decode())
+        self.assertEqual(UpstreamHandler.get_paths, [])
+        self.assertEqual(transport.call_count, 0)
+        self.assertEqual({path.name: path.read_bytes() for path in directory.iterdir()}, before)
+        self.assertEqual(self.request('/api/reviews', {'Host': 'example.com'})[0], 403)
+
+    def test_reviews_endpoint_reports_bad_records_without_hiding_valid_reviews(self):
+        review, _ = self.make_review('valid')
+        directory = self.workflow_root / '.ai/council/runtime/reviews'
+        for content in (b'{invalid', b' ' * (256 * 1024 + 1)):
+            with self.subTest(size=len(content)):
+                (directory / 'bad.json').write_bytes(content)
+                status, body = self.request('/api/reviews')
+                self.assertEqual(status, 200)
+                payload = json.loads(body)
+                self.assertEqual([item['reviewId'] for item in payload['reviews']], [review['reviewId']])
+                self.assertTrue(payload['errors'])
+        (directory / 'bad.json').unlink()
+        (directory / 'linked.json').symlink_to(directory / f"{review['reviewId']}.json")
+        status, body = self.request('/api/reviews')
+        self.assertEqual(status, 200)
+        self.assertIn('non-symlink', json.loads(body)['errors'][0])
+        self.assertEqual(len(json.loads(body)['reviews']), 1)
+
+    def test_reviews_endpoint_enforces_count_aggregate_and_response_bounds(self):
+        self.make_review('one')
+        self.make_review('two')
+        with unittest.mock.patch('tools.council_review.MAX_RECORDS', 1):
+            payload = json.loads(self.request('/api/reviews')[1])
+            self.assertEqual(len(payload['reviews']), 1)
+            self.assertIn('record limit', payload['errors'][0])
+        with unittest.mock.patch('tools.council_review.MAX_TOTAL_RECORD_BYTES', 1):
+            payload = json.loads(self.request('/api/reviews')[1])
+            self.assertEqual(payload['reviews'], [])
+            self.assertIn('aggregate', payload['errors'][0])
+        self.assertLess(len(self.request('/api/reviews')[1]), 1024 * 1024)
+
+    def test_reviews_aggregate_bound_charges_malformed_record_reads(self):
+        directory = self.workflow_root / '.ai/council/runtime/reviews'
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / 'bad-one.json').write_bytes(b'{invalid')
+        (directory / 'bad-two.json').write_bytes(b'{invalid')
+        with unittest.mock.patch('tools.council_review.MAX_TOTAL_RECORD_BYTES', 10):
+            payload = json.loads(self.request('/api/reviews')[1])
+        self.assertEqual(payload['reviews'], [])
+        self.assertTrue(any('aggregate' in error for error in payload['errors']))
+
+    def test_reviews_endpoint_is_independent_of_invalid_workflow(self):
+        self.make_review('isolated')
+        workflow = self.workflow_root / '.ai/council/workflow.json'
+        original = workflow.read_bytes()
+        workflow.write_text('{invalid')
+        try:
+            status, body = self.request('/api/reviews')
+            self.assertEqual(status, 200)
+            self.assertEqual(len(json.loads(body)['reviews']), 1)
+        finally:
+            workflow.write_bytes(original)
+
     def test_output_query_allowlist_accepts_only_last_and_full(self):
         for mode, expected in (('last', 'done'), ('full', 'buffer')):
             with self.subTest(mode=mode):
@@ -488,7 +603,7 @@ class DashboardTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which('node'), 'Node.js is required for JavaScript syntax validation')
     def test_javascript_is_syntactically_valid(self):
-        for name in ('app.js', 'delivery.js', 'agents.js'):
+        for name in ('app.js', 'delivery.js', 'agents.js', 'review.js'):
             with self.subTest(script=name):
                 script = pathlib.Path(__file__).resolve().parents[1] / 'tools' / 'dashboard' / name
                 result = subprocess.run(['node', '--check', str(script)], capture_output=True, text=True)
@@ -510,6 +625,11 @@ class DashboardTests(unittest.TestCase):
         status, body = self.request('/agents.js')
         self.assertEqual(status, 200)
         self.assertIn(b'export function renderAgents', body)
+
+    def test_review_script_is_served(self):
+        status, body = self.request('/review.js')
+        self.assertEqual(status, 200)
+        self.assertIn(b'export function renderReviews', body)
 
     def test_index_exposes_accessible_delivery_views(self):
         class ViewParser(HTMLParser):
@@ -537,6 +657,7 @@ class DashboardTests(unittest.TestCase):
             'progress': '#progress',
             'backlog': '#backlog',
             'agents': '#agents',
+            'review': '#review',
         })
         self.assertEqual(parser.current, ['workflow'])
         self.assertEqual(parser.views, {
@@ -544,6 +665,7 @@ class DashboardTests(unittest.TestCase):
             'progress-view': True,
             'backlog-view': True,
             'agents-view': True,
+            'review-view': True,
         })
 
 

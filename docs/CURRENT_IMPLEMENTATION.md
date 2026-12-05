@@ -13,7 +13,7 @@ The current model is:
 - **GitHub Issues and Projects** define and track work.
 - **OpenSpec** stores proposals, requirements, design decisions, and implementation tasks.
 - **AWS Labs CLI Agent Orchestrator (CAO)** executes agents in parallel tmux terminals and Git worktrees.
-- **A thin custom dashboard** visualizes Workflow, CAO activity, and read-only delivery snapshots and delivers follow-up questions.
+- **A thin custom dashboard** visualizes Workflow, CAO activity, architecture reviews, and read-only delivery snapshots and delivers follow-up questions.
 - **Docker Compose** isolates each repository and persists its provider home volume.
 - **GitHub Actions and human review** gate integration into `main`.
 
@@ -46,7 +46,7 @@ The ruleset currently requires zero approving reviews to support solo developmen
 | GitHub PRs | Review, CI, and human merge decisions |
 | OpenSpec | Durable requirements, design decisions, and tasks |
 | CAO | Provider execution, tmux sessions, worktrees, live output, and input |
-| Thin dashboard | Read-only Workflow/Progress/Backlog visualization plus authenticated follow-up messages |
+| Thin dashboard | Read-only Workflow/Progress/Backlog/Agents/Review visualization plus authenticated follow-up messages |
 | Docker | Repository isolation and persistent home state |
 | Native AI CLIs | Model-specific reasoning, implementation, and review |
 
@@ -290,6 +290,8 @@ The dashboard is implemented in:
 - `tools/dashboard/app.js`
 - `tools/dashboard/delivery.js`
 - `tools/dashboard/agents.js`
+- `tools/dashboard/review.js`
+- `tools/council_review.py`
 - `tools/council_github.py`
 - `tools/council_runs.py`
 - `tools/council_delivery.py`
@@ -324,6 +326,12 @@ The dashboard polls workflow state independently of CAO availability, refreshes 
 CR2 adds `tools/council_runs.py` and project-owned exact-run records under `.ai/council/runtime/runs/`. `show` exposes only current terminal identity; `link` requires the current session incarnation and validates issue, OpenSpec change, explicit role, repository, and confined worktree before an atomic write. Terminal-ID reuse cannot overwrite a previous incarnation's record. Runtime directories use 0700, files 0600, and symlink/oversize/malformed inputs fail with bounded errors.
 
 `GET /api/runs` reads only confined records and never writes, launches agents, calls GitHub, or serves artifact content. The accessible **Agents** view derives current versus past/unavailable state from exact terminal, session, and incarnation matches with current CAO state. It shows issue/change, role, provider/model, worktree, and last-seen metadata as text and includes the manual show/link commands. Run-record polling is independent of Workflow, CAO, and delivery failures. Records contain no raw prompts, output, follow-up text, credentials, or approval state. M5 may write this contract later; CR2 does not add launch authority.
+
+### Architecture review read model
+
+M2 adds `tools/council_review.py` and project-owned records under `.ai/council/runtime/reviews/`. Each record binds the canonical blueprint path, exact SHA-256 content hash, and one of at most two rounds to independent Claude Code/Codex exact-run links and separate worktrees. `start`, `assign`, `record`, `synthesize`, and `resolve` validate confined paths, schema fields, bounded structured input, provenance, and current content before atomic 0600 writes in 0700 directories. Per-review interprocess locks serialize complete transitions so concurrent findings are not lost. Terminal reviewer evidence and synthesis are immutable within a round; recording revalidates both runs, and only a current unresolved review can receive one human decision. Provider failures/unavailability produce incomplete synthesis and escalation, never approval; changed artifacts retain historical evidence under a distinct review ID.
+
+`GET /api/reviews` applies per-file, count, aggregate, and response bounds without writing, launching, contacting GitHub, or exposing artifact contents. The accessible **Review** view follows Agents and preserves Workflow as the default. It presents current and historical/stale records, inert finding text, run provenance, synthesis/escalation state, and human-resolution metadata with stable keyboard focus and responsive cards. Its request/timer state is independent of Workflow, CAO, Agents, and delivery.
 
 ### Delivery read model
 
@@ -428,6 +436,7 @@ The following has been observed in the disposable smoke repository:
 - The authorized disposable GitHub smoke verified discover/check/sync, 13 raw and 8 eligible items, exact current-iteration counts, all exclusion classes, native dependencies, updater/restart preservation, and five live Chrome checks. Revoking the token produced `auth-error` without changing the last-complete snapshot SHA-256; the local token file was then removed.
 - CR2 Chrome checks cover exact current/past Agents identity, text-only hostile metadata, record diagnostics, focus, and 320px/coarse-pointer behavior, plus draft/submitting/refused/accepted/observed/uncertain dialogue states, unsupported Kimi answers, replacement-run refusal, and no automatic retry.
 - The disposable CR2 smoke linked a real CAO terminal/incarnation to issue #34, rejected a stale incarnation, and preserved the record through update/restart. Kimi provider initialization timed out and was recorded as failure, not a response; the real failed run appeared past/unavailable, refused follow-up with HTTP 409, and disclosed no smoke text or credential in controlled logs.
+- The M2 provider smoke launched Claude Code, Codex, and Kimi in explicit separate worktrees and retained their exact run records. Claude and Kimi initialization timed out; Codex reached its sign-in prompt without a response. The review records both reviewers as unavailable, synthesis as incomplete, and escalation as required, with no human resolution or retained raw output. Live headless Chrome rendered that failed council state without inventing findings or approval.
 
 ## 14. Example usage
 

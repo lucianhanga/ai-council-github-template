@@ -135,6 +135,17 @@ footer { color: var(--muted); padding: 2rem 0; font-size: 0.9rem; }
 .run-metadata dt { color: var(--muted); }
 .run-metadata dd { margin: 0; font-family: "SFMono-Regular", Consolas, monospace; overflow-wrap: anywhere; }
 .run-card > a { display: inline-flex; min-block-size: 2rem; }
+.review-list { display: grid; gap: 1rem; }
+.review-card summary { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.75rem; }
+.review-title { min-inline-size: 0; overflow-wrap: anywhere; }
+.reviewer-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr)); gap: 0.75rem; margin-block: 1rem; }
+.reviewer-card, .finding-card { min-inline-size: 0; background: #0b1724; border: 1px solid var(--border); border-radius: 10px; padding: 0.85rem; }
+.reviewer-card h4, .finding-card h5 { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem; margin-block-start: 0; }
+.finding-list, .synthesis-list { display: grid; gap: 0.65rem; padding: 0; list-style: none; }
+.finding-evidence, .finding-location { overflow-wrap: anywhere; white-space: pre-wrap; }
+.finding-location, .review-escalation { color: var(--muted); }
+.review-escalation { color: var(--amber); font-weight: 650; }
+.review-synthesis, .review-resolution { margin-block-start: 0.75rem; }
 @media (pointer: coarse) {
   .dashboard-nav a, .project-link a, .issue-card a, .attention-list a, button, select, summary { min-block-size: 44px; }
 }

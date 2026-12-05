@@ -1,4 +1,4 @@
-const VIEW_NAMES = new Set(['workflow', 'progress', 'backlog', 'agents']);
+const VIEW_NAMES = new Set(['workflow', 'progress', 'backlog', 'agents', 'review']);
 const GROUPS = [
   ['sprint', 'Selected sprint'],
   ['future', 'Future'],

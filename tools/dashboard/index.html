@@ -17,6 +17,7 @@
       <a href="#progress" data-view="progress">Progress</a>
       <a href="#backlog" data-view="backlog">Backlog</a>
       <a href="#agents" data-view="agents">Agents</a>
+      <a href="#review" data-view="review">Review</a>
     </nav>
     <p id="connection-status" class="status-line" role="status" aria-live="polite">Connecting to CAO…</p>
   </header>
@@ -138,6 +139,27 @@ python3 tools/council_runs.py link --terminal &lt;terminal-id&gt; --incarnation 
       <section class="delivery-panel" aria-labelledby="run-errors-title">
         <h3 id="run-errors-title">Record diagnostics</h3>
         <ul id="run-errors" class="error-list"></ul>
+      </section>
+    </section>
+
+    <section id="review-view" class="dashboard-view" aria-labelledby="review-title" hidden>
+      <div class="section-heading">
+        <p class="eyebrow">INDEPENDENT ARCHITECTURE COUNCIL</p>
+        <h2 id="review-title">Review</h2>
+        <p>Exact-revision Claude Code and Codex findings, Kimi synthesis, and explicit human resolution.</p>
+      </div>
+      <p id="review-status" class="status-line" role="status" aria-live="polite">No architecture reviews loaded.</p>
+      <details class="stage informational">
+        <summary>How review evidence is recorded</summary>
+        <div class="stage-body">
+          <p>Use <code>tools/council_review.py</code> to bind the exact blueprint and reviewer runs. This view is read-only; no agent status is human approval.</p>
+          <p>Changed blueprints remain visible as historical/stale. Missing or failed providers and material disagreement require escalation.</p>
+        </div>
+      </details>
+      <div id="review-list" class="review-list"></div>
+      <section class="delivery-panel" aria-labelledby="review-errors-title">
+        <h3 id="review-errors-title">Record diagnostics</h3>
+        <ul id="review-errors" class="error-list"></ul>
       </section>
     </section>
   </main>
