@@ -30,7 +30,7 @@ Implementation remains blocked until M1 (#15) is integrated. Follow `docs/superp
 
 - [x] 5.1 Add updater tests proving shared files propagate and project configuration/runtime/workflow/dirty files survive
 - [x] 5.2 Update README, bootstrap guidance, and architecture diagram; document host sync, credential boundaries, and limitations
-- [ ] 5.3 After separate human authorization, run the disposable public project live smoke and optional approved project-21 read-only check
+- [x] 5.3 After separate human authorization, run the disposable public project live smoke and optional approved project-21 read-only check
 - [x] 5.4 Run strict OpenSpec, complete quality gate, Compose/lockfile checks, and independent review; address findings with regressions
 - [ ] 5.5 Open a PR for human integration, then archive only after acceptance and checklist reconciliation
 

@@ -375,7 +375,7 @@ These are implemented limitations, not bugs to hide:
 7. **Legacy runtime metadata may contain absolute container paths.** Do not clean legacy worktrees blindly from the host.
 8. **Delivery refresh is manual and host-run.** There is no daemon, browser refresh mutation, unattended scheduler, or in-container credential by default.
 9. **CR1 is current-state only.** It has no charts, historical observations, points sums, cross-repository aggregation, GitHub mutations, or inferred PR/OpenSpec correlation.
-10. **CR1 live acceptance remains an integration gate.** Fixture and Chrome evidence does not replace the separately authorized disposable GitHub smoke and manual count/exclusion tally.
+10. **CR1 integration remains human-reviewed.** The separately authorized disposable GitHub smoke is complete; PR integration and archive remain separate decisions.
 
 ## 12. AI-agent operating rules
 
@@ -415,7 +415,8 @@ The following has been observed in the disposable smoke repository:
 - A disposable document-manager M1 run produced six committed inception artifacts, exact G1/G2 approvals, a validated handoff, and no application implementation or remote.
 - TD-1 regression tests cover processing, stale incarnation/generation, invalid intent, unsupported Kimi answers, native Claude/Codex answers, precheck outage, and exactly one forwarded POST; real Chrome checks cover zero/positive CAO dispatch boundaries, accepted-versus-observed messaging, replacement-run refusal, and draft preservation.
 - TD-2/TD-3 tests prove the browser action token differs from the CAO admin token, the CAO token cannot authorize dashboard actions, sensitive follow-up text and credentials are redacted, startup uses independent credentials, and controlled logs are 0600.
-- CR1 fixture tests cover configuration, eligibility, fixed-query collection, pagination/bounds, atomic snapshots, side-effect-free reads, and updater preservation. Real Chrome fixture checks cover 36 Progress/Backlog, keyboard/focus, URL-hash, malicious-content, independent-outage, and 320px/coarse-pointer cases. These are offline checks; the authorized live GitHub smoke remains separate.
+- CR1 fixture tests cover configuration, eligibility, fixed-query collection, pagination/bounds, atomic snapshots, side-effect-free reads, and updater preservation. Real Chrome fixture checks cover 36 Progress/Backlog, keyboard/focus, URL-hash, malicious-content, independent-outage, and 320px/coarse-pointer cases.
+- The authorized disposable GitHub smoke verified discover/check/sync, 13 raw and 8 eligible items, exact current-iteration counts, all exclusion classes, native dependencies, updater/restart preservation, and five live Chrome checks. Revoking the token produced `auth-error` without changing the last-complete snapshot SHA-256; the local token file was then removed.
 
 ## 14. Example usage
 
