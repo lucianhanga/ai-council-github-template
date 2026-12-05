@@ -3,6 +3,8 @@ import json
 import os
 import pathlib
 import stat
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -98,6 +100,7 @@ class GitHubCollectorTests(unittest.TestCase):
         self.assertNotIn('after', transport.calls[0]['body']['variables'])
         self.assertEqual(transport.calls[1]['body']['variables']['after'], 'cursor-1')
         self.assertIn('query', transport.calls[0]['body']['query'])
+        self.assertNotIn('userOrOrganization:', transport.calls[0]['body']['query'])
         self.assertNotIn('mutation', transport.calls[0]['body']['query'].lower())
 
     def test_discover_and_check_live_schema(self):
@@ -110,6 +113,31 @@ class GitHubCollectorTests(unittest.TestCase):
         invalid = config()
         invalid['fields']['status']['categories']['done'] = ['missing-option']
         self.assertTrue(check(invalid, FakeTransport([fixture('page-1')])))
+
+    def test_discover_organization_uses_matching_query_and_response(self):
+        payload = fixture('page-1')
+        payload['data']['organization'] = payload['data'].pop('user')
+        organization = config()
+        organization['project']['ownerType'] = 'organization'
+        organization['project']['owner'] = 'example-org'
+        transport = FakeTransport([payload])
+        result = discover(organization, transport)
+        self.assertEqual(result['project']['id'], 'PVT_test')
+        query = transport.calls[0]['body']['query']
+        self.assertIn('organization(login: $owner)', query)
+        self.assertNotIn('userOrOrganization:', query)
+
+    def test_direct_cli_entry_point_supports_documented_commands(self):
+        environment = os.environ.copy()
+        environment.pop('PYTHONPATH', None)
+        for command in ('discover', 'check', 'sync'):
+            with self.subTest(command=command):
+                result = subprocess.run(
+                    [sys.executable, 'tools/council_github.py', command, '--help'],
+                    cwd=pathlib.Path(__file__).resolve().parents[1], env=environment,
+                    capture_output=True, text=True,
+                )
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_mutation_is_refused_before_transport(self):
         transport = FakeTransport([])
@@ -125,6 +153,26 @@ class GitHubCollectorTests(unittest.TestCase):
             collect(config(), FakeTransport([fixture('page-1'), duplicate]))
         with self.assertRaises(GitHubReadError):
             collect(config(), FakeTransport([fixture('page-1')]))
+
+    def test_nested_label_and_dependency_pages_fail_partial(self):
+        for connection in ('labels', 'blockedBy'):
+            with self.subTest(connection=connection):
+                first = fixture('page-1')
+                first['data']['user']['projectV2']['items']['nodes'][0]['content'][connection]['pageInfo'] = {'hasNextPage': True}
+                with self.assertRaises(GitHubReadError) as caught:
+                    collect(config(), FakeTransport([first, fixture('page-2')]))
+                self.assertEqual(caught.exception.code, 'partial')
+                self.assertIn(connection, str(caught.exception))
+
+    def test_private_repository_requires_minimum_read_scope(self):
+        pages = [fixture('page-1'), fixture('page-2')]
+        for page in pages:
+            page['data']['repository'] = {'nameWithOwner': 'owner/name', 'isPrivate': True}
+        with self.assertRaises(GitHubReadError) as caught:
+            collect(config(), FakeTransport(pages, scopes='read:project'))
+        self.assertEqual(caught.exception.code, 'auth-error')
+        snapshot = collect(config(), FakeTransport(pages, scopes='read:project, repo'))
+        self.assertTrue(snapshot['complete'])
 
     def test_page_and_item_bounds(self):
         with self.assertRaises(GitHubReadError) as caught:
@@ -210,6 +258,22 @@ class GitHubCollectorTests(unittest.TestCase):
             self.assertEqual(result['state'], 'partial')
             self.assertEqual(path.read_bytes(), original)
             self.assertEqual(read_runtime_json(root, 'last-attempt.json')['state'], 'partial')
+
+    def test_oversize_aggregate_snapshot_records_failure_and_preserves_complete_data(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = pathlib.Path(temporary)
+            self.write_project_config(root)
+            sync(root, FakeTransport([fixture('page-1'), fixture('page-2')]))
+            path = root / '.ai/council/runtime/github/snapshot.json'
+            original = path.read_bytes()
+            oversized = [fixture('page-1'), fixture('page-2')]
+            for page in oversized:
+                page['data']['user']['projectV2']['items']['nodes'][0]['content']['title'] = 'x' * 580_000
+            result = sync(root, FakeTransport(oversized))
+            self.assertEqual(result['state'], 'error')
+            self.assertIn('1 MiB', result['errors'][0])
+            self.assertEqual(path.read_bytes(), original)
+            self.assertEqual(read_runtime_json(root, 'last-attempt.json')['state'], 'error')
 
     def test_runtime_symlink_is_refused(self):
         with tempfile.TemporaryDirectory() as temporary:

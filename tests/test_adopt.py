@@ -106,6 +106,17 @@ class AdoptionTests(unittest.TestCase):
             'tools/council_github.py',
             'tools/council_delivery.py',
             'tools/dashboard/delivery.js',
+            'tests/test_dashboard.py',
+            'tests/test_adopt.py',
+            'tests/test_delivery.py',
+            'tests/test_github.py',
+            'tests/fixtures/github/valid.json',
+            'tests/fixtures/github/no-iteration.json',
+            'tests/fixtures/github/mixed-repository.json',
+            'tests/fixtures/github/ineligible-items.json',
+            'tests/fixtures/github/page-1.json',
+            'tests/fixtures/github/page-2.json',
+            'tests/fixtures/github/partial-error.json',
         ):
             self.assertTrue((self.dest / relative).is_file(), relative)
             self.assertIn(relative, manifest['files'])

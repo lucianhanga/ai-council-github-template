@@ -1,5 +1,5 @@
 {
-  "data": {"user": {"projectV2": {
+  "data": {"repository": {"nameWithOwner": "owner/name", "isPrivate": false}, "user": {"projectV2": {
     "id": "PVT_test", "number": 21, "title": "Delivery", "url": "https://github.com/users/login/projects/21",
     "fields": {"pageInfo": {"hasNextPage": false}, "nodes": []},
     "items": {"pageInfo": {"hasNextPage": false, "endCursor": "cursor-2"}, "nodes": [{

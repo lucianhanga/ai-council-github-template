@@ -315,9 +315,11 @@ def derive_delivery(snapshot, attempt, config, now):
         return {**base, 'complete': False, 'freshness': 'config-invalid', 'iteration': None, 'errors': config_errors}
     if not snapshot or not snapshot.get('complete'):
         errors = bounded_errors((attempt or {}).get('errors', []))
+        attempt_state = (attempt or {}).get('state')
+        freshness = attempt_state if attempt_state in ('config-invalid', 'syncing', 'partial', 'rate-limited', 'auth-error', 'error') else 'error'
         return {
             **base,
-            'freshness': (attempt or {}).get('state', 'error'),
+            'freshness': freshness,
             'iteration': None,
             'errors': errors or ['No complete delivery snapshot is available'],
         }
@@ -379,9 +381,18 @@ def derive_delivery(snapshot, attempt, config, now):
             item['group'] = 'unscheduled'
         else:
             item_iteration = next((iteration for iteration in iterations if iteration.get('id') == iteration_id), None)
-            if item_iteration and start and item_iteration.get('startDate'):
-                item_start = datetime.strptime(item_iteration['startDate'], '%Y-%m-%d').date()
-                item['group'] = 'carryOver' if item_start < start else 'future'
+            if item_iteration and item_iteration.get('startDate'):
+                try:
+                    item_start = datetime.strptime(item_iteration['startDate'], '%Y-%m-%d').date()
+                    item_duration = item_iteration['duration']
+                    if type(item_duration) is not int or item_duration < 1:
+                        raise ValueError('Invalid iteration duration')
+                    if start:
+                        item['group'] = 'carryOver' if item_start < start else 'future'
+                    else:
+                        item['group'] = 'future' if item_start > today else 'carryOver'
+                except (TypeError, ValueError):
+                    item['group'] = 'unscheduled'
             else:
                 item['group'] = 'unscheduled'
         items.append(item)
@@ -408,20 +419,22 @@ def derive_delivery(snapshot, attempt, config, now):
     observed = parse_time(snapshot.get('observedAt'))
     age = max(0, (now.astimezone(timezone.utc) - observed).total_seconds()) if observed else None
     attempt_state = (attempt or {}).get('state')
-    if attempt_state in ('auth-error', 'rate-limited', 'partial', 'syncing'):
+    if attempt_state in ('auth-error', 'rate-limited', 'partial', 'syncing', 'config-invalid'):
         freshness = attempt_state
     elif attempt_state == 'error' or age is None or age > config['refresh']['staleAfterSeconds']:
         freshness = 'stale'
     else:
         freshness = 'fresh'
     errors = bounded_errors([*snapshot.get('errors', []), *(attempt or {}).get('errors', [])])
+    coverage = copy.deepcopy(snapshot.get('coverage', {}))
+    coverage['unmapped'] = sum(item['status'] is None for item in items)
     return {
         **base,
         'freshness': freshness,
         'iteration': iteration_model,
         'counts': counts,
         'items': items,
-        'coverage': snapshot.get('coverage', {}),
+        'coverage': coverage,
         'attention': attention,
         'errors': errors,
     }

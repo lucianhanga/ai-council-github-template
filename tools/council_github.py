@@ -12,6 +12,9 @@ import urllib.request
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
+if __package__ in (None, ''):
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+
 from tools.council_delivery import bounded_errors, load_delivery_config, normalize_project, validate_delivery_config
 from tools.council_workflow import safe_path
 
@@ -22,8 +25,9 @@ MAX_PAGES = 25
 REQUEST_TIMEOUT = 15
 
 PROJECT_QUERY = '''
-query CouncilDelivery($owner: String!, $number: Int!, $after: String) {
-  userOrOrganization: user(login: $owner) {
+query CouncilDelivery($owner: String!, $number: Int!, $after: String, $repositoryOwner: String!, $repositoryName: String!) {
+  repository(owner: $repositoryOwner, name: $repositoryName) { nameWithOwner isPrivate }
+  user(login: $owner) {
     projectV2(number: $number) {
       id number title url
       fields(first: 100) {
@@ -61,8 +65,8 @@ query CouncilDelivery($owner: String!, $number: Int!, $after: String) {
               repository { nameWithOwner }
               parent { url }
               subIssuesSummary { total }
-              labels(first: 50) { nodes { name } }
-              blockedBy(first: 5) { nodes { number url state } }
+              labels(first: 50) { pageInfo { hasNextPage } nodes { name } }
+              blockedBy(first: 5) { pageInfo { hasNextPage } nodes { number url state } }
             }
             ... on PullRequest { number title url state repository { nameWithOwner } }
             ... on DraftIssue { title }
@@ -166,11 +170,19 @@ def execute_query(document, variables, token, transport):
     if payload.get('errors'):
         message = bounded_errors(payload['errors'])[0] if bounded_errors(payload['errors']) else 'Partial GitHub response'
         raise GitHubReadError('partial', message)
+    repository = payload.get('data', {}).get('repository')
+    if isinstance(repository, dict) and repository.get('isPrivate') and 'repo' not in scopes:
+        raise GitHubReadError('auth-error', 'Private repository content requires the repo read scope')
     return payload
 
 
 def project_page(payload, config):
     data = payload.get('data', {})
+    repository = data.get('repository')
+    if not isinstance(repository, dict) or repository.get('nameWithOwner') != config['repository']:
+        raise GitHubReadError('auth-error', 'Configured repository is inaccessible or missing')
+    if type(repository.get('isPrivate')) is not bool:
+        raise GitHubReadError('partial', 'GitHub repository visibility is missing')
     owner = data.get('user') or data.get('organization') or {}
     project = owner.get('projectV2')
     if not isinstance(project, dict):
@@ -208,7 +220,12 @@ def discover(config, transport):
         raise GitHubReadError('config-invalid', '; '.join(errors))
     token = read_token()
     document = ORGANIZATION_QUERY if config['project']['ownerType'] == 'organization' else PROJECT_QUERY
-    payload = execute_query(document, {'owner': config['project']['owner'], 'number': config['project']['number']}, token, transport)
+    repository_owner, repository_name = config['repository'].split('/', 1)
+    variables = {
+        'owner': config['project']['owner'], 'number': config['project']['number'],
+        'repositoryOwner': repository_owner, 'repositoryName': repository_name,
+    }
+    payload = execute_query(document, variables, token, transport)
     project, fields, _, _ = project_page(payload, config)
     return {
         'project': {
@@ -233,6 +250,9 @@ def normalize_item(raw, config):
     values = raw.get('fieldValues') or {}
     if values.get('pageInfo', {}).get('hasNextPage'):
         raise GitHubReadError('partial', 'Item field values exceed the 50-value page limit')
+    for connection, limit in (('labels', 50), ('blockedBy', 5)):
+        if ((content or {}).get(connection) or {}).get('pageInfo', {}).get('hasNextPage'):
+            raise GitHubReadError('partial', f'Issue {connection} exceed the {limit}-entry page limit')
     for value in values.get('nodes') or []:
         field = value.get('field') or {}
         field_id = field.get('id')
@@ -283,7 +303,11 @@ def collect(config, transport):
     for page in range(1, MAX_PAGES + 2):
         if page > MAX_PAGES:
             raise GitHubReadError('partial', f'GitHub project exceeds the {MAX_PAGES}-page limit')
-        variables = {'owner': config['project']['owner'], 'number': config['project']['number']}
+        repository_owner, repository_name = config['repository'].split('/', 1)
+        variables = {
+            'owner': config['project']['owner'], 'number': config['project']['number'],
+            'repositoryOwner': repository_owner, 'repositoryName': repository_name,
+        }
         if after is not None:
             variables['after'] = after
         payload = execute_query(document, variables, token, transport)
@@ -387,7 +411,13 @@ def sync(root, transport=None):
         attempt = {'schema': 1, 'state': 'error', 'observedAt': observed_at, 'errors': bounded_errors([str(error)])}
         write_runtime_json(root, 'last-attempt.json', attempt)
         return attempt
-    write_runtime_json(root, 'snapshot.json', snapshot)
+    try:
+        write_runtime_json(root, 'snapshot.json', snapshot)
+    except ValueError as error:
+        observed_at = datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z')
+        attempt = {'schema': 1, 'state': 'error', 'observedAt': observed_at, 'errors': bounded_errors([str(error)])}
+        write_runtime_json(root, 'last-attempt.json', attempt)
+        return attempt
     write_runtime_json(root, 'last-attempt.json', {
         'schema': 1,
         'state': 'fresh',

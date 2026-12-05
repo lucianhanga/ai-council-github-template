@@ -163,7 +163,7 @@ function renderIssue(item) {
   if (item.parentUrl) {
     const parent = element('p', '', 'issue-metadata');
     parent.append(element('span', 'Parent: '));
-    parent.append(githubLink(item.parentUrl, 'Open parent issue') || element('span', 'Unavailable'));
+    parent.append(githubLink(item.parentUrl, 'Open parent issue', `parent:${item.itemId}`) || element('span', 'Unavailable'));
     card.append(parent);
   }
   if (item.blockedBy?.length) {
@@ -172,7 +172,7 @@ function renderIssue(item) {
     for (const [index, dependency] of item.blockedBy.entries()) {
       if (index) dependencies.append(document.createTextNode(', '));
       const label = `#${dependency.number} (${dependency.state || 'unknown'})`;
-      dependencies.append(githubLink(dependency.url, label) || element('span', label));
+      dependencies.append(githubLink(dependency.url, label, `dependency:${item.itemId}:${index}`) || element('span', label));
     }
     card.append(dependencies);
   }

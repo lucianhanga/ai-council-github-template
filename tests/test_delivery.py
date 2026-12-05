@@ -185,6 +185,42 @@ class DeliveryProjectionTests(unittest.TestCase):
         future = next(item for item in model['items'] if item['number'] == 44)
         self.assertEqual(future['group'], 'sprint')
 
+    def test_attempt_states_never_disguise_missing_or_invalid_data_as_fresh(self):
+        missing = derive_delivery(None, {'state': 'fresh', 'errors': []}, base_config(), NOW)
+        self.assertEqual(missing['freshness'], 'error')
+        self.assertFalse(missing['complete'])
+        attempt = {'state': 'config-invalid', 'errors': ['Current mapping is invalid']}
+        model = derive_delivery(self.normalize(), attempt, base_config(), NOW)
+        self.assertEqual(model['freshness'], 'config-invalid')
+        self.assertTrue(model['complete'])
+        self.assertEqual(model['errors'], ['Current mapping is invalid'])
+
+    def test_mapping_change_recomputes_unmapped_coverage(self):
+        snapshot = self.normalize()
+        config = base_config()
+        config['selectedIterationId'] = 'iter-2'
+        config['fields']['status']['categories']['todo'].append('opt-unknown')
+        model = derive_delivery(snapshot, None, config, NOW)
+        self.assertEqual(model['counts']['todo'], 1)
+        self.assertEqual(model['counts']['unmapped'], 0)
+        self.assertEqual(model['coverage']['unmapped'], 0)
+
+    def test_no_selected_iteration_distinguishes_future_and_carry_over(self):
+        cases = (
+            (datetime(2026, 11, 30, tzinfo=timezone.utc), 'future', 'future', None),
+            (datetime(2026, 12, 10, tzinfo=timezone.utc), 'carryOver', 'future', 7),
+            (datetime(2026, 12, 29, tzinfo=timezone.utc), 'carryOver', 'carryOver', None),
+        )
+        for now, first_group, second_group, first_duration in cases:
+            with self.subTest(now=now):
+                snapshot = self.normalize()
+                if first_duration is not None:
+                    snapshot['iterations'][0]['duration'] = first_duration
+                model = derive_delivery(snapshot, None, base_config(), now)
+                groups = {item['number']: item['group'] for item in model['items']}
+                self.assertEqual(groups[42], first_group)
+                self.assertEqual(groups[44], second_group)
+
     def test_no_iteration_uses_unscheduled_group(self):
         config = base_config()
         config['fields']['iteration'] = None
