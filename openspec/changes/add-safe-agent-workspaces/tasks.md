@@ -15,9 +15,9 @@
 
 ## 3. Exact-run dialogue state machine
 
-- [ ] 3.1 Add failing browser/provider cases for draft, submitting, refused, accepted-not-observed, observed after output-generation advance, uncertain, unsupported Kimi answer, replacement-run refusal, and no automatic retry; verify drafts/messages survive failures
-- [ ] 3.2 Implement the dialogue state machine using existing server prechecks and exact dispatch/output-generation boundaries; verify focused and existing follow-up/security tests pass
-- [ ] 3.3 Document every user-visible dialogue state and record real Chrome accepted/observed/uncertain/provider evidence; verify no message text enters run records or controlled logs
+- [x] 3.1 Add failing browser/provider cases for draft, submitting, refused, accepted-not-observed, observed after output-generation advance, uncertain, unsupported Kimi answer, replacement-run refusal, and no automatic retry; verify drafts/messages survive failures
+- [x] 3.2 Implement the dialogue state machine using existing server prechecks and exact dispatch/output-generation boundaries; verify focused and existing follow-up/security tests pass
+- [x] 3.3 Document every user-visible dialogue state and record real Chrome accepted/observed/uncertain/provider evidence; verify no message text enters run records or controlled logs
 
 ## 4. Propagation, smoke, and integration
 

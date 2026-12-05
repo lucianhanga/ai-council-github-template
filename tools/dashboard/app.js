@@ -12,6 +12,7 @@ const state = {
   runsModel: null,
   runsTimer: null,
   runsRequest: null,
+  pendingReplies: new Map(),
   timer: null,
   request: null,
   deliveryModel: null,
@@ -123,6 +124,10 @@ function createTerminal(raw) {
   formStatus.className = 'form-status';
   formStatus.setAttribute('role', 'status');
   formStatus.setAttribute('aria-live', 'polite');
+  textarea.addEventListener('input', () => {
+    formStatus.dataset.state = 'draft';
+    formStatus.textContent = 'Draft not sent.';
+  });
   form.append(intentLabel, label, submit, formStatus);
   form.addEventListener('submit', (event) => sendFollowup(event, raw.id, intent, textarea, submit, formStatus));
   body.append(form);
@@ -138,22 +143,26 @@ async function sendFollowup(event, terminalId, intent, textarea, submit, status)
   submit.disabled = true;
   textarea.disabled = true;
   intent.disabled = true;
-  status.textContent = 'Checking current run state…';
+  status.dataset.state = 'submitting';
+  status.textContent = 'Submitting after exact-run checks…';
   let submitted = false;
   try {
     const current = await fetchJSON(`/api/terminals/${terminalId}`);
     const binding = state.terminalIdentities.get(terminalId);
     if (!binding || binding.incarnation !== current.session_incarnation_id
         || (binding.sessionName && binding.sessionName !== current.session_name)) {
-      status.textContent = 'Not sent: the displayed run was replaced. Your old draft is preserved; copy it and reload to use the new run.';
+      status.dataset.state = 'refused';
+      status.textContent = 'Refused: the displayed run was replaced. Your old draft is preserved; copy it and reload to use the new run.';
       return;
     }
     if (current.status === 'processing') {
-      status.textContent = 'Not sent: agent is processing. Your draft is preserved.';
+      status.dataset.state = 'refused';
+      status.textContent = 'Refused: agent is processing. Your draft is preserved.';
       return;
     }
     if (!current.session_incarnation_id || !Number.isInteger(current.status_generation)) {
-      status.textContent = 'Not sent: current run identity is unverified. Your draft is preserved.';
+      status.dataset.state = 'refused';
+      status.textContent = 'Refused: current run identity is unverified. Your draft is preserved.';
       return;
     }
     submitted = true;
@@ -169,15 +178,24 @@ async function sendFollowup(event, terminalId, intent, textarea, submit, status)
       body: message,
     });
     if (result.success !== true || !Number.isInteger(result.dispatch_boundary) || result.dispatch_boundary < 0) {
+      status.dataset.state = 'uncertain';
       status.textContent = 'Delivery uncertain: CAO did not confirm acceptance. Reconcile before retrying; your draft is preserved.';
       return;
     }
+    status.dataset.state = 'accepted';
     status.textContent = 'Accepted by CAO; response not yet observed. No automatic retry.';
+    state.pendingReplies.set(terminalId, {
+      boundary: result.dispatch_boundary,
+      incarnation: current.session_incarnation_id,
+      sessionName: current.session_name || '',
+    });
     textarea.value = '';
   } catch (error) {
     const detail = error.details?.join('; ') || error.message;
-    status.textContent = !submitted || [400, 403, 409, 413, 422].includes(error.status)
-      ? `Not sent: ${detail}. Your draft is preserved.`
+    const refused = !submitted || [400, 403, 409, 413, 422].includes(error.status);
+    status.dataset.state = refused ? 'refused' : 'uncertain';
+    status.textContent = refused
+      ? `Refused: ${detail}. Your draft is preserved.`
       : `Delivery uncertain: ${detail}. Reconcile before retrying; your draft is preserved.`;
   } finally {
     submit.disabled = false;
@@ -204,7 +222,16 @@ function updateTerminal(raw) {
     if (replaced && details.dataset.runReplaced !== 'true') {
       details.querySelector('.form-status').textContent = 'Run changed; previous drafts will not be sent. Copy the draft and reload to use the new run.';
     }
+    if (replaced) state.pendingReplies.delete(raw.id);
     details.dataset.runReplaced = String(Boolean(replaced));
+  }
+  const pending = state.pendingReplies.get(raw.id);
+  if (pending && pending.incarnation === incarnation && Number.isInteger(raw.output_generation)
+      && raw.output_generation > pending.boundary) {
+    const formStatus = details.querySelector('.form-status');
+    formStatus.dataset.state = 'observed';
+    formStatus.textContent = 'Response observed for the exact run; output generation advanced.';
+    state.pendingReplies.delete(raw.id);
   }
   details.querySelector('[data-role="status"]').textContent = raw.status || 'unknown';
   details.querySelector('[data-role="output-state"]').textContent = raw.outputState || 'Latest output (tail only)';
