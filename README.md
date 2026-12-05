@@ -30,7 +30,7 @@ This is the target visual language for UI changes, not a claim that every depict
 - **M1 is merged:** manual project inception, exact-revision approvals, workflow validation, and accessible visualization are available.
 - **TD-1 follow-up safety is implemented:** exact run/state checks, provider-aware answers, honest acceptance states, and draft preservation.
 - **TD-2/TD-3 credential and log privacy are implemented:** separate dashboard/CAO credentials, redacted follow-up text, and restricted runtime logs.
-- **CR1 is approved with host-run sync:** a read-only GitHub Projects mirror is the next new capability.
+- **CR1 adds a read-only GitHub Projects mirror:** host-run synchronization feeds local Progress and Backlog views without browser credentials or GitHub writes.
 - **Human approval remains mandatory** for specifications, publication, and PR integration.
 
 See [Next steps](docs/NEXT_STEPS.md) for the prioritized plan and [Current implementation](docs/CURRENT_IMPLEMENTATION.md) for verified behavior.

@@ -97,6 +97,51 @@ class AdoptionTests(unittest.TestCase):
         for relative, content in owned.items():
             self.assertEqual((self.dest / relative).read_text(), content)
 
+    def test_delivery_files_are_propagated(self):
+        (self.dest / '.devcontainer/devcontainer.json').unlink()
+        result = self.run_adopt(True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        manifest = json.loads((self.dest / '.ai/council/template-manifest.json').read_text())
+        for relative in (
+            'tools/council_github.py',
+            'tools/council_delivery.py',
+            'tools/dashboard/delivery.js',
+        ):
+            self.assertTrue((self.dest / relative).is_file(), relative)
+            self.assertIn(relative, manifest['files'])
+
+    def test_delivery_project_state_and_dirty_worktrees_are_preserved(self):
+        (self.dest / '.devcontainer/devcontainer.json').unlink()
+        (self.dest / 'seed.txt').write_text('seed\n')
+        subprocess.run(['git', '-C', str(self.dest), 'add', 'seed.txt'], check=True)
+        subprocess.run([
+            'git', '-C', str(self.dest), '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+            'commit', '-qm', 'seed',
+        ], check=True)
+        worktree = pathlib.Path(self.tmp.name) / 'dirty-worktree'
+        subprocess.run(['git', '-C', str(self.dest), 'worktree', 'add', '-q', '-b', 'dirty-task', str(worktree)], check=True)
+        dirty = worktree / 'dirty.txt'
+        dirty.write_text('uncommitted work\n')
+        owned = {
+            '.ai/council/project.json': '{"delivery":{"repository":"custom/project"}}\n',
+            '.ai/council/workflow.json': '{"project":"custom"}\n',
+            '.ai/council/runtime/github/snapshot.json': '{"complete":true}\n',
+            '.ai/council/runtime/github/last-attempt.json': '{"state":"stale"}\n',
+            '.ai/council/runtime/history/2026-12-05.json': '{"observations":[]}\n',
+            '.ai/council/runtime/runs/run-1.json': '{"id":"run-1"}\n',
+            'docs/product/vision.md': 'customized product vision\n',
+            'docs/architecture/blueprint.md': 'customized architecture\n',
+        }
+        for relative, content in owned.items():
+            path = self.dest / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content)
+        result = self.run_adopt(True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for relative, content in owned.items():
+            self.assertEqual((self.dest / relative).read_text(), content)
+        self.assertEqual(dirty.read_text(), 'uncommitted work\n')
+
     def test_obsolete_managed_file_is_removed_only_when_unmodified(self):
         (self.dest / '.devcontainer/devcontainer.json').unlink()
         self.assertEqual(self.run_adopt(True).returncode, 0)

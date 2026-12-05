@@ -28,6 +28,44 @@ Run the same `adopt.py` command using the NEWER version of your skeleton. Only f
 - No Docker socket, other project bind mount or host HOME is made available in the container.
 - The root filesystem is read-only; `/tmp` is a bounded `nosuid,nodev` tmpfs, while the repository and per-repository home volume remain writable.
 
+## Optional read-only delivery mirror
+
+CR1 keeps the GitHub read credential on the host, outside the agent container. Use a separately provisioned classic token with `read:project` and the minimum repository-read access required for the configured repository. Project-write scope is refused by default. Never put the token in `.ai/council/project.json`, browser content, Git, or logs.
+
+Store the token in a regular, non-symlink file owned by the current user with mode `0600`. The default path is `$HOME/.config/ai-council/github-read-token`; `AI_COUNCIL_GITHUB_TOKEN_FILE` can select another approved path. Do not print the token or reuse the `gh` login implicitly.
+
+Add a human-reviewed `delivery` object to `.ai/council/project.json`. Use the real project and field/option IDs; the following shape is illustrative, not a shared default:
+
+```json
+{
+  "version": 1,
+  "repository": "owner/name",
+  "project": {"ownerType": "user", "owner": "login", "number": 21, "id": "PVT_test"},
+  "fields": {
+    "status": {"id": "PVTSSF_test", "categories": {"todo": ["opt-t"], "inProgress": ["opt-i"], "review": [], "blocked": [], "done": ["opt-d"]}},
+    "iteration": null,
+    "priority": null,
+    "estimate": null
+  },
+  "selectedIterationId": null,
+  "eligibility": {"includePullRequests": false, "includeDrafts": false, "excludeParents": true, "excludeLabels": []},
+  "calendar": {"timezone": "UTC", "workdays": [1, 2, 3, 4, 5], "holidays": []},
+  "refresh": {"staleAfterSeconds": 900, "maxItems": 2000}
+}
+```
+
+Run each command on the host from the repository root:
+
+```bash
+python3 tools/council_github.py discover  # inspect the configured project/field IDs
+python3 tools/council_github.py check     # validate current live mappings
+python3 tools/council_github.py sync      # explicitly collect one complete snapshot
+```
+
+The dashboard's **Progress** and **Backlog** views read only `.ai/council/runtime/github/`; their GET requests never contact GitHub. Runtime directories use mode `0700`, files use `0600`, and only complete collections replace the last snapshot. Failed or partial syncs preserve prior data with explicit stale/error details. No Iteration/Priority/Estimate mapping is required: issue counts still work, and items without an iteration are **Unscheduled**. The updater preserves project configuration, workflow state, runtime observations, and dirty worktrees.
+
+CR1 has no automatic refresh, GitHub writes, cross-repository aggregation, charts, history, points sums, or PR/OpenSpec correlation. Live acceptance requires separately authorized disposable GitHub resources and a manual count/exclusion tally.
+
 ## Dev Containers
 For a fresh project, use "Dev Containers: Reopen in Container". If your existing project already has a `.devcontainer/` configuration, do not overwrite it; use `./ai-council` beside your existing container, or deliberately merge its settings.
 
