@@ -426,6 +426,7 @@ The following has been observed in the disposable smoke repository:
 - CR1 fixture tests cover configuration, eligibility, fixed-query collection, pagination/bounds, atomic snapshots, side-effect-free reads, and updater preservation. Real Chrome fixture checks cover 36 Progress/Backlog, keyboard/focus, URL-hash, malicious-content, independent-outage, and 320px/coarse-pointer cases.
 - The authorized disposable GitHub smoke verified discover/check/sync, 13 raw and 8 eligible items, exact current-iteration counts, all exclusion classes, native dependencies, updater/restart preservation, and five live Chrome checks. Revoking the token produced `auth-error` without changing the last-complete snapshot SHA-256; the local token file was then removed.
 - CR2 Chrome checks cover exact current/past Agents identity, text-only hostile metadata, record diagnostics, focus, and 320px/coarse-pointer behavior, plus draft/submitting/refused/accepted/observed/uncertain dialogue states, unsupported Kimi answers, replacement-run refusal, and no automatic retry.
+- The disposable CR2 smoke linked a real CAO terminal/incarnation to issue #34, rejected a stale incarnation, and preserved the record through update/restart. Kimi provider initialization timed out and was recorded as failure, not a response; the real failed run appeared past/unavailable, refused follow-up with HTTP 409, and disclosed no smoke text or credential in controlled logs.
 
 ## 14. Example usage
 
