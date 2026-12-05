@@ -5,6 +5,7 @@ import pathlib
 import stat
 import subprocess
 import tempfile
+import time
 import unittest
 import urllib.parse
 
@@ -26,6 +27,14 @@ if [[ "$*" == *"cao-token"* && "$*" == *"token_hex"* ]]; then
 elif [[ "$*" == *"token_hex"* ]]; then
   printf 'fake-action-token'
 else
+  if [[ "$*" == *"tools.cao_private_server"* ]]; then
+    printf '%s' "$$" > "$HOME/cao.pid"
+    if [[ "${CAO_TEST_BLOCK_CAO:-0}" == 1 ]]; then read -r _ < "$HOME/block"; fi
+  fi
+  if [[ "$*" == *"tools.council_dashboard"* ]]; then
+    printf '%s' "$$" > "$HOME/dashboard.pid"
+    if [[ "${CAO_TEST_BLOCK_DASHBOARD:-0}" == 1 ]]; then read -r _ < "$HOME/block"; fi
+  fi
   printf 'startup\\n' > "$HOME/cao.log"
   printf 'startup\\n' > "$HOME/council-dashboard.log"
   mkdir -p "$HOME/.aws/cli-agent-orchestrator/logs"
@@ -119,6 +128,81 @@ class CAOPrivacyTests(unittest.TestCase):
                 '.aws/cli-agent-orchestrator/logs/cao_test.log',
             ):
                 self.assertEqual(stat.S_IMODE((root / relative).stat().st_mode), 0o600, relative)
+
+    def test_startup_reaps_cao_when_dashboard_exits(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = pathlib.Path(temporary)
+            os.mkfifo(root / 'block')
+            fake_python = write_fake_python(root)
+            env = os.environ.copy()
+            env.update({
+                'HOME': str(root),
+                'PATH': f'{fake_python.parent}:{env["PATH"]}',
+                'COUNCIL_WORKSPACE': str(root),
+                'CAO_PYTHON': str(fake_python),
+                'CAO_TEST_BLOCK_CAO': '1',
+            })
+            result = subprocess.run(
+                ['bash', str(ROOT / 'tools/start_council.sh')],
+                cwd=root, env=env, capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            pid = int((root / 'cao.pid').read_text())
+            running = False
+            try:
+                os.kill(pid, 0)
+                running = True
+            except ProcessLookupError:
+                pass
+            try:
+                self.assertFalse(running, 'CAO process is still running after the dashboard exits')
+            finally:
+                if running:
+                    os.kill(pid, 15)
+
+    def test_startup_forwards_sigterm_to_dashboard_and_reaps_both(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = pathlib.Path(temporary)
+            os.mkfifo(root / 'block')
+            fake_python = write_fake_python(root)
+            env = os.environ.copy()
+            env.update({
+                'HOME': str(root),
+                'PATH': f'{fake_python.parent}:{env["PATH"]}',
+                'COUNCIL_WORKSPACE': str(root),
+                'CAO_PYTHON': str(fake_python),
+                'CAO_TEST_BLOCK_CAO': '1',
+                'CAO_TEST_BLOCK_DASHBOARD': '1',
+            })
+            launcher = subprocess.Popen(
+                ['bash', str(ROOT / 'tools/start_council.sh')],
+                cwd=root, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+            pids = []
+            try:
+                for _ in range(100):
+                    if (root / 'cao.pid').exists() and (root / 'dashboard.pid').exists():
+                        break
+                    if launcher.poll() is not None:
+                        self.fail('Launcher exited before both child processes started')
+                    time.sleep(0.02)
+                self.assertTrue((root / 'cao.pid').exists() and (root / 'dashboard.pid').exists())
+                pids = [int((root / name).read_text()) for name in ('cao.pid', 'dashboard.pid')]
+                launcher.terminate()
+                stdout, stderr = launcher.communicate(timeout=5)
+                self.assertEqual(launcher.returncode, 143, stdout + stderr)
+                for pid in pids:
+                    with self.assertRaises(ProcessLookupError, msg=f'Process {pid} survived launcher SIGTERM'):
+                        os.kill(pid, 0)
+            finally:
+                if launcher.poll() is None:
+                    launcher.kill()
+                    launcher.wait()
+                for pid in pids:
+                    try:
+                        os.kill(pid, 15)
+                    except ProcessLookupError:
+                        pass
 
     def test_startup_refuses_symlink_token_and_log_paths(self):
         for relative in ('.cao-token', 'cao.log', 'council-dashboard.log'):
