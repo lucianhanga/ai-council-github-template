@@ -23,7 +23,7 @@
 
 - [x] 4.1 Add failing updater tests for new shared files and preservation of run records/config/runtime/workflow/dirty worktrees, implement the managed-path additions, and verify adoption/dashboard suites pass
 - [x] 4.2 Run the disposable exact-run smoke covering link, replacement, current/past, safe/uncertain dialogue, restart/update preservation, and credential/raw-text non-disclosure; record commands and observed results
-- [ ] 4.3 Run strict OpenSpec, complete quality gate, Compose/lockfile checks, and independent review; address credible findings with RED→GREEN regressions and rerun all checks
+- [x] 4.3 Run strict OpenSpec, complete quality gate, Compose/lockfile checks, and independent review; address credible findings with RED→GREEN regressions and rerun all checks
 - [ ] 4.4 Open a PR with offline/live evidence for human integration; verify CI and checklist completion without automatic merge
 
 ## Workflow follow-up

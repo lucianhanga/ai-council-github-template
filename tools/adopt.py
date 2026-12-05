@@ -66,6 +66,8 @@ MANAGED = (
     'tests/test_delivery.py',
     'tests/test_github.py',
     'tests/test_runs.py',
+    'tests/test_browser_regressions.py',
+    'tests/browser_regressions.mjs',
     'tests/fixtures/github/valid.json',
     'tests/fixtures/github/no-iteration.json',
     'tests/fixtures/github/mixed-repository.json',

@@ -1,14 +1,18 @@
 import datetime
 import json
 import os
+import threading
+import urllib.request
 import pathlib
 import subprocess
 import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from tools.council_runs import RunRecordError, link_run, load_records, public_terminal, write_record
+from tools.council_github import atomic_write as github_atomic_write
+from tools.council_runs import RunRecordError, http_terminal_transport, link_run, load_records, public_terminal, read_current_terminal, write_record
 
 
 NOW = datetime.datetime(2026, 12, 5, 12, 0, tzinfo=datetime.timezone.utc)
@@ -116,7 +120,12 @@ class RunRecordTests(unittest.TestCase):
         record = self.link()
         path = self.root / '.ai/council/runtime/runs' / f"{record['runId']}.json"
         before = path.read_bytes()
-        with patch('tools.council_runs.atomic_write', side_effect=OSError('disk full')):
+        def fail_record(path, body):
+            if pathlib.Path(path).name == f"{record['runId']}.json":
+                raise OSError('disk full')
+            return github_atomic_write(path, body)
+
+        with patch('tools.council_runs.atomic_write', side_effect=fail_record):
             with self.assertRaisesRegex(OSError, 'disk full'):
                 self.link(now=LATER)
         self.assertEqual(path.read_bytes(), before)
@@ -127,6 +136,107 @@ class RunRecordTests(unittest.TestCase):
         self.assertNotIn('token', public)
         self.assertNotIn('output', public)
         self.assertNotIn('must-not-appear', json.dumps(public))
+
+    def test_repeat_link_rejects_association_and_metadata_changes(self):
+        record = self.link()
+        path = self.root / '.ai/council/runtime/runs' / f"{record['runId']}.json"
+        before = path.read_bytes()
+        with self.assertRaisesRegex(RunRecordError, 'differs from the existing run'):
+            self.link(issue='other/repo#99', change='other-change', role='reviewer')
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_oversized_link_is_rejected_before_any_write(self):
+        self.current['worktree'] = str(self.root / ('x' * 66_000))
+        with self.assertRaisesRegex(RunRecordError, '64 KiB'):
+            self.link()
+        self.assertEqual(load_records(self.root)['runs'], [])
+
+    def test_schema_and_timestamp_contract_is_strict(self):
+        record = self.link()
+        for overrides in (
+            {'schema': True},
+            {'firstSeenAt': '2026-12-05'},
+            {'firstSeenAt': '2026-12-05T13:00:00', 'lastSeenAt': '2026-12-05T12:00:00Z'},
+        ):
+            with self.subTest(overrides=overrides):
+                with self.assertRaises(RunRecordError):
+                    write_record(self.root, dict(record, **overrides))
+
+    def test_load_records_enforces_filename_and_duplicate_identity(self):
+        record = self.link()
+        path = self.root / '.ai/council/runtime/runs' / f"{record['runId']}.json"
+        duplicate = path.with_name('duplicate.json')
+        duplicate.write_bytes(path.read_bytes())
+        result = load_records(self.root)
+        self.assertEqual(len(result['runs']), 1)
+        self.assertTrue(any('filename' in error or 'duplicate' in error for error in result['errors']))
+
+    def test_load_records_stops_at_count_and_aggregate_bounds(self):
+        base = self.link()
+        for index in range(200):
+            record = dict(base)
+            record['sessionName'] = f'session-{index}'
+            record['incarnation'] = f'inc-{index}'
+            record['runId'] = __import__('tools.council_runs', fromlist=['exact_run_id']).exact_run_id(record['sessionName'], record['incarnation'])
+            write_record(self.root, record)
+        result = load_records(self.root)
+        self.assertLessEqual(len(result['runs']), 200)
+        self.assertTrue(any('200-record' in error for error in result['errors']))
+
+    def test_load_records_enforces_aggregate_byte_bound(self):
+        base = self.link()
+        for index in range(18):
+            record = dict(base)
+            record['sessionName'] = f'large-{index}'
+            record['incarnation'] = f'inc-large-{index}'
+            record['worktree'] = str(self.root / (str(index) + 'x' * 60_000))
+            record['runId'] = __import__('tools.council_runs', fromlist=['exact_run_id']).exact_run_id(record['sessionName'], record['incarnation'])
+            write_record(self.root, record)
+        result = load_records(self.root)
+        self.assertTrue(any('aggregate-read' in error for error in result['errors']))
+        self.assertLessEqual(len(result['runs']), 18)
+
+    def test_show_rejects_terminal_path_injection_before_transport(self):
+        with self.assertRaises(RunRecordError):
+            read_current_terminal('../health?review=1', self.transport)
+        self.assertEqual(self.calls, [])
+
+    def test_redirect_is_refused_without_forwarding_authorization(self):
+        hits = []
+
+        class Redirect(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                self.send_response(302)
+                self.send_header('Location', f'http://127.0.0.1:{second.server_port}/stolen')
+                self.end_headers()
+
+        class Destination(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                hits.append(self.headers.get('Authorization'))
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'{}')
+
+        second = ThreadingHTTPServer(('127.0.0.1', 0), Destination)
+        threading.Thread(target=second.serve_forever, daemon=True).start()
+        first = ThreadingHTTPServer(('127.0.0.1', 0), Redirect)
+        threading.Thread(target=first.serve_forever, daemon=True).start()
+        try:
+            request = urllib.request.Request(f'http://127.0.0.1:{first.server_port}/terminals/abc12345', headers={'Authorization': 'Bearer fake-cao-token'})
+            with self.assertRaisesRegex(RunRecordError, 'redirect'):
+                http_terminal_transport(request, 5, 1024)
+            self.assertEqual(hits, [])
+        finally:
+            first.shutdown()
+            second.shutdown()
+            first.server_close()
+            second.server_close()
 
     def test_direct_cli_help_does_not_need_cao_or_credentials(self):
         env = os.environ.copy()

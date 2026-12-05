@@ -1,0 +1,152 @@
+import json
+import os
+import pathlib
+import shutil
+import socket
+import subprocess
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from tools.council_dashboard import DashboardServer
+from tools.council_runs import exact_run_id, write_record
+
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+
+
+class UpstreamHandler(BaseHTTPRequestHandler):
+    state = {}
+    mode = 'normal'
+    posts = 0
+    fail_sessions = False
+    fail_terminal = False
+
+    def log_message(self, *args):
+        pass
+
+    def send_json(self, payload, status=200):
+        body = json.dumps(payload).encode()
+        self.send_response(status)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        if self.path == '/control':
+            self.send_json({'posts': type(self).posts, 'state': type(self).state})
+            return
+        if self.path == '/sessions' and type(self).fail_sessions:
+            self.send_error(503)
+            return
+        if self.path == '/terminals/abc12345' and type(self).fail_terminal:
+            self.send_error(503)
+            return
+        routes = {
+            '/health': {'status': 'ok'},
+            '/sessions': [{'id': 'session-1', 'name': 'demo'}],
+            '/sessions/demo/terminals': [{'id': 'abc12345', 'provider': 'kimi_cli'}],
+            '/terminals/abc12345': type(self).state,
+            '/terminals/abc12345/output?mode=last': {'output': 'done', 'mode': 'last'},
+            '/agents/providers': [{'name': 'kimi_cli', 'installed': True}],
+        }
+        if self.path in routes:
+            self.send_json(routes[self.path])
+        else:
+            self.send_error(404)
+
+    def do_POST(self):
+        if self.path == '/control':
+            payload = json.loads(self.rfile.read(int(self.headers.get('Content-Length', '0'))))
+            if 'state' in payload:
+                type(self).state.update(payload['state'])
+            if 'mode' in payload:
+                type(self).mode = payload['mode']
+            if 'fail_sessions' in payload:
+                type(self).fail_sessions = payload['fail_sessions']
+            if 'fail_terminal' in payload:
+                type(self).fail_terminal = payload['fail_terminal']
+            self.send_json({'ok': True})
+            return
+        type(self).posts += 1
+        if type(self).mode == '409':
+            self.send_json({'error': 'ambiguous upstream refusal'}, 409)
+            return
+        self.send_json({'success': True, 'dispatch_boundary': type(self).state['output_generation']})
+
+
+@unittest.skipUnless(shutil.which('node'), 'Node.js is required for browser regressions')
+class BrowserRegressionTests(unittest.TestCase):
+    def test_dialogue_and_agents_regressions_in_real_chrome(self):
+        chrome = next((path for path in (
+            shutil.which('google-chrome'), shutil.which('chromium'),
+            '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+        ) if path and pathlib.Path(path).exists()), None)
+        if not chrome:
+            self.skipTest('Chrome/Chromium is required for browser regressions')
+        with tempfile.TemporaryDirectory() as temporary:
+            root = pathlib.Path(temporary)
+            project = root / 'project'
+            run_id = exact_run_id('cao-demo', 'inc-1')
+            write_record(project, {
+                'schema': 1, 'runId': run_id, 'repository': str(project.resolve()),
+                'issue': 'owner/name#42', 'change': 'add-safe-agent-workspaces',
+                'terminalId': 'abc12345', 'sessionName': 'cao-demo', 'incarnation': 'inc-1',
+                'role': 'implementer', 'provider': 'kimi_cli', 'model': 'unknown',
+                'worktree': str(project / '.cao/worktrees/abc12345'),
+                'firstSeenAt': '2026-12-05T12:00:00Z', 'lastSeenAt': '2026-12-05T12:05:00Z',
+            })
+            UpstreamHandler.state = {
+                'id': 'abc12345', 'status': 'completed', 'provider': 'kimi_cli',
+                'session_name': 'cao-demo', 'session_incarnation_id': 'inc-1',
+                'status_generation': 7, 'output_generation': 3,
+            }
+            UpstreamHandler.mode = 'normal'
+            UpstreamHandler.posts = 0
+            UpstreamHandler.fail_sessions = False
+            UpstreamHandler.fail_terminal = False
+            upstream = ThreadingHTTPServer(('127.0.0.1', 0), UpstreamHandler)
+            dashboard = DashboardServer(
+                host='127.0.0.1', port=0,
+                upstream_url=f'http://127.0.0.1:{upstream.server_port}',
+                dashboard_token='cao-admin', static_dir=ROOT / 'tools/dashboard',
+                project_root=project, action_token='action-token',
+            )
+            threading.Thread(target=upstream.serve_forever, daemon=True).start()
+            threading.Thread(target=dashboard.serve_forever, daemon=True).start()
+            with socket.socket() as listener:
+                listener.bind(('127.0.0.1', 0))
+                debug_port = listener.getsockname()[1]
+            profile = root / 'chrome-profile'
+            process = subprocess.Popen([
+                chrome, '--headless=new', f'--remote-debugging-port={debug_port}',
+                f'--user-data-dir={profile}', '--no-first-run', '--disable-extensions', 'about:blank',
+            ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                env = os.environ.copy()
+                env.update({
+                    'DASHBOARD_URL': f'http://127.0.0.1:{dashboard.server_port}',
+                    'UPSTREAM_URL': f'http://127.0.0.1:{upstream.server_port}',
+                    'CHROME_DEBUG_PORT': str(debug_port),
+                })
+                result = subprocess.run(
+                    ['node', str(ROOT / 'tests/browser_regressions.mjs')],
+                    cwd=ROOT, env=env, capture_output=True, text=True, timeout=45,
+                )
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn('PASS reconciliation', result.stdout)
+                self.assertIn('PASS total CAO outage', result.stdout)
+                self.assertIn('PASS partial CAO outage', result.stdout)
+            finally:
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+                dashboard.shutdown()
+                upstream.shutdown()
+                dashboard.httpd.server_close()
+                upstream.server_close()

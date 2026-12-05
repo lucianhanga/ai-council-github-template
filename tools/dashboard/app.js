@@ -9,6 +9,7 @@ const state = {
   terminalOutput: new Map(),
   workflowNodes: new Map(),
   currentTerminals: new Map(),
+  caoFresh: false,
   runsModel: null,
   runsTimer: null,
   runsRequest: null,
@@ -125,18 +126,30 @@ function createTerminal(raw) {
   formStatus.setAttribute('role', 'status');
   formStatus.setAttribute('aria-live', 'polite');
   textarea.addEventListener('input', () => {
+    if (formStatus.dataset.state === 'uncertain') return;
     formStatus.dataset.state = 'draft';
     formStatus.textContent = 'Draft not sent.';
   });
-  form.append(intentLabel, label, submit, formStatus);
-  form.addEventListener('submit', (event) => sendFollowup(event, raw.id, intent, textarea, submit, formStatus));
+  const reconcileLabel = document.createElement('label');
+  reconcileLabel.hidden = true;
+  const reconcile = document.createElement('input');
+  reconcile.type = 'checkbox';
+  reconcile.name = 'reconcile';
+  reconcileLabel.append(reconcile, document.createTextNode('I reconciled the uncertain delivery before retrying'));
+  reconcile.addEventListener('change', () => {
+    submit.disabled = formStatus.dataset.state === 'uncertain' && !reconcile.checked;
+  });
+  form.append(intentLabel, label, submit, reconcileLabel, formStatus);
+  form.addEventListener('submit', (event) => sendFollowup(event, raw.id, intent, textarea, submit, reconcile, reconcileLabel, formStatus));
   body.append(form);
   details.append(body);
   return details;
 }
 
-async function sendFollowup(event, terminalId, intent, textarea, submit, status) {
+async function sendFollowup(event, terminalId, intent, textarea, submit, reconcile, reconcileLabel, status) {
   event.preventDefault();
+  if (status.dataset.state === 'uncertain' && !reconcile.checked) return;
+  reconcileLabel.hidden = true;
   const message = textarea.value.trim();
   const intentValue = intent.value;
   if (!message) return;
@@ -179,6 +192,7 @@ async function sendFollowup(event, terminalId, intent, textarea, submit, status)
     });
     if (result.success !== true || !Number.isInteger(result.dispatch_boundary) || result.dispatch_boundary < 0) {
       status.dataset.state = 'uncertain';
+      reconcileLabel.hidden = false;
       status.textContent = 'Delivery uncertain: CAO did not confirm acceptance. Reconcile before retrying; your draft is preserved.';
       return;
     }
@@ -192,20 +206,20 @@ async function sendFollowup(event, terminalId, intent, textarea, submit, status)
     textarea.value = '';
   } catch (error) {
     const detail = error.details?.join('; ') || error.message;
-    const refused = !submitted || [400, 403, 409, 413, 422].includes(error.status);
+    const refused = !submitted && [400, 403, 409, 413, 422].includes(error.status);
     status.dataset.state = refused ? 'refused' : 'uncertain';
     status.textContent = refused
       ? `Refused: ${detail}. Your draft is preserved.`
       : `Delivery uncertain: ${detail}. Reconcile before retrying; your draft is preserved.`;
+    if (!refused) reconcileLabel.hidden = false;
   } finally {
-    submit.disabled = false;
+    submit.disabled = status.dataset.state === 'uncertain' && !reconcile.checked;
     textarea.disabled = false;
     intent.disabled = false;
   }
 }
 
 function updateTerminal(raw) {
-  state.currentTerminals.set(raw.id, raw);
   let details = state.terminals.get(raw.id);
   if (!details) {
     details = createTerminal(raw);
@@ -352,7 +366,7 @@ async function refresh() {
   try {
     await refreshWorkflow();
     const sessions = await fetchJSON('/api/sessions', { signal: state.request.signal });
-    state.currentTerminals.clear();
+    const nextTerminals = new Map();
     const seen = new Set();
     for (const session of sessions) {
       const terminals = await fetchJSON(`/api/sessions/${encodeURIComponent(session.name)}/terminals`, { signal: state.request.signal });
@@ -376,13 +390,19 @@ async function refresh() {
             : `Output unavailable; terminal status is ${current.status || terminal.status || 'unknown'}.`;
         }
         seen.add(terminal.id);
-        updateTerminal({ ...terminal, ...current, output, outputState });
+        const combined = { ...terminal, ...current, output, outputState };
+        updateTerminal(combined);
+        nextTerminals.set(terminal.id, combined);
       }
     }
+    state.currentTerminals = nextTerminals;
+    state.caoFresh = true;
     byId('empty-state').hidden = seen.size > 0;
-    if (state.runsModel) renderAgents(state.runsModel, [...state.currentTerminals.values()]);
+    if (state.runsModel) renderAgents(state.runsModel, [...state.currentTerminals.values()], state.caoFresh);
     setConnection(`Updated ${new Date().toLocaleTimeString()}`);
   } catch (error) {
+    state.caoFresh = false;
+    if (state.runsModel) renderAgents(state.runsModel, [...state.currentTerminals.values()], state.caoFresh);
     if (error.name !== 'AbortError') setConnection('CAO is unavailable. Retrying…', true);
   } finally {
     state.request = null;
@@ -430,7 +450,7 @@ async function refreshAgents() {
   } finally {
     state.runsRequest = null;
   }
-  renderAgents(state.runsModel, [...state.currentTerminals.values()]);
+  renderAgents(state.runsModel, [...state.currentTerminals.values()], state.caoFresh);
 }
 
 function syncView() {
@@ -438,7 +458,7 @@ function syncView() {
   if (['workflow', 'progress', 'backlog', 'agents'].includes(requested)) state.view = requested;
   setDashboardView(state.view);
   if (state.deliveryModel) renderDelivery(state.deliveryModel);
-  if (state.runsModel) renderAgents(state.runsModel, [...state.currentTerminals.values()]);
+  if (state.runsModel) renderAgents(state.runsModel, [...state.currentTerminals.values()], state.caoFresh);
 }
 
 async function start() {

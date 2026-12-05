@@ -26,6 +26,7 @@ function appendMetadata(card, run, current) {
     ['Model', run.model], ['Terminal', run.terminalId], ['Session', run.sessionName],
     ['Incarnation', run.incarnation], ['Worktree', run.worktree],
     ['Last seen', run.lastSeenAt], ['CAO status', current?.status],
+    ['Output', current ? current.outputState || 'Latest output available' : 'Unavailable'],
   ];
   for (const [label, value] of values) {
     if (value === null || value === undefined || value === '') continue;
@@ -70,15 +71,17 @@ function renderGroup(container, runs, terminals) {
   container.replaceChildren(list);
 }
 
-export function renderAgents(model, terminals) {
+export function renderAgents(model, terminals, caoFresh = true) {
   const focusedKey = document.activeElement?.dataset.agentFocus;
   const runs = Array.isArray(model?.runs) ? model.runs : [];
+  const verifiedTerminals = caoFresh ? terminals : [];
   const current = [];
   const past = [];
   for (const run of runs) {
-    (deriveRunState(run, terminals).state === 'current' ? current : past).push(run);
+    (deriveRunState(run, verifiedTerminals).state === 'current' ? current : past).push(run);
   }
-  document.getElementById('agents-status').textContent = `${current.length} current · ${past.length} past / unavailable`;
+  const freshness = caoFresh ? '' : 'CAO state unavailable; identities unverified · ';
+  document.getElementById('agents-status').textContent = `${freshness}${current.length} current · ${past.length} past / unavailable`;
   renderGroup(document.getElementById('current-runs'), current, terminals);
   renderGroup(document.getElementById('past-runs'), past, terminals);
   const errors = Array.isArray(model?.errors) ? model.errors : [];
