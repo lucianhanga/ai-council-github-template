@@ -21,7 +21,7 @@
 
 - [x] 4.1 Add failing updater coverage for the planning utility, browser module, and tests, then update managed paths; verify plan state, approval history, runtime records, documents, and dirty worktrees survive.
 - [x] 4.2 Run the full quality gate, real-browser suite, strict OpenSpec validation, and independent implementation review; fix verified findings and verify the final diff is scoped to this increment.
-- [ ] 4.3 Commit and open a pull request linked to #17 with exact test/no-publication evidence, address feedback, and verify final GitHub checks pass.
+- [x] 4.3 Commit and open a pull request linked to #17 with exact test/no-publication evidence, address feedback, and verify final GitHub checks pass.
 
 ## Workflow follow-up
 
