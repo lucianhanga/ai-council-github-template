@@ -50,7 +50,7 @@ Review `CONFLICT` output and commit the overlay on a feature branch. Existing ap
 
 Open the returned `http://127.0.0.1:<port>` URL. `ui` runs in the foreground; `ui-background` returns to the terminal. Cold CAO startup can take time. If a URL stops working, retrieve a fresh URL before debugging.
 
-GitHub project, issue, parent, dependency, and attention links open in a new tab with `noopener noreferrer`; the dashboard's own Workflow/Progress/Backlog/Agents navigation stays in the current tab.
+GitHub project, issue, parent, dependency, and attention links open in a new tab with `noopener noreferrer`; the dashboard's own Workflow/Progress/Backlog/Agents/Review navigation stays in the current tab.
 
 Useful operations:
 
@@ -103,6 +103,80 @@ python3 tools/council_runs.py link \
 Roles are `discovery`, `architect`, `planner`, `reviewer`, or `implementer`; never infer them from the provider. The utility reads the current CAO terminal through loopback and refuses stale incarnations, cross-repository worktrees, invalid references, and symlinked runtime paths. Repeating the same link preserves `firstSeenAt` and updates `lastSeenAt`.
 
 Each exact run is stored as `.ai/council/runtime/runs/<sha256-session-incarnation>.json` with schema `1`, repository, issue/change, terminal/session/incarnation, role, provider/model, worktree, and first/last-seen timestamps. Records contain no prompt, follow-up, output, credentials, or approval state. They are project-owned runtime observations, not proof of completion. Later M5 automation may write this same record after its own validation gates.
+
+## Start an independent architecture review
+
+Create or update the project-owned blueprint, then bind a review to its exact content hash:
+
+```bash
+python3 tools/council_review.py start --artifact docs/architecture/blueprint.md
+```
+
+The command prints a review ID. Repeating `start` for unchanged content returns that review without modifying it. Changed content receives a new review ID and preserves the earlier evidence. Use `--retry` only after both reviewers reach `complete`, `failed`, or `unavailable`; an exact revision has at most two rounds.
+
+Link each provider's exact CAO run with `--role reviewer` as described above. Reviewers must use separate repository-confined worktrees. Assign those runs explicitly:
+
+```bash
+python3 tools/council_review.py assign --review <review-id> --provider claude_code --run <claude-run-id>
+python3 tools/council_review.py assign --review <review-id> --provider codex --run <codex-run-id>
+```
+
+Each reviewer returns a project-confined JSON file containing only a status and structured findings:
+
+```json
+{
+  "status": "complete",
+  "findings": [
+    {
+      "id": "storage-boundary",
+      "severity": "high",
+      "evidence": "The blueprint does not define ownership of persisted state.",
+      "location": "docs/architecture/blueprint.md:12"
+    }
+  ]
+}
+```
+
+Record the result without launching an agent or contacting GitHub:
+
+```bash
+python3 tools/council_review.py record --review <review-id> --provider claude_code --findings .ai/council/runtime/review-input/claude.json
+python3 tools/council_review.py record --review <review-id> --provider codex --findings .ai/council/runtime/review-input/codex.json
+```
+
+Statuses are `complete`, `failed`, and `unavailable`; the latter two require an empty findings list. Finding IDs are unique per reviewer, severities are `critical`, `high`, `medium`, `low`, or `info`, and locations must identify the exact reviewed artifact. Raw prompts, transcripts, output, and unknown JSON fields are rejected. Invalid, stale, or partial input leaves the previous review bytes untouched.
+
+Reviews are project-owned files under `.ai/council/runtime/reviews/` with 0700 directories and 0600 files. Exact run links provide provenance, not approval. Provider failure sets an incomplete synthesis and requires human escalation; no CLI command publishes or merges work.
+
+After both reviewers complete, link the distinct Kimi run with `--role reviewer` and give Kimi both structured findings files. Its project-confined synthesis JSON names every reviewer finding exactly once:
+
+```json
+{
+  "status": "complete",
+  "agreement": [],
+  "disagreement": [
+    {
+      "summary": "Reviewers disagree about storage ownership.",
+      "references": [
+        {"provider": "claude_code", "findingId": "storage-boundary"},
+        {"provider": "codex", "findingId": "state-owner"}
+      ]
+    }
+  ],
+  "unresolved": []
+}
+```
+
+Record synthesis and, when needed, the explicit human decision:
+
+```bash
+python3 tools/council_review.py synthesize --review <review-id> --run <kimi-run-id> --findings .ai/council/runtime/review-input/kimi.json
+python3 tools/council_review.py resolve --review <review-id> --decision changes-required --approver <human> --rationale '<decision rationale>'
+```
+
+Synthesis statuses are `complete`, `failed`, and `unavailable`. A complete synthesis must preserve every finding exactly once across its three groups; each disagreement must reference both reviewers. Missing/stale/failed reviewers block synthesis. Each round accepts one terminal synthesis; use an allowed second round instead of replacing it. Kimi failure or material disagreement requires escalation. Resolution requires the current artifact and records a named human, rationale, decision, and timestamp once without changing reviewer evidence. Provider-name aliases are refused as human approvers; this is a labeling guard, not authenticated identity.
+
+Open **Review** in the dashboard to inspect current and historical/stale revisions, per-provider status, structured findings, synthesis, escalation, and human resolution. `GET /api/reviews` is bounded and read-only; it does not serve blueprint contents or contact CAO/GitHub. Review polling failures leave Workflow, Agents, Progress, and Backlog available. Provider evidence and diagnostics are rendered as text, never arbitrary HTML or links.
 
 ## Initialize OpenSpec
 

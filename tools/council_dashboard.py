@@ -13,6 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from tools.council_delivery import derive_delivery, load_delivery_config
 from tools.council_github import read_runtime_json
 from tools.council_runs import load_records
+from tools.council_review import load_reviews
 from tools.council_workflow import ManifestTooLargeError, load_manifest, safe_path, validate_manifest
 
 
@@ -78,7 +79,7 @@ class DashboardServer:
             def do_GET(self):
                 if not dashboard._valid_host(self):
                     return
-                if self.path in ('/', '/index.html', '/style.css', '/app.js', '/delivery.js', '/agents.js'):
+                if self.path in ('/', '/index.html', '/style.css', '/app.js', '/delivery.js', '/agents.js', '/review.js'):
                     dashboard._serve_static(self)
                 elif self.path == '/api/workflow':
                     dashboard._serve_workflow(self)
@@ -86,6 +87,8 @@ class DashboardServer:
                     dashboard._serve_delivery(self)
                 elif self.path == '/api/runs':
                     dashboard._serve_runs(self)
+                elif self.path == '/api/reviews':
+                    dashboard._serve_reviews(self)
                 elif self.path == '/api/dashboard/config':
                     dashboard._send_json(self, 200, {
                         'actionToken': dashboard.action_token,
@@ -191,6 +194,16 @@ class DashboardServer:
             self._send_json(handler, 200, model)
         except (OSError, ValueError) as error:
             self._send_json(handler, 200, {'schema': 1, 'runs': [], 'errors': [str(error)[:200]]})
+
+    def _serve_reviews(self, handler):
+        try:
+            model = load_reviews(self.project_root)
+            if len(json.dumps(model).encode()) > MAX_UPSTREAM_BODY:
+                self._send_json(handler, 413, {'error': 'review response too large'})
+                return
+            self._send_json(handler, 200, model)
+        except (OSError, ValueError) as error:
+            self._send_json(handler, 200, {'schema': 1, 'reviews': [], 'errors': [str(error)[:200]]})
 
     def _serve_delivery(self, handler):
         try:

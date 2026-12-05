@@ -1,5 +1,6 @@
 import { renderDelivery, setDashboardView } from '/delivery.js';
 import { renderAgents } from '/agents.js';
+import { renderReviews } from '/review.js';
 
 const state = {
   actionToken: '',
@@ -19,6 +20,9 @@ const state = {
   deliveryModel: null,
   deliveryTimer: null,
   deliveryRequest: null,
+  reviewsModel: null,
+  reviewsTimer: null,
+  reviewsRequest: null,
 };
 
 const byId = (id) => document.getElementById(id);
@@ -472,12 +476,33 @@ async function refreshAgents() {
   renderAgents(state.runsModel, [...state.currentTerminals.values()], state.caoFresh);
 }
 
+async function refreshReviews() {
+  if (state.reviewsRequest) return;
+  state.reviewsRequest = new AbortController();
+  const status = byId('review-status');
+  try {
+    state.reviewsModel = await fetchJSON('/api/reviews', { signal: state.reviewsRequest.signal });
+    renderReviews(state.reviewsModel);
+  } catch (error) {
+    if (error.name === 'AbortError') return;
+    const detail = error.details?.join('; ') || error.message;
+    renderReviews({
+      reviews: state.reviewsModel?.reviews || [],
+      errors: [...(state.reviewsModel?.errors || []), `Current review read failed: ${detail}`].slice(0, 8),
+    });
+    status.textContent = `Review data unavailable: ${detail}. Showing last valid records; other views are unaffected.`;
+  } finally {
+    state.reviewsRequest = null;
+  }
+}
+
 function syncView() {
   const requested = window.location.hash.slice(1).split('?')[0];
-  if (['workflow', 'progress', 'backlog', 'agents'].includes(requested)) state.view = requested;
+  if (['workflow', 'progress', 'backlog', 'agents', 'review'].includes(requested)) state.view = requested;
   setDashboardView(state.view);
   if (state.deliveryModel) renderDelivery(state.deliveryModel);
   if (state.runsModel) renderAgents(state.runsModel, [...state.currentTerminals.values()], state.caoFresh);
+  if (state.reviewsModel) renderReviews(state.reviewsModel);
 }
 
 async function start() {
@@ -485,28 +510,34 @@ async function start() {
   window.addEventListener('hashchange', syncView);
   const config = await fetchJSON('/api/dashboard/config');
   state.actionToken = config.actionToken;
-  await Promise.all([refresh(), refreshDelivery(), refreshAgents()]);
+  await Promise.all([refresh(), refreshDelivery(), refreshAgents(), refreshReviews()]);
   state.timer = window.setInterval(refresh, 3000);
   state.deliveryTimer = window.setInterval(refreshDelivery, 3000);
   state.runsTimer = window.setInterval(refreshAgents, 3000);
+  state.reviewsTimer = window.setInterval(refreshReviews, 3000);
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
       window.clearInterval(state.timer);
       window.clearInterval(state.deliveryTimer);
       window.clearInterval(state.runsTimer);
+      window.clearInterval(state.reviewsTimer);
       state.timer = null;
       state.deliveryTimer = null;
       state.runsTimer = null;
+      state.reviewsTimer = null;
       state.request?.abort();
       state.deliveryRequest?.abort();
       state.runsRequest?.abort();
+      state.reviewsRequest?.abort();
     } else {
       refresh();
       refreshDelivery();
       refreshAgents();
+      refreshReviews();
       state.timer = window.setInterval(refresh, 3000);
       state.deliveryTimer = window.setInterval(refreshDelivery, 3000);
       state.runsTimer = window.setInterval(refreshAgents, 3000);
+      state.reviewsTimer = window.setInterval(refreshReviews, 3000);
     }
   });
 }
