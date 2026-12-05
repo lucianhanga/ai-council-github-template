@@ -146,6 +146,21 @@ footer { color: var(--muted); padding: 2rem 0; font-size: 0.9rem; }
 .finding-location, .review-escalation { color: var(--muted); }
 .review-escalation { color: var(--amber); font-weight: 650; }
 .review-synthesis, .review-resolution { margin-block-start: 0.75rem; }
+.planning-layout { display: grid; grid-template-columns: minmax(0, 2fr) minmax(16rem, 1fr); gap: 1rem; align-items: start; }
+.plan-editor-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.75rem; }
+.plan-editor-grid label { min-inline-size: 0; }
+.plan-editor-grid input, .plan-editor-grid select, .plan-create-form input, .plan-create-form select { inline-size: 100%; min-inline-size: 0; }
+.plan-editor-grid input, .plan-create-form input { font: inherit; font-size: max(1rem, 1em); color: var(--text); background: #0b1724; border: 1px solid var(--border); border-radius: 10px; padding: 0.75rem; min-block-size: 48px; }
+.plan-editor input[readonly] { color: var(--muted); }
+.plan-items { display: grid; gap: 1rem; }
+.plan-card { background: var(--panel); padding: 1rem; }
+.plan-actions { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; }
+.secondary-button { color: var(--text); background: #263a4d; }
+.danger-button { color: #ffe1d5; background: #693d3d; }
+.plan-form-status { color: var(--muted); font-size: 0.9rem; overflow-wrap: anywhere; }
+#plan-preview-content { min-block-size: 4rem; }
+@media (max-width: 800px) { .planning-layout { grid-template-columns: 1fr; } }
+@media (max-width: 480px) { .plan-editor-grid { grid-template-columns: 1fr; } }
 @media (pointer: coarse) {
   .dashboard-nav a, .project-link a, .issue-card a, .attention-list a, button, select, summary { min-block-size: 44px; }
 }

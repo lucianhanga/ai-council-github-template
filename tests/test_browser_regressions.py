@@ -180,7 +180,7 @@ class BrowserRegressionTests(unittest.TestCase):
                 })
                 result = subprocess.run(
                     ['node', str(ROOT / 'tests/browser_regressions.mjs')],
-                    cwd=ROOT, env=env, capture_output=True, text=True, timeout=90,
+                    cwd=ROOT, env=env, capture_output=True, text=True, timeout=150,
                 )
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertIn('PASS reconciliation', result.stdout)
@@ -188,6 +188,8 @@ class BrowserRegressionTests(unittest.TestCase):
                 self.assertIn('PASS partial CAO outage', result.stdout)
                 self.assertIn('PASS architecture review view', result.stdout)
                 self.assertIn('PASS review polling isolation', result.stdout)
+                self.assertIn('PASS planning workspace', result.stdout)
+                self.assertIn('PASS planning polling isolation', result.stdout)
             finally:
                 process.terminate()
                 try:

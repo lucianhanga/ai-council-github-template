@@ -1,6 +1,7 @@
 import { renderDelivery, setDashboardView } from '/delivery.js';
 import { renderAgents } from '/agents.js';
 import { renderReviews } from '/review.js';
+import { renderPlan } from '/planning.js';
 
 const state = {
   actionToken: '',
@@ -23,6 +24,10 @@ const state = {
   reviewsModel: null,
   reviewsTimer: null,
   reviewsRequest: null,
+  planModel: null,
+  planTimer: null,
+  planRequest: null,
+  planMutation: 0,
 };
 
 const byId = (id) => document.getElementById(id);
@@ -496,13 +501,46 @@ async function refreshReviews() {
   }
 }
 
+function notePlanMutation() {
+  state.planMutation += 1;
+  state.planRequest?.abort();
+}
+
+function applyPlanModel(model) {
+  state.planModel = model;
+  renderPlan(model, state.actionToken, applyPlanModel, notePlanMutation);
+}
+
+async function refreshPlan() {
+  if (state.planRequest) return;
+  state.planRequest = new AbortController();
+  const status = byId('plan-status');
+  try {
+    const mutationVersion = state.planMutation;
+    const model = await fetchJSON('/api/plan', { signal: state.planRequest.signal });
+    if (mutationVersion !== state.planMutation) return;
+    applyPlanModel(model);
+  } catch (error) {
+    if (error.name === 'AbortError') return;
+    const detail = error.details?.join('; ') || error.message;
+    renderPlan({
+      ...(state.planModel || {items: [], approval: null, approvalStatus: 'not-approved'}),
+      errors: [...(state.planModel?.errors || []), `Current plan read failed: ${detail}`].slice(0, 8),
+    }, state.actionToken, applyPlanModel, notePlanMutation);
+    status.textContent = `Plan data unavailable: ${detail}. Existing views and dirty drafts are preserved.`;
+  } finally {
+    state.planRequest = null;
+  }
+}
+
 function syncView() {
   const requested = window.location.hash.slice(1).split('?')[0];
-  if (['workflow', 'progress', 'backlog', 'agents', 'review'].includes(requested)) state.view = requested;
+  if (['workflow', 'plan', 'progress', 'backlog', 'agents', 'review'].includes(requested)) state.view = requested;
   setDashboardView(state.view);
   if (state.deliveryModel) renderDelivery(state.deliveryModel);
   if (state.runsModel) renderAgents(state.runsModel, [...state.currentTerminals.values()], state.caoFresh);
   if (state.reviewsModel) renderReviews(state.reviewsModel);
+  if (state.planModel) renderPlan(state.planModel, state.actionToken, applyPlanModel, notePlanMutation);
 }
 
 async function start() {
@@ -510,34 +548,40 @@ async function start() {
   window.addEventListener('hashchange', syncView);
   const config = await fetchJSON('/api/dashboard/config');
   state.actionToken = config.actionToken;
-  await Promise.all([refresh(), refreshDelivery(), refreshAgents(), refreshReviews()]);
+  await Promise.all([refresh(), refreshDelivery(), refreshAgents(), refreshReviews(), refreshPlan()]);
   state.timer = window.setInterval(refresh, 3000);
   state.deliveryTimer = window.setInterval(refreshDelivery, 3000);
   state.runsTimer = window.setInterval(refreshAgents, 3000);
   state.reviewsTimer = window.setInterval(refreshReviews, 3000);
+  state.planTimer = window.setInterval(refreshPlan, 3000);
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
       window.clearInterval(state.timer);
       window.clearInterval(state.deliveryTimer);
       window.clearInterval(state.runsTimer);
       window.clearInterval(state.reviewsTimer);
+      window.clearInterval(state.planTimer);
       state.timer = null;
       state.deliveryTimer = null;
       state.runsTimer = null;
       state.reviewsTimer = null;
+      state.planTimer = null;
       state.request?.abort();
       state.deliveryRequest?.abort();
       state.runsRequest?.abort();
       state.reviewsRequest?.abort();
+      state.planRequest?.abort();
     } else {
       refresh();
       refreshDelivery();
       refreshAgents();
       refreshReviews();
+      refreshPlan();
       state.timer = window.setInterval(refresh, 3000);
       state.deliveryTimer = window.setInterval(refreshDelivery, 3000);
       state.runsTimer = window.setInterval(refreshAgents, 3000);
       state.reviewsTimer = window.setInterval(refreshReviews, 3000);
+      state.planTimer = window.setInterval(refreshPlan, 3000);
     }
   });
 }

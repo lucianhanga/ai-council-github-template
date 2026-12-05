@@ -14,6 +14,7 @@
     <p>Live execution and delivery without another source of truth. Approval remains a human decision.</p>
     <nav class="dashboard-nav" aria-label="Dashboard views">
       <a href="#workflow" data-view="workflow" aria-current="page">Workflow</a>
+      <a href="#plan" data-view="plan">Plan</a>
       <a href="#progress" data-view="progress">Progress</a>
       <a href="#backlog" data-view="backlog">Backlog</a>
       <a href="#agents" data-view="agents">Agents</a>
@@ -64,6 +65,56 @@
           <p>Compare the result against OpenSpec requirements, run the project checks, and inspect every worktree before preserving it in a branch or pull request.</p>
         </div>
       </details>
+    </section>
+
+    <section id="plan-view" class="dashboard-view" aria-labelledby="plan-title" hidden>
+      <div class="section-heading">
+        <p class="eyebrow">LOCAL DEPENDENCY-AWARE BACKLOG</p>
+        <h2 id="plan-title">Plan</h2>
+        <p>Create and edit a small-product backlog, approve an exact revision, and preview publication. Nothing is written to GitHub.</p>
+      </div>
+      <p id="plan-status" class="status-line" role="status" aria-live="polite">Loading local plan…</p>
+      <div class="planning-layout">
+        <section class="delivery-panel" aria-labelledby="plan-create-title">
+          <h3 id="plan-create-title">Create work item</h3>
+          <form id="plan-create-form" class="plan-create-form">
+            <div class="plan-editor-grid">
+              <label>Stable key<input name="key" data-field="key" required pattern="[A-Z][A-Z0-9]{0,15}-[0-9]{3}" placeholder="DOC-001"></label>
+              <label>Title<input name="title" data-field="title" required maxlength="200"></label>
+              <label>Kind<select name="kind" data-field="kind"><option value="epic">epic</option><option value="feature" selected>feature</option><option value="task">task</option></select></label>
+              <label>Priority<select name="priority" data-field="priority"><option value="low">low</option><option value="medium" selected>medium</option><option value="high">high</option><option value="urgent">urgent</option></select></label>
+              <label>Parent<input name="parent" data-field="parent" spellcheck="false" placeholder="Optional parent key"></label>
+              <label>Blocked by<input name="dependsOn" data-field="dependsOn" spellcheck="false" placeholder="DOC-001, DOC-002"></label>
+            </div>
+            <label>Description / acceptance criteria<textarea name="description" data-field="description" rows="3" maxlength="4000"></textarea></label>
+            <button type="submit">Create item</button>
+            <span id="plan-create-status" class="plan-form-status" role="status" aria-live="polite"></span>
+          </form>
+        </section>
+        <section class="delivery-panel plan-approval" aria-labelledby="plan-approval-title">
+          <h3 id="plan-approval-title">Exact-revision approval</h3>
+          <p id="plan-approval-status" class="status-chip">Approval: not-approved</p>
+          <form id="plan-approval-form">
+            <label>Human approver<input name="approver" required maxlength="200" autocomplete="name"></label>
+            <button type="submit">Approve current revision</button>
+            <span id="plan-approval-action-status" class="plan-form-status" role="status" aria-live="polite"></span>
+          </form>
+        </section>
+      </div>
+      <section aria-labelledby="plan-items-title">
+        <h3 id="plan-items-title">Work items</h3>
+        <div id="plan-items" class="plan-items"></div>
+      </section>
+      <section class="delivery-panel" aria-labelledby="plan-preview-title">
+        <h3 id="plan-preview-title">Publication preview</h3>
+        <p>Ordered operations only. Approval and preview never publish GitHub objects.</p>
+        <button id="plan-preview-button" type="button">Preview publication</button>
+        <pre role="region" aria-label="Publication operations" tabindex="0"><code id="plan-preview-content">No preview requested.</code></pre>
+      </section>
+      <section class="delivery-panel" aria-labelledby="plan-errors-title">
+        <h3 id="plan-errors-title">Plan diagnostics</h3>
+        <ul id="plan-errors" class="error-list"></ul>
+      </section>
     </section>
 
     <section id="progress-view" class="dashboard-view" aria-labelledby="progress-title" hidden>
