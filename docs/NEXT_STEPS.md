@@ -29,9 +29,9 @@ CR1 deferred minors #41–#44 remain separate, lower-priority improvements.
 
 ## Later increments
 
-- CR3 delivery history merged in PR #60 with private observations, charts/tables, retention, and explicit purge; its accepted capability spec is archived. CR4 statistics follows its CR2/CR3 dependencies.
+- CR3 delivery history merged in PR #60 with private observations, charts/tables, retention, and explicit purge; its accepted capability spec is archived in PR #61.
 - CR2 defines the run record used by M5 and is integrated.
-- CR4 exact-run statistics is implemented on `feat/agent-statistics` with health, censoring, observed parallelism, and accessible presentation; integration follows final review.
-- Final E2E follows M1–M5 and CR1–CR4.
+- CR4 exact-run statistics merged in PR #62 with health, censoring, observed parallelism, and accessible presentation; its accepted capability spec is archived.
+- Final E2E still follows M1–M5 and CR1–CR4; M4/M5 remain before that acceptance run.
 
 For current implemented behavior rather than planned work, read [Current implementation](CURRENT_IMPLEMENTATION.md). For operator actions, see [Usage](USAGE.md).
