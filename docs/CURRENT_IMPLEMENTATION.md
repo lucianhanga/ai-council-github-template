@@ -583,6 +583,12 @@ Read the actual terminal error before retrying. Distinguish:
 
 Do not reinstall packages or restart providers blindly.
 
+### Integrated local acceptance
+
+`python3 -m unittest tests.test_e2e_acceptance -v` spawns a disposable repository and exercises real dashboard APIs and Chrome before and after updater/restart. It covers all eight views, runtime/project-owned/dirty-file preservation, explicit history retention, bounded exact-run observations, native publication preview, unauthorized/Origin-invalid actions, accessibility, hostile text, CAO outage/recovery, and unchanged human gates. The local run completed both tests without skips, including both Chrome passes. The separately opt-in `RUN_DOCUMENT_MANAGER_DOCKER=1` non-root upload/download/restart test also passed and cleaned its test resources.
+
+These are local fake-external results: no provider login, credential, GitHub mutation, plan publication, or automatic approval is used. Real Kimi Post-it Wall synthesis remains open in #70, and live GitHub publication remains separately authorized; neither is claimed by the E2E suite.
+
 ## 16. Current GitHub follow-up items
 
 - Issue #2: strengthen updater invalid-argument tests with updater-invocation evidence.

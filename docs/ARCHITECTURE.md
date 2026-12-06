@@ -65,8 +65,8 @@ The companion roadmap is implemented incrementally:
 
 1. **CR1:** host-synchronized, read-only GitHub Projects v2 Progress and Backlog views are implemented.
 2. **CR2:** safe exact-run agent workspaces add manual linking, an Agents view, and provider-correct dialogue states after CAO safety/privacy prerequisites.
-3. **CR3:** bounded observations and trustworthy sprint history remain future work.
-4. **CR4:** agent and delivery statistics remain future work.
+3. **CR3:** bounded observations and trustworthy sprint history are implemented with explicit retention/purge.
+4. **CR4:** agent and delivery statistics are implemented with exact-run and coverage evidence.
 5. **E2E:** final recovery, security, accessibility, updater, and retention acceptance.
 
 CR1 uses host-run sync so its read credential stays outside the agent container. `GET /api/delivery` reads only the last complete local snapshot and never triggers a GitHub request. No new orchestrator, database service, frontend framework, or cross-repository fleet is added.

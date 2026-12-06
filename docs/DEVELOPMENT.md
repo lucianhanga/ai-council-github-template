@@ -71,6 +71,14 @@ npm ci --ignore-scripts --dry-run --no-audit --no-fund
 
 Browser changes require real browser evidence for responsive behavior, keyboard/focus, text-only untrusted content, error/stale states, and existing follow-up behavior. Manual checks must record commands and observed results; do not describe them as automated browser tests.
 
+For integrated issue #37 acceptance, run:
+
+```bash
+python3 -m unittest tests.test_e2e_acceptance -v
+```
+
+This spawns a disposable repository, seeds local evidence, exercises real dashboard APIs and Chrome before and after updater/restart, checks explicit retention and native publication preview, and verifies dirty/project-owned/runtime preservation. It uses fake CAO/GitHub boundaries: no provider login, credential, GitHub write, publication, or automatic approval is involved. Install/use rsync, Node.js, and Chrome so the scenario does not skip. The existing non-root document-manager Docker check remains separately opt-in with `RUN_DOCUMENT_MANAGER_DOCKER=1`.
+
 ## Updates and technical debt
 
 Template changes reach adopted projects through explicit preview/apply updates. Managed files update only when unmodified; conflicts preserve local customizations. Project configuration, generated product/architecture artifacts, workflow state, runtime observations, and credentials are project-owned.
