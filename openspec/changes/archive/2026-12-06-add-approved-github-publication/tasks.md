@@ -20,7 +20,7 @@
 ## 4. Acceptance and integration
 
 - [x] 4.1 Run the full quality gate, strict OpenSpec validation, and independent review; resolve verified findings and disclose whether a separately credentialed live-write smoke was possible.
-- [ ] 4.2 Commit, open, review, and merge the pull request linked to #17 after final GitHub checks pass.
+- [x] 4.2 Commit, open, review, and merge the pull request linked to #17 after final GitHub checks pass.
 
 ## Workflow follow-up
 
