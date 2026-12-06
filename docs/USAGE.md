@@ -62,7 +62,7 @@ Useful operations:
 ./ai-council destroy        # explicit confirmed deletion of auth/state volume
 ```
 
-The dashboard currently visualizes workflow stages, handoffs, gates, quality checks, and CAO terminals. There is no dashboard agent-launch form.
+The dashboard currently visualizes workflow stages, handoffs, gates, quality checks, and CAO terminals. Removed workflow entries are pruned without disturbing surviving expanded/focused nodes. Progress and Backlog polling updates polite status text only when it actually changes, avoiding repeated unchanged screen-reader announcements while preserving fresh errors/recovery. There is no dashboard agent-launch form.
 
 Before a follow-up, choose **Ask**, **Guide**, or **Answer a verified provider prompt**. The dashboard re-checks the exact terminal session incarnation and current status generation before sending. Processing, stale, unknown, and unsupported states are not forwarded. Answer requires native `waiting_user_answer` evidence on Claude Code or Codex; Kimi currently has no verified native answer state.
 
