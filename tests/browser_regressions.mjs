@@ -147,6 +147,41 @@ for (const link of state.delivery) {
 }
 console.log('PASS GitHub links open new tab with opener/referrer protection');
 
+await navigate('#progress');
+await sleep(4000);
+await evaluate(`(() => {
+  window.deliveryMutations = {delivery: 0, backlog: 0};
+  window.deliveryObservers = [
+    ['delivery', document.getElementById('delivery-status')],
+    ['backlog', document.getElementById('backlog-status')],
+  ].map(([key, node]) => {
+    const observer = new MutationObserver((records) => { window.deliveryMutations[key] += records.length; });
+    observer.observe(node, {childList: true, characterData: true, subtree: true});
+    return observer;
+  });
+})()`);
+await sleep(6500);
+state = await evaluate(`window.deliveryMutations`);
+assert.equal(state.delivery, 0);
+assert.equal(state.backlog, 0);
+await evaluate(`(() => {
+  window.deliveryOriginalFetch = window.fetch;
+  window.fetch = (input, options) => String(input).includes('/api/delivery')
+    ? Promise.reject(new Error('fresh acceptance outage'))
+    : window.deliveryOriginalFetch(input, options);
+})()`);
+await waitFor(`document.getElementById('delivery-status').textContent.includes('error')`, 'fresh delivery error');
+state = await evaluate(`({mutations: window.deliveryMutations, text: document.getElementById('delivery-status').textContent})`);
+assert.ok(state.mutations.delivery > 0);
+const failureMutations = state.mutations.delivery;
+await sleep(3800);
+assert.equal(await evaluate(`window.deliveryMutations.delivery`), failureMutations);
+await evaluate(`window.fetch = window.deliveryOriginalFetch`);
+await waitFor(`!document.getElementById('delivery-status').textContent.includes('error')`, 'delivery recovery announcement');
+assert.ok(await evaluate(`window.deliveryMutations.delivery`) > failureMutations);
+await evaluate(`window.deliveryObservers.forEach((observer) => observer.disconnect())`);
+console.log('PASS delivery live regions announce only meaningful transitions');
+
 await navigate('#review');
 state = await evaluate(`({
   navigation: [...document.querySelectorAll('[data-view]')].map((node) => node.dataset.view),
@@ -284,6 +319,44 @@ await send('Emulation.setDeviceMetricsOverride', {width: 375, height: 812, devic
 assert.equal(await evaluate(`document.documentElement.scrollWidth <= window.innerWidth`), true);
 await send('Emulation.clearDeviceMetricsOverride');
 console.log('PASS bootstrap status card');
+
+await evaluate(`(() => {
+  window.e2eOriginalFetch = window.fetch;
+  window.e2eWorkflow = {
+    stages: [
+      {id: 'D0', kind: 'discovery', status: 'done', owner: 'human', artifacts: [], dependsOn: []},
+      {id: 'D1', kind: 'architecture', status: 'in-progress', owner: 'council', artifacts: [], dependsOn: ['D0']},
+    ],
+    handoffs: [], gates: [], checks: [],
+  };
+  window.fetch = (input, options) => String(input).includes('/api/workflow')
+    ? Promise.resolve(new Response(JSON.stringify(window.e2eWorkflow), {status: 200, headers: {'Content-Type': 'application/json'}}))
+    : window.e2eOriginalFetch(input, options);
+})()`);
+await waitFor(`document.querySelectorAll('#workflow-stages .workflow-node').length === 2`, 'workflow polling fixtures');
+await evaluate(`(() => {
+  const d0 = document.querySelector('[data-workflow-key="stage-D0"]');
+  const d1 = document.querySelector('[data-workflow-key="stage-D1"]');
+  d0.open = true;
+  d1.open = true;
+  d0.querySelector('summary').focus();
+  window.e2eSurvivingNode = d0;
+  window.e2eWorkflow.stages = [window.e2eWorkflow.stages[0]];
+})()`);
+await waitFor(`document.querySelectorAll('#workflow-stages .workflow-node').length === 1`, 'workflow node removal');
+assert.equal(await evaluate(`document.querySelector('[data-workflow-key="stage-D0"]') === window.e2eSurvivingNode`), true);
+assert.equal(await evaluate(`window.e2eSurvivingNode.open`), true);
+assert.equal(await evaluate(`document.activeElement === window.e2eSurvivingNode.querySelector('summary')`), true);
+await evaluate(`window.e2eWorkflow.stages = [
+  window.e2eWorkflow.stages[0],
+  {id: 'D1', kind: 'architecture', status: 'in-progress', owner: 'council', artifacts: [], dependsOn: ['D0']},
+]`);
+await waitFor(`document.querySelectorAll('#workflow-stages .workflow-node').length === 2`, 'workflow node re-addition');
+assert.equal(await evaluate(`document.querySelector('[data-workflow-key="stage-D1"]').open`), false);
+assert.equal(await evaluate(`document.querySelector('[data-workflow-key="stage-D0"]') === window.e2eSurvivingNode`), true);
+assert.equal(await evaluate(`document.activeElement === window.e2eSurvivingNode.querySelector('summary')`), true);
+await evaluate(`window.fetch = window.e2eOriginalFetch`);
+console.log('PASS workflow pruning and surviving focus');
 
 await navigate('#plan');
 state = await evaluate(`({

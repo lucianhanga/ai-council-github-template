@@ -22,6 +22,10 @@ function byId(id) {
   return viewElements[id] || document.getElementById(id);
 }
 
+function setText(node, text) {
+  if (node.textContent !== text) node.textContent = text;
+}
+
 function element(tag, text = '', className = '') {
   const node = document.createElement(tag);
   node.textContent = text;
@@ -186,11 +190,11 @@ function renderBacklog(model) {
   const status = byId('backlog-status');
   if (!model.complete) {
     container.replaceChildren();
-    status.textContent = 'No complete delivery data. Run the host sync after configuration.';
+    setText(status, 'No complete delivery data. Run the host sync after configuration.');
     return;
   }
   const items = filteredItems(model);
-  status.textContent = `${items.length} eligible issue${items.length === 1 ? '' : 's'} in the current filter; ${model.freshness}`;
+  setText(status, `${items.length} eligible issue${items.length === 1 ? '' : 's'} in the current filter; ${model.freshness}`);
   const sections = [];
   for (const [key, label] of GROUPS) {
     const groupItems = items.filter((item) => item.group === key);
@@ -239,7 +243,7 @@ export function renderDelivery(model, elements = {}) {
   const focusedKey = document.activeElement?.dataset.deliveryFocus;
   const status = byId('delivery-status');
   const coverage = model.coverage || {};
-  status.textContent = `${model.freshness || 'unknown'} · ${model.complete ? 'Complete snapshot' : 'No complete snapshot'} · ${coverage.rawItems ?? 'unknown'} raw / ${coverage.eligible ?? 'unknown'} eligible`;
+  setText(status, `${model.freshness || 'unknown'} · ${model.complete ? 'Complete snapshot' : 'No complete snapshot'} · ${coverage.rawItems ?? 'unknown'} raw / ${coverage.eligible ?? 'unknown'} eligible`);
   const project = byId('delivery-project');
   const title = model.project?.title || 'GitHub project';
   const link = githubLink(model.project?.url, title, 'project');

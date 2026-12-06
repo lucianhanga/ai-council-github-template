@@ -364,6 +364,10 @@ function renderWorkflow(workflow) {
       ['Evidence', check.evidence],
     ]));
   }
+  const currentKeys = new Set(nodes.map((node) => node.dataset.workflowKey));
+  for (const key of state.workflowNodes.keys()) {
+    if (!currentKeys.has(key)) state.workflowNodes.delete(key);
+  }
   const current = Array.from(container.children);
   const active = document.activeElement;
   const focusedKey = active?.closest('.workflow-node')?.dataset.workflowKey;
