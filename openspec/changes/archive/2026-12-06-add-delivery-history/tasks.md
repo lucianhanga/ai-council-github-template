@@ -21,7 +21,7 @@
 
 - [x] 4.1 Add failing updater coverage and propagate only utility/browser/test files; verify observations, snapshots, runtime state, documents, and dirty worktrees survive.
 - [x] 4.2 Run the full quality gate, strict OpenSpec validation, and independent review; resolve verified findings and inspect the live chart/table.
-- [ ] 4.3 Commit, open, review, and merge the pull request linked to #35 after final GitHub checks pass.
+- [x] 4.3 Commit, open, review, and merge the pull request linked to #35 after final GitHub checks pass.
 
 ## Workflow follow-up
 
