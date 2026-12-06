@@ -21,9 +21,9 @@ Last updated: 2026-12-05.
 
 PR #55 and the archive are complete. The provider-unavailable smoke is honest failure evidence, not a successful real review; rerun with authenticated providers when available.
 
-### 2. Complete M3 publication separately
+### 2. M3 host publication is integrated
 
-The local Plan editor and preview are implemented with dependency validation, exact approval, and no GitHub writes. Actual publication requires a separate focused change, explicit write credential, duplicate detection, idempotent retry, and human-edit conflict handling. Do not reuse the read-only token.
+PR #58 adds approved host-run publication with separate write credentials, stable-key reconciliation, native relationships, optional project insertion, and recoverable journals. A separately provisioned token is still required for a real write smoke; no live-write success is claimed. Milestone modeling/publication remains separate and issue #17 stays open for that scope.
 
 CR1 deferred minors #41–#44 remain separate, lower-priority improvements.
 
