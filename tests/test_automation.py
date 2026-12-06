@@ -65,7 +65,7 @@ class AutomationSelectionTests(unittest.TestCase):
         config_path.write_text(json.dumps({'delivery': delivery_config()}))
         self.snapshot = {
             'schema': 1, 'project': {'id': 'PVT_test'}, 'repository': 'owner/name',
-            'observedAt': '2026-12-06T12:00:00Z', 'complete': True,
+            'observedAt': datetime.datetime.now(datetime.timezone.utc).isoformat().replace('+00:00', 'Z'), 'complete': True,
             'items': [snapshot_item(1, blockedBy=[{'number': 9, 'state': 'OPEN'}]), snapshot_item(2)],
             'iterations': [], 'coverage': {}, 'errors': [],
         }
@@ -120,6 +120,7 @@ class AutomationSelectionTests(unittest.TestCase):
                 with self.assertRaises(self.automation.AutomationError):
                     self.automation.select_next(self.root, now=NOW)
         self.snapshot['items'] = [snapshot_item(2)]
+        self.snapshot['observedAt'] = '2026-12-06T12:00:00Z'
         self.write_snapshot()
         with self.assertRaises(self.automation.AutomationError):
             self.automation.select_next(self.root, now=NOW + datetime.timedelta(hours=1))

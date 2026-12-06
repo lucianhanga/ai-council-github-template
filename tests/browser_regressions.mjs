@@ -277,6 +277,14 @@ assert.equal(await evaluate(`document.querySelector('#terminals .form-status').d
 assert.equal(await posts(), 2);
 console.log('PASS reconciliation gates retry until explicitly acknowledged');
 
+await waitFor(`document.getElementById('bootstrap-status')?.textContent.includes('synthesis')`, 'bootstrap status card');
+assert.match(await evaluate(`document.getElementById('bootstrap-status').textContent`), /running/);
+assert.doesNotMatch(await evaluate(`document.getElementById('bootstrap-card').textContent`), /Hidden product description/);
+await send('Emulation.setDeviceMetricsOverride', {width: 375, height: 812, deviceScaleFactor: 1, mobile: true});
+assert.equal(await evaluate(`document.documentElement.scrollWidth <= window.innerWidth`), true);
+await send('Emulation.clearDeviceMetricsOverride');
+console.log('PASS bootstrap status card');
+
 await navigate('#plan');
 state = await evaluate(`({
   navigation: [...document.querySelectorAll('[data-view]')].map((node) => node.dataset.view),
@@ -571,6 +579,18 @@ assert.match(await evaluate(`document.getElementById('agents-status').textConten
 await evaluate(`window.fetch = window.planOriginalFetch`);
 await waitFor(`!document.getElementById('plan-status').textContent.includes('unavailable')`, 'planning recovery');
 console.log('PASS planning polling isolation');
+
+await evaluate(`(() => {
+  window.bootstrapOriginalFetch = window.fetch;
+  window.fetch = (input, options) => String(input) === '/api/bootstrap'
+    ? Promise.reject(new Error('forced bootstrap outage'))
+    : window.bootstrapOriginalFetch(input, options);
+})()`);
+await waitFor(`document.getElementById('bootstrap-status').textContent.includes('unavailable')`, 'bootstrap outage');
+assert.match(await evaluate(`document.getElementById('agents-status').textContent`), /current/);
+await evaluate(`window.fetch = window.bootstrapOriginalFetch`);
+await waitFor(`document.getElementById('bootstrap-status').textContent.includes('synthesis')`, 'bootstrap recovery');
+console.log('PASS bootstrap polling isolation');
 
 await navigate('#history');
 await waitFor(`document.querySelectorAll('#history-table tbody tr').length === 2`, 'history table');

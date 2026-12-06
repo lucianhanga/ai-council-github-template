@@ -172,6 +172,31 @@ Samples retain only run IDs, health status, repository, and timestamp. Repeated 
 
 Statistics reads use CAO loopback and project-owned records without GitHub writes or runtime mutation. All metrics have textual labels, and parallelism SVG has an equivalent table.
 
+## Bootstrap a product automatically
+
+Use one resumable command for discovery, architecture, independent Claude/Codex review, and Kimi synthesis:
+
+```bash
+./ai-council bootstrap run \
+  --name "Post-it Wall" \
+  --description "A small local browser wall for creating, moving, recoloring, and deleting short notes"
+./ai-council bootstrap status
+```
+
+New runs from `main` use an isolated task branch/worktree. The primary Workflow dashboard follows that active worktree and shows stage, review, session, approval, and bounded diagnostics. Kimi writes bounded artifacts; reviewers return structured findings. Claude and Codex run concurrently, and valid evidence is retained if the other provider fails.
+
+After synthesis, review the findings and approve the exact architecture and, for a new bootstrap, explicitly approve the vision:
+
+```bash
+./ai-council bootstrap approve \
+  --review <review-id> \
+  --approver <your-name> \
+  --rationale "Reviewed the synthesis and accept this exact architecture" \
+  --approve-vision
+```
+
+Approval unlocks one automatic planning pass that strictly validates generated OpenSpec artifacts and creates an editable local backlog. It does **not** approve the plan or publish GitHub objects. Use `./ai-council bootstrap resume` after provider/process failure; exact sessions and completed stages are reused. Provider logins must remain valid, and no bootstrap command auto-approves provider tools beyond CAO's own launch confirmation, commits on protected main, merges, or enables unrestricted access.
+
 ## Select and launch approved work
 
 After a complete fresh host `sync`, an exact human-approved plan, and successful publication, use:

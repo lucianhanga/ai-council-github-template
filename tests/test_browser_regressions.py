@@ -177,6 +177,12 @@ class BrowserRegressionTests(unittest.TestCase):
             stale_artifact.write_text('# historical\n\nChanged after review.\n')
             make_history_observations(project)
             make_statistics_observations(project)
+            from tools import council_bootstrap
+            bootstrap = council_bootstrap.new_state('Browser App', 'Hidden product description')
+            bootstrap['stage'] = 'synthesis'
+            bootstrap['status'] = 'running'
+            bootstrap['sessions']['synthesis'] = 'cao-browser-synthesis'
+            council_bootstrap.write_state(project, bootstrap)
             UpstreamHandler.state = {
                 'id': 'abc12345', 'status': 'completed', 'provider': 'kimi_cli',
                 'session_name': 'cao-demo', 'session_incarnation_id': 'inc-1',

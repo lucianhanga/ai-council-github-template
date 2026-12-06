@@ -351,6 +351,12 @@ The guarded API uses the existing loopback Host/Origin and independent action-to
 
 The example-local Dockerfile runs as non-root with an explicit `/data` volume and host-loopback publication. Host and container upload/list/download and restart persistence are covered by real tests. Real Chrome selects an actual file, downloads and compares its bytes, rejects an empty upload without losing existing documents, and checks focus/mobile layout. A newly spawned disposable repository with no remote or credential file passed the focused API/browser suite and explicit Docker acceptance. This remains a local personal-product example, not a production multi-user service; AI search is not implemented.
 
+### Automated product bootstrap
+
+`./ai-council bootstrap` provides resumable provider-backed inception through discovery, architecture, concurrent independent Claude/Codex review, and Kimi synthesis. Fixed built-in CAO profiles, bounded prompts/results, exact session/worktree identity, real Git worktrees, CR2 links, and M2 validators replace manual provider and evidence commands. Coordination state stays in the primary repository; the Workflow, Review, and Plan read models follow its registered task worktree. State excludes credentials, raw replies, and provider prompts.
+
+Synthesis pauses for identified-human exact vision/architecture approval. Approval unlocks bounded OpenSpec/backlog generation with strict validation and atomic M3 plan writes; neither architecture nor backlog completion approves GitHub publication. Existing artifacts, staged work, malformed state, edited OpenSpec files, wrong review baselines, and nonempty plans fail closed. Provider/output failures preserve exact resume sessions and completed reviewer evidence. A real Post-it Wall resume reached Kimi but its stored login was rejected, which is recorded as a provider-authentication limitation rather than a successful live synthesis claim.
+
 ### M5 thin launcher automation
 
 `./ai-council next` performs read-only selection from a complete fresh CR1 snapshot, exact current human plan approval, a complete matching M3 journal, and one focused OpenSpec change. Closed, blocked, parent, excluded, stale, or unmapped work is refused. `./ai-council implement owner/repository#N` prepares an isolated Kimi branch/worktree; `review` requires the exact implementation run and prepares a distinct Codex worktree at that implementation revision. `--change` resolves active-change ambiguity.
