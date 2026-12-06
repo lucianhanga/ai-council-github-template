@@ -172,6 +172,26 @@ Samples retain only run IDs, health status, repository, and timestamp. Repeated 
 
 Statistics reads use CAO loopback and project-owned records without GitHub writes or runtime mutation. All metrics have textual labels, and parallelism SVG has an equivalent table.
 
+## Select and launch approved work
+
+After a complete fresh host `sync`, an exact human-approved plan, and successful publication, use:
+
+```bash
+./ai-council next
+./ai-council implement owner/repository#42
+./ai-council review owner/repository#42
+```
+
+`next` is read-only: it selects the lowest-numbered open, unblocked, unscheduled leaf mapped by the complete current publication journal. Implementation creates a task-specific branch/worktree and launches Kimi through the existing CAO container. Review requires the exact implementation run and creates a distinct Codex worktree at the implementation revision. If multiple active OpenSpec changes exist, pass `--change <name>` explicitly.
+
+The launcher writes the existing CR2 record only after matching the terminal, session, incarnation, provider, role, and worktree. Repeating a command with that exact record returns `already-launched` without another terminal. Dirty worktrees are preserved and refuse new launch. A provider/process failure never reports success; if terminal creation may have occurred, reconcile the known session without another provider call:
+
+```bash
+./ai-council implement owner/repository#42 --session council-m5-42-implementer-<id> --reconcile
+```
+
+No command auto-approves provider tools, commits, creates a PR, merges, or writes GitHub. Provider availability is required for a real launch; a prepared worktree remains available after failure.
+
 ## Publish an approved plan from the host
 
 The Plan preview remains read-only. After entering a human approver and approving the current revision, copy the shown command or run:

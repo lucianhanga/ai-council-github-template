@@ -23,7 +23,7 @@ PR #55 and the archive are complete. The provider-unavailable smoke is honest fa
 
 ### 2. M3 is integrated and archived
 
-PR #58 adds approved host-run publication with separate write credentials, stable-key reconciliation, native relationships, optional project insertion, and recoverable journals. PR #64 completes milestone editing, assignment, ordered publication, human-edit/recreated-identity conflicts, and schema-compatible recovery. Issue #17 is closed. A separately provisioned token is still required for a real write smoke; no live-write success is claimed. With M4 merged in PR #66 and archived, M5 thin launcher automation and recovery is the next roadmap dependency.
+PR #58 adds approved host-run publication with separate write credentials, stable-key reconciliation, native relationships, optional project insertion, and recoverable journals. PR #64 completes milestone editing, assignment, ordered publication, human-edit/recreated-identity conflicts, and schema-compatible recovery. Issue #17 is closed. A separately provisioned token is still required for a real write smoke; no live-write success is claimed. With M4 merged in PR #66 and archived, M5 thin launcher automation is implemented and its disposable provider/recovery smoke and PR integration are the next steps.
 
 CR1 deferred minors #41–#44 remain separate, lower-priority improvements.
 

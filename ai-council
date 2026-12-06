@@ -46,6 +46,7 @@ MSG
     echo "Repo: $ROOT" ;;
   stop) dc stop ;;
   down) dc down ;;
+  next|implement|review) exec python3 "$ROOT/tools/council_automation.py" --root "$ROOT" "$@" ;;
   update)
     shift
     template=""
@@ -104,6 +105,9 @@ PY
   *)
     cat <<'MSG'
 Usage: ./ai-council up | shell | login | ui | ui-background | url | logs | doctor | stop | down | destroy
+       ./ai-council next [--change NAME]
+       ./ai-council implement ISSUE [--change NAME] [--session NAME --reconcile]
+       ./ai-council review ISSUE [--change NAME] [--session NAME --reconcile]
        ./ai-council update [TEMPLATE_PATH] [--apply]
 Each checkout gets an independently named Docker Compose project, network and persistent home volume.
 Do not mount your host Docker socket or another project directory into agent containers.
