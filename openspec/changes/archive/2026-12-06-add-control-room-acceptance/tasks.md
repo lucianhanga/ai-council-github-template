@@ -13,7 +13,7 @@
 ## 3. Integration
 
 - [x] 3.1 Run the full quality gate and strict OpenSpec validation, obtain independent review, and fix verified findings while keeping #70 separate.
-- [ ] 3.2 Commit, open, and merge the PR after GitHub checks pass; close #37 with the exact local E2E/Docker evidence and remaining external limitations, then remove merged branches/worktrees.
+- [x] 3.2 Commit, open, and merge the PR after GitHub checks pass; close #37 with the exact local E2E/Docker evidence and remaining external limitations, then remove merged branches/worktrees.
 
 ## Workflow follow-up
 
