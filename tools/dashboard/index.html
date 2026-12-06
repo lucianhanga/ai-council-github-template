@@ -76,6 +76,22 @@
         <p>Create and edit a small-product backlog, approve an exact revision, and preview publication. Nothing is written to GitHub.</p>
       </div>
       <p id="plan-status" class="status-line" role="status" aria-live="polite">Loading local plan…</p>
+      <section class="delivery-panel" aria-labelledby="milestones-title">
+        <h3 id="milestones-title">Milestones</h3>
+        <p>Group the walking skeleton into a release without giving the browser GitHub write access.</p>
+        <form id="milestone-create-form" class="plan-create-form" aria-labelledby="milestone-create-title">
+          <h4 id="milestone-create-title">Create milestone</h4>
+          <div class="plan-editor-grid">
+            <label for="milestone-create-key">Stable key</label><input id="milestone-create-key" name="key" data-field="key" required pattern="[A-Z][A-Z0-9]{0,15}-[0-9]{3}" placeholder="RELEASE-001" autocapitalize="none" spellcheck="false">
+            <label for="milestone-create-title-field">Title</label><input id="milestone-create-title-field" name="title" data-field="title" required maxlength="200">
+            <label for="milestone-create-due">Due date (optional)</label><input id="milestone-create-due" name="dueOn" data-field="dueOn" type="date">
+          </div>
+          <label for="milestone-create-description">Description</label><textarea id="milestone-create-description" name="description" data-field="description" rows="3" maxlength="4000"></textarea>
+          <button type="submit">Create milestone</button>
+          <span id="milestone-create-status" class="plan-form-status" role="status" aria-live="polite"></span>
+        </form>
+        <div id="milestone-items" class="plan-items milestone-items"></div>
+      </section>
       <div class="planning-layout">
         <section class="delivery-panel" aria-labelledby="plan-create-title">
           <h3 id="plan-create-title">Create work item</h3>
@@ -87,6 +103,7 @@
               <label>Priority<select name="priority" data-field="priority"><option value="low">low</option><option value="medium" selected>medium</option><option value="high">high</option><option value="urgent">urgent</option></select></label>
               <label>Parent<input name="parent" data-field="parent" spellcheck="false" placeholder="Optional parent key"></label>
               <label>Blocked by<input name="dependsOn" data-field="dependsOn" spellcheck="false" placeholder="DOC-001, DOC-002"></label>
+              <label for="plan-create-milestone">Milestone</label><select id="plan-create-milestone" name="milestone" data-field="milestone"><option value="">No milestone</option></select>
             </div>
             <label>Description / acceptance criteria<textarea name="description" data-field="description" rows="3" maxlength="4000"></textarea></label>
             <button type="submit">Create item</button>

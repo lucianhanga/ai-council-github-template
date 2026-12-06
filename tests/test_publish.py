@@ -15,6 +15,7 @@ from unittest import mock
 class FakeGitHub:
     def __init__(self):
         self.remote = []
+        self.milestones = []
         self.parents = set()
         self.blockers = set()
         self.project_items = set()
@@ -26,12 +27,28 @@ class FakeGitHub:
         self.null_project_content = False
         self.lost_relationship = False
         self.graphql_writes = 0
+        self.wrong_assignment = False
+        self.wrong_milestone = False
+        self.lost_milestone = False
 
-    def issue(self, number, title, body, state='open'):
+    def issue(self, number, title, body, state='open', milestone=None):
         return {
             'id': 1000 + number, 'node_id': f'node-{number}', 'number': number,
-            'title': title, 'body': body, 'state': state,
+            'title': title, 'body': body, 'state': state, 'milestone': milestone,
             'html_url': f'https://github.com/owner/name/issues/{number}',
+        }
+
+    def milestone(self, number, key, title='Walking skeleton', description=None, due_on='2026-12-31T00:00:00Z', state='open'):
+        marker = f'<!-- ai-council:key={key} -->'
+        return {
+            'id': 5000 + number, 'node_id': f'milestone-node-{number}', 'number': number,
+            'url': f'https://api.github.com/repos/owner/name/milestones/{number}',
+            'html_url': f'https://github.com/owner/name/milestone/{number}',
+            'labels_url': f'https://api.github.com/repos/owner/name/milestones/{number}/labels',
+            'title': title, 'description': f'First usable product slice\n\n{marker}' if description is None else description,
+            'creator': {'login': 'owner'}, 'open_issues': 0, 'closed_issues': 0,
+            'state': state, 'created_at': '2026-12-06T00:00:00Z', 'updated_at': '2026-12-06T00:00:00Z',
+            'due_on': due_on, 'closed_at': None,
         }
 
     @staticmethod
@@ -41,17 +58,37 @@ class FakeGitHub:
 
     def __call__(self, method, path, payload, token):
         self.calls.append((method, path, 'write' if token == 'write-token' else 'read'))
+        if method == 'GET' and path.startswith('/repos/owner/name/milestones?'):
+            return 200, self.page(self.milestones, path)
+        if method == 'POST' and path == '/repos/owner/name/milestones':
+            number = 10 + len(self.milestones)
+            milestone = self.milestone(number, 'created', title=payload['title'], description=payload['description'], due_on=payload.get('due_on'))
+            if self.wrong_milestone:
+                milestone['title'] = 'Wrong remote milestone'
+            self.milestones.append(milestone)
+            if self.lost_milestone:
+                self.lost_milestone = False
+                raise OSError('response lost after accepted milestone')
+            return 201, milestone
+        if method == 'PATCH' and path.startswith('/repos/owner/name/milestones/'):
+            number = int(path.rsplit('/', 1)[1])
+            milestone = next(value for value in self.milestones if value['number'] == number)
+            milestone.update(title=payload['title'], description=payload['description'], due_on=payload.get('due_on'))
+            return 200, milestone
         if method == 'GET' and path.startswith('/repos/owner/name/issues?'):
             return 200, self.page(self.remote, path)
         if method == 'POST' and path == '/repos/owner/name/issues':
             number = 50 + len(self.remote)
-            issue = self.issue(number, 'Wrong remote title' if self.wrong_create else payload['title'], payload['body'])
+            milestone_number = 999 if self.wrong_assignment else payload.get('milestone')
+            milestone = next((value for value in self.milestones if value['number'] == milestone_number), None)
+            issue = self.issue(number, 'Wrong remote title' if self.wrong_create else payload['title'], payload['body'], milestone=milestone)
             self.remote.append(issue)
             return 201, [] if self.nonobject_create else issue
         if method == 'PATCH' and path.startswith('/repos/owner/name/issues/'):
             number = int(path.rsplit('/', 1)[1])
             issue = next(issue for issue in self.remote if issue['number'] == number)
-            issue.update(title=payload['title'], body=payload['body'])
+            milestone = next((value for value in self.milestones if value['number'] == payload.get('milestone')), None)
+            issue.update(title=payload['title'], body=payload['body'], milestone=milestone)
             if self.lost_update:
                 self.lost_update = False
                 raise OSError('response lost after accepted update')
@@ -117,6 +154,19 @@ class PublicationTests(unittest.TestCase):
             plan = self.planning.create_item(self.root, item, plan['revision'])
         return self.planning.approve_plan(self.root, plan['revision'], 'human-owner')
 
+    def approved_milestone_plan(self):
+        plan = self.planning.load_plan(self.root)
+        plan = self.planning.create_milestone(self.root, {
+            'key': 'RELEASE-001', 'title': 'Walking skeleton',
+            'description': 'First usable product slice', 'dueOn': '2026-12-31', 'state': 'open',
+        }, plan['revision'])
+        for item in (
+            {'key': 'EPIC-001', 'title': 'Document manager', 'description': 'Product epic', 'kind': 'epic', 'priority': 'high', 'parent': '', 'dependsOn': [], 'milestone': 'RELEASE-001'},
+            {'key': 'FEATURE-001', 'title': 'Upload documents', 'description': 'Upload slice', 'kind': 'feature', 'priority': 'urgent', 'parent': 'EPIC-001', 'dependsOn': ['EPIC-001'], 'milestone': 'RELEASE-001'},
+        ):
+            plan = self.planning.create_item(self.root, item, plan['revision'])
+        return self.planning.approve_plan(self.root, plan['revision'], 'human-owner')
+
     def publish(self, revision, **changes):
         options = {
             'repository': 'owner/name', 'project_id': None,
@@ -124,6 +174,156 @@ class PublicationTests(unittest.TestCase):
         }
         options.update(changes)
         return self.publisher.publish_plan(self.root, True, revision, **options)
+
+    def test_milestones_publish_before_assigned_issues_and_retry_without_duplicates(self):
+        plan = self.approved_milestone_plan()
+        result = self.publish(plan['revision'])
+        self.assertEqual(result['status'], 'complete')
+        self.assertEqual(result['schema'], 2)
+        self.assertEqual(result['milestones']['RELEASE-001']['number'], 10)
+        self.assertEqual(result['items']['EPIC-001']['milestoneNumber'], 10)
+        self.assertEqual(self.fake.milestones[0]['due_on'], '2026-12-31T00:00:00Z')
+        self.assertTrue(all(issue['milestone']['number'] == 10 for issue in self.fake.remote))
+        writes = [call for call in self.fake.calls if call[0] != 'GET']
+        self.assertEqual(writes[0][1], '/repos/owner/name/milestones')
+        self.assertEqual(writes[1][1], '/repos/owner/name/issues')
+        self.publish(plan['revision'])
+        self.assertEqual(len(self.fake.milestones), 1)
+        self.assertEqual(len(self.fake.remote), 2)
+
+    def test_milestone_conflict_stops_all_remote_mutations(self):
+        plan = self.approved_milestone_plan()
+        exact = self.fake.milestone(90, 'RELEASE-001')
+        for change in (
+            {'title': 'Human edited'},
+            {'state': 'closed'},
+            {'due_on': '2027-01-01T00:00:00Z'},
+        ):
+            with self.subTest(change=change):
+                changed = dict(exact, **change)
+                self.fake.milestones = [changed]
+                self.fake.calls = []
+                with self.assertRaises(self.publisher.PublicationConflict):
+                    self.publish(plan['revision'])
+                self.assertFalse(any(call[0] != 'GET' for call in self.fake.calls))
+        self.fake.milestones = [exact, dict(exact, id=9999, number=91)]
+        self.fake.calls = []
+        with self.assertRaises(self.publisher.PublicationConflict):
+            self.publish(plan['revision'])
+        self.assertFalse(any(call[0] != 'GET' for call in self.fake.calls))
+
+    def test_milestone_read_paginates_and_reuses_exact_stable_key(self):
+        plan = self.approved_milestone_plan()
+        unrelated = [self.fake.milestone(number, f'OTHER-{number:03d}') for number in range(100)]
+        exact = self.fake.milestone(100, 'RELEASE-001')
+        self.fake.milestones = unrelated + [exact]
+        result = self.publish(plan['revision'])
+        self.assertEqual(result['milestones']['RELEASE-001']['number'], 100)
+        self.assertEqual(len([call for call in self.fake.calls if call[:2] == ('POST', '/repos/owner/name/milestones')]), 0)
+
+    def test_wrong_milestone_or_issue_assignment_is_not_success(self):
+        plan = self.approved_milestone_plan()
+        self.fake.wrong_milestone = True
+        with self.assertRaises(ValueError):
+            self.publish(plan['revision'])
+        self.assertEqual(self.fake.remote, [])
+        journal = json.loads((self.root / '.ai/council/runtime/publication.json').read_text())
+        self.assertNotEqual(journal['status'], 'complete')
+        self.fake.wrong_milestone = False
+        self.fake.milestones = []
+        self.fake.wrong_assignment = True
+        with self.assertRaises(ValueError):
+            self.publish(plan['revision'])
+        journal = json.loads((self.root / '.ai/council/runtime/publication.json').read_text())
+        self.assertNotEqual(journal['status'], 'complete')
+        self.assertEqual(self.fake.parents, set())
+        self.assertEqual(self.fake.blockers, set())
+
+    def test_lost_milestone_response_is_reconciled_without_duplicate(self):
+        plan = self.approved_milestone_plan()
+        self.fake.lost_milestone = True
+        with self.assertRaises(self.publisher.PublicationUncertain):
+            self.publish(plan['revision'])
+        self.assertEqual(len(self.fake.milestones), 1)
+        self.assertEqual(self.fake.remote, [])
+        result = self.publish(plan['revision'])
+        self.assertEqual(result['status'], 'complete')
+        self.assertEqual(len(self.fake.milestones), 1)
+        self.assertEqual(len(self.fake.remote), 2)
+
+    def test_later_revision_updates_milestone_and_removes_assignment(self):
+        plan = self.approved_milestone_plan()
+        first = self.publish(plan['revision'])
+        milestone = dict(self.planning.load_plan(self.root)['milestones'][0], title='MVP', dueOn='')
+        changed = self.planning.update_milestone(self.root, 'RELEASE-001', milestone, plan['revision'])
+        feature = dict(changed['items'][1], milestone='')
+        changed = self.planning.update_item(self.root, 'FEATURE-001', feature, changed['revision'])
+        approved = self.planning.approve_plan(self.root, changed['revision'], 'human-owner')
+        second = self.publish(approved['revision'])
+        self.assertEqual(second['status'], 'complete')
+        self.assertEqual(self.fake.milestones[0]['title'], 'MVP')
+        self.assertIsNone(self.fake.milestones[0]['due_on'])
+        self.assertIsNone(self.fake.remote[1]['milestone'])
+        self.assertEqual(second['previousRevision'], first['revision'])
+        archived = self.root / '.ai/council/runtime/publication-history' / f"{first['revision']}.json"
+        self.assertTrue(archived.is_file())
+
+    def test_schema_one_journal_history_can_publish_normalized_milestone_revision(self):
+        plan = self.approved_plan()
+        first = self.publish(plan['revision'])
+        path = self.root / '.ai/council/runtime/publication.json'
+        legacy = json.loads(path.read_text())
+        legacy['schema'] = 1
+        del legacy['milestones']
+        for identity in legacy['items'].values():
+            del identity['milestoneNumber']
+        path.write_text(json.dumps(legacy))
+        current = self.planning.load_plan(self.root)
+        current = self.planning.create_milestone(self.root, {
+            'key': 'RELEASE-001', 'title': 'Walking skeleton', 'description': 'First usable product slice',
+            'dueOn': '2026-12-31', 'state': 'open',
+        }, current['revision'])
+        item = dict(current['items'][0], milestone='RELEASE-001')
+        current = self.planning.update_item(self.root, 'EPIC-001', item, current['revision'])
+        current = self.planning.approve_plan(self.root, current['revision'], 'human-owner')
+        second = self.publish(current['revision'])
+        self.assertEqual(second['schema'], 2)
+        self.assertEqual(second['previousRevision'], first['revision'])
+        self.assertEqual(second['items']['EPIC-001']['milestoneNumber'], 10)
+
+    def test_malformed_milestone_description_stops_before_mutation(self):
+        plan = self.approved_milestone_plan()
+        malformed = self.fake.milestone(90, 'OTHER-001')
+        malformed['description'] = 0
+        self.fake.milestones = [malformed]
+        with self.assertRaises(ValueError):
+            self.publish(plan['revision'])
+        self.assertFalse(any(call[0] != 'GET' for call in self.fake.calls))
+
+    def test_recreated_issue_identity_conflicts_on_later_revision(self):
+        plan = self.approved_plan()
+        self.publish(plan['revision'])
+        item = dict(self.planning.load_plan(self.root)['items'][0], title='Later title')
+        changed = self.planning.update_item(self.root, 'EPIC-001', item, plan['revision'])
+        changed = self.planning.approve_plan(self.root, changed['revision'], 'human-owner')
+        original = self.fake.remote[0]
+        self.fake.remote[0] = self.fake.issue(80, original['title'], original['body'])
+        self.fake.calls = []
+        with self.assertRaises(self.publisher.PublicationConflict):
+            self.publish(changed['revision'])
+        self.assertFalse(any(call[0] != 'GET' for call in self.fake.calls))
+
+    def test_recreated_milestone_identity_conflicts_on_later_revision(self):
+        plan = self.approved_milestone_plan()
+        self.publish(plan['revision'])
+        milestone = dict(self.planning.load_plan(self.root)['milestones'][0], title='Later milestone')
+        changed = self.planning.update_milestone(self.root, 'RELEASE-001', milestone, plan['revision'])
+        changed = self.planning.approve_plan(self.root, changed['revision'], 'human-owner')
+        self.fake.milestones[0] = self.fake.milestone(90, 'RELEASE-001')
+        self.fake.calls = []
+        with self.assertRaises(self.publisher.PublicationConflict):
+            self.publish(changed['revision'])
+        self.assertFalse(any(call[0] != 'GET' for call in self.fake.calls))
 
     def test_default_is_preview_without_credentials_or_network(self):
         plan = self.approved_plan()

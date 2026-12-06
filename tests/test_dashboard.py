@@ -508,6 +508,80 @@ class DashboardTests(unittest.TestCase):
         item.update(changes)
         return item
 
+    @staticmethod
+    def plan_milestone(key='RELEASE-001', **changes):
+        milestone = {
+            'key': key, 'title': 'Walking skeleton',
+            'description': 'First usable slice', 'dueOn': '2026-12-31', 'state': 'open',
+        }
+        milestone.update(changes)
+        return milestone
+
+    def test_plan_milestone_routes_support_guarded_crud_assignment_and_preview(self):
+        empty = self.plan_request('GET', '/api/plan')[1]
+        status, created = self.plan_request('POST', '/api/plan/milestones', {
+            'baseRevision': empty['revision'], 'milestone': self.plan_milestone(),
+        })
+        self.assertEqual(status, 200, created)
+        self.assertEqual(created['milestones'], [self.plan_milestone()])
+        status, updated = self.plan_request('PATCH', '/api/plan/milestones/RELEASE-001', {
+            'baseRevision': created['revision'], 'milestone': self.plan_milestone(title='MVP'),
+        })
+        self.assertEqual(status, 200, updated)
+        status, assigned = self.plan_request('POST', '/api/plan/items', {
+            'baseRevision': updated['revision'], 'item': self.plan_item(milestone='RELEASE-001'),
+        })
+        self.assertEqual(status, 200, assigned)
+        self.assertEqual(assigned['items'][0]['milestone'], 'RELEASE-001')
+        status, refused = self.plan_request('DELETE', '/api/plan/milestones/RELEASE-001', {
+            'baseRevision': assigned['revision'],
+        })
+        self.assertEqual(status, 422)
+        status, preview = self.plan_request('GET', '/api/plan/preview')
+        self.assertEqual(status, 200)
+        self.assertEqual([operation['action'] for operation in preview['operations'][:2]], ['create-milestone', 'create-issue'])
+        self.assertEqual(preview['operations'][1]['milestone'], 'RELEASE-001')
+        removed_item = self.plan_request('DELETE', '/api/plan/items/DOC-001', {
+            'baseRevision': assigned['revision'],
+        })[1]
+        status, removed = self.plan_request('DELETE', '/api/plan/milestones/RELEASE-001', {
+            'baseRevision': removed_item['revision'],
+        })
+        self.assertEqual(status, 200, removed)
+        self.assertEqual(removed['milestones'], [])
+
+    def test_plan_milestone_routes_enforce_authority_revision_and_exact_content(self):
+        empty = self.plan_request('GET', '/api/plan')[1]
+        created = self.plan_request('POST', '/api/plan/milestones', {
+            'baseRevision': empty['revision'], 'milestone': self.plan_milestone(),
+        })[1]
+        path = self.workflow_root / '.ai/council/runtime/planning.json'
+        before = path.read_bytes()
+        payload = {'baseRevision': created['revision'], 'milestone': self.plan_milestone(title='Changed')}
+        for headers in ({'Origin': 'https://example.com'}, {'X-Council-Token': 'wrong'}, {'Host': 'example.com'}):
+            status, _ = self.plan_request('PATCH', '/api/plan/milestones/RELEASE-001', payload, headers)
+            self.assertEqual(status, 403)
+            self.assertEqual(path.read_bytes(), before)
+        stale = dict(payload, baseRevision='0' * 64)
+        self.assertEqual(self.plan_request('PATCH', '/api/plan/milestones/RELEASE-001', stale)[0], 409)
+        invalid_cases = (
+            {'baseRevision': created['revision']},
+            dict(payload, extra='no'),
+            {'baseRevision': created['revision'], 'milestone': self.plan_milestone(dueOn='not-a-date')},
+            {'baseRevision': created['revision'], 'milestone': self.plan_milestone(state='closed')},
+        )
+        for invalid in invalid_cases:
+            self.assertEqual(self.plan_request('PATCH', '/api/plan/milestones/RELEASE-001', invalid)[0], 422)
+            self.assertEqual(path.read_bytes(), before)
+        for method, route in (
+            ('POST', '/api/plan/milestones/RELEASE-001'),
+            ('PATCH', '/api/plan/milestones/not-a-key'),
+            ('DELETE', '/api/plan/milestones/not-a-key'),
+            ('GET', '/api/plan/milestones'),
+        ):
+            self.assertIn(self.plan_request(method, route, {})[0], (404, 405))
+        self.assertEqual(path.read_bytes(), before)
+
     def test_plan_routes_support_guarded_crud_approval_and_no_write_preview(self):
         status, empty = self.plan_request('GET', '/api/plan')
         self.assertEqual(status, 200)

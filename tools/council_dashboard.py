@@ -18,7 +18,8 @@ from tools.council_history import load_history
 from tools.council_statistics import derive_statistics, load_parallelism, read_current_terminals
 from tools.council_planning import (
     KEY as PLAN_KEY, PlanningError, RevisionConflict, approve_plan, create_item,
-    delete_item, empty_plan, load_plan, preview_plan, update_item,
+    create_milestone, delete_item, delete_milestone, empty_plan, load_plan,
+    preview_plan, update_item, update_milestone,
 )
 from tools.council_workflow import ManifestTooLargeError, load_manifest, safe_path, validate_manifest
 
@@ -130,6 +131,9 @@ class DashboardServer:
                 if self.path == '/api/plan/items':
                     dashboard._mutate_plan(self, 'create')
                     return
+                if self.path == '/api/plan/milestones':
+                    dashboard._mutate_plan(self, 'milestone-create')
+                    return
                 if self.path == '/api/plan/approve':
                     dashboard._mutate_plan(self, 'approve')
                     return
@@ -173,6 +177,13 @@ class DashboardServer:
                     else:
                         dashboard._send_json(self, 404, {'error': 'not found'})
                     return
+                if self.path.startswith('/api/plan/milestones/'):
+                    key = self.path.removeprefix('/api/plan/milestones/')
+                    if PLAN_KEY.fullmatch(key):
+                        dashboard._mutate_plan(self, 'milestone-delete', key)
+                    else:
+                        dashboard._send_json(self, 404, {'error': 'not found'})
+                    return
                 dashboard._send_json(self, 405, {'error': 'method not allowed'})
 
             def do_PUT(self):
@@ -185,6 +196,13 @@ class DashboardServer:
                     key = self.path.removeprefix('/api/plan/items/')
                     if PLAN_KEY.fullmatch(key):
                         dashboard._mutate_plan(self, 'update', key)
+                    else:
+                        dashboard._send_json(self, 404, {'error': 'not found'})
+                    return
+                if self.path.startswith('/api/plan/milestones/'):
+                    key = self.path.removeprefix('/api/plan/milestones/')
+                    if PLAN_KEY.fullmatch(key):
+                        dashboard._mutate_plan(self, 'milestone-update', key)
                     else:
                         dashboard._send_json(self, 404, {'error': 'not found'})
                     return
@@ -324,6 +342,9 @@ class DashboardServer:
                 'create': {'baseRevision', 'item'},
                 'update': {'baseRevision', 'item'},
                 'delete': {'baseRevision'},
+                'milestone-create': {'baseRevision', 'milestone'},
+                'milestone-update': {'baseRevision', 'milestone'},
+                'milestone-delete': {'baseRevision'},
                 'approve': {'baseRevision', 'approver'},
             }[action]
             if set(payload) != expected:
@@ -334,6 +355,12 @@ class DashboardServer:
                 model = update_item(self.project_root, key, payload['item'], payload['baseRevision'])
             elif action == 'delete':
                 model = delete_item(self.project_root, key, payload['baseRevision'])
+            elif action == 'milestone-create':
+                model = create_milestone(self.project_root, payload['milestone'], payload['baseRevision'])
+            elif action == 'milestone-update':
+                model = update_milestone(self.project_root, key, payload['milestone'], payload['baseRevision'])
+            elif action == 'milestone-delete':
+                model = delete_milestone(self.project_root, key, payload['baseRevision'])
             else:
                 model = approve_plan(self.project_root, payload['baseRevision'], payload['approver'])
             self._send_json(handler, 200, model)
