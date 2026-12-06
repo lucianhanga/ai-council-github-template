@@ -20,7 +20,7 @@
 
 - [x] 4.1 Add failing updater coverage and propagate only statistics utility/browser/test files; verify all project-owned runtime state and dirty worktrees survive.
 - [x] 4.2 Run the full quality gate, strict OpenSpec validation, and independent review; fix verified findings and inspect the final Statistics view.
-- [ ] 4.3 Commit, open, review, and merge the pull request linked to #36 after final GitHub checks pass.
+- [x] 4.3 Commit, open, review, and merge the pull request linked to #36 after final GitHub checks pass.
 
 ## Workflow follow-up
 
