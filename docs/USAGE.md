@@ -379,7 +379,10 @@ Use the actual project's configured command. For this template:
 ```bash
 bash .ai/scripts/quality-gate.sh
 openspec validate --all --strict
+python3 -m unittest tests.test_e2e_acceptance -v
 ```
+
+The focused E2E scenario spawns a disposable repository and tests real APIs/Chrome across updater and restart, retention, native publication preview, accessibility, and human-gate preservation. It requires rsync, Node.js, and Chrome to avoid skips. CAO and GitHub snapshots are local fixtures: this is not live-provider or GitHub-write success and uses no credentials. Run the existing document-manager Docker acceptance separately with `RUN_DOCUMENT_MANAGER_DOCKER=1`.
 
 For a different stack, configure its own test/build command and CI setup. Do not weaken checks to obtain a green result.
 
