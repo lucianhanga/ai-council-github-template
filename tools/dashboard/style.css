@@ -160,6 +160,14 @@ footer { color: var(--muted); padding: 2rem 0; font-size: 0.9rem; }
 .plan-form-status { color: var(--muted); font-size: 0.9rem; overflow-wrap: anywhere; }
 #plan-preview-content { min-block-size: 4rem; }
 @media (max-width: 800px) { .planning-layout { grid-template-columns: 1fr; } }
+.history-controls { display: flex; flex-wrap: wrap; gap: 0.75rem; }
+.history-controls label { min-inline-size: min(100%, 14rem); }
+.history-chart { display: block; inline-size: 100%; min-block-size: 12rem; }
+.history-table-scroll { overflow-x: auto; }
+#history-table { inline-size: 100%; border-collapse: collapse; }
+#history-table caption { text-align: left; color: var(--muted); margin-block-end: 0.75rem; }
+#history-table th, #history-table td { padding: 0.65rem; text-align: left; border-block-end: 1px solid var(--border); }
+#history-table th { color: var(--mint); }
 @media (max-width: 480px) { .plan-editor-grid { grid-template-columns: 1fr; } }
 @media (pointer: coarse) {
   .dashboard-nav a, .project-link a, .issue-card a, .attention-list a, button, select, summary { min-block-size: 44px; }

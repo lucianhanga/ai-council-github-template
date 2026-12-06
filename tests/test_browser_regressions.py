@@ -12,6 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from tools.council_dashboard import DashboardServer
 from tools.council_runs import exact_run_id, write_record
 from tools.council_review import assign_reviewer, record_reviewer, start_review
+from tools.council_history import capture_snapshot
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -120,6 +121,27 @@ def make_browser_review(project, name, failed=False):
     return review, artifact
 
 
+def make_history_observations(project):
+    snapshots = [
+        ('2026-01-01T09:00:00Z', [
+            {'itemId': 'item-a', 'status': 'todo', 'iterationId': 'iter-1', 'estimate': 2},
+            {'itemId': 'item-b', 'status': 'done', 'iterationId': 'iter-1', 'estimate': 3},
+        ]),
+        ('2026-01-02T09:00:00Z', [
+            {'itemId': 'item-a', 'status': 'done', 'iterationId': 'iter-1', 'estimate': 2},
+            {'itemId': 'item-b', 'status': 'todo', 'iterationId': 'iter-1', 'estimate': 3},
+            {'itemId': 'item-c', 'status': 'todo', 'iterationId': 'iter-1', 'estimate': 1},
+        ]),
+    ]
+    for observed_at, items in snapshots:
+        capture_snapshot(project, {
+            'schema': 1, 'project': {'id': 'PVT_test'}, 'repository': 'owner/name',
+            'observedAt': observed_at, 'complete': True, 'items': items,
+            'iterations': [{'id': 'iter-1', 'title': 'Sprint 1', 'startDate': '2026-01-01', 'duration': 14}],
+            'coverage': {}, 'errors': [],
+        })
+
+
 @unittest.skipUnless(shutil.which('node'), 'Node.js is required for browser regressions')
 class BrowserRegressionTests(unittest.TestCase):
     def test_dialogue_and_agents_regressions_in_real_chrome(self):
@@ -144,6 +166,7 @@ class BrowserRegressionTests(unittest.TestCase):
             make_browser_review(project, 'current', failed=True)
             _, stale_artifact = make_browser_review(project, 'historical')
             stale_artifact.write_text('# historical\n\nChanged after review.\n')
+            make_history_observations(project)
             UpstreamHandler.state = {
                 'id': 'abc12345', 'status': 'completed', 'provider': 'kimi_cli',
                 'session_name': 'cao-demo', 'session_incarnation_id': 'inc-1',
@@ -190,6 +213,8 @@ class BrowserRegressionTests(unittest.TestCase):
                 self.assertIn('PASS review polling isolation', result.stdout)
                 self.assertIn('PASS planning workspace', result.stdout)
                 self.assertIn('PASS planning polling isolation', result.stdout)
+                self.assertIn('PASS history workspace', result.stdout)
+                self.assertIn('PASS history polling isolation', result.stdout)
             finally:
                 process.terminate()
                 try:

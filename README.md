@@ -35,6 +35,7 @@ This is the target visual language for UI changes, not a claim that every depict
 - **M2 adds independent architecture reviews:** exact-revision Claude/Codex findings, Kimi synthesis, escalation, human decisions, and a Review view.
 - **M3 adds a local planning workspace:** create/edit/delete dependency-aware work items, approve exact revisions, and preview publication without browser GitHub writes.
 - **Approved host publication is available:** a separate write credential enables reconciled issue creation/update, native relationships, project insertion, and recoverable journals.
+- **CR3 adds delivery history:** explicit local observations feed accessible burndown/burn-up charts, progress tables, scope/reopen events, and honest baseline/gap coverage.
 - **Human approval remains mandatory** for specifications, publication, and PR integration.
 
 See [Next steps](docs/NEXT_STEPS.md) for the prioritized plan and [Current implementation](docs/CURRENT_IMPLEMENTATION.md) for verified behavior.

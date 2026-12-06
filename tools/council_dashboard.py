@@ -14,6 +14,7 @@ from tools.council_delivery import derive_delivery, load_delivery_config
 from tools.council_github import read_runtime_json
 from tools.council_runs import load_records
 from tools.council_review import load_reviews
+from tools.council_history import load_history
 from tools.council_planning import (
     KEY as PLAN_KEY, PlanningError, RevisionConflict, approve_plan, create_item,
     delete_item, empty_plan, load_plan, preview_plan, update_item,
@@ -84,7 +85,7 @@ class DashboardServer:
             def do_GET(self):
                 if not dashboard._valid_host(self):
                     return
-                if self.path in ('/', '/index.html', '/style.css', '/app.js', '/delivery.js', '/agents.js', '/review.js', '/planning.js'):
+                if self.path in ('/', '/index.html', '/style.css', '/app.js', '/delivery.js', '/agents.js', '/review.js', '/planning.js', '/history.js'):
                     dashboard._serve_static(self)
                 elif self.path == '/api/workflow':
                     dashboard._serve_workflow(self)
@@ -98,6 +99,8 @@ class DashboardServer:
                     dashboard._serve_plan(self)
                 elif self.path == '/api/plan/preview':
                     dashboard._serve_plan_preview(self)
+                elif self.path == '/api/history' or self.path.startswith('/api/history?'):
+                    dashboard._serve_history(self)
                 elif self.path == '/api/dashboard/config':
                     dashboard._send_json(self, 200, {
                         'actionToken': dashboard.action_token,
@@ -230,6 +233,25 @@ class DashboardServer:
             self._send_json(handler, 200, model)
         except (OSError, ValueError) as error:
             self._send_json(handler, 200, {'schema': 1, 'runs': [], 'errors': [str(error)[:200]]})
+
+    def _serve_history(self, handler):
+        parsed = urllib.parse.urlsplit(handler.path)
+        try:
+            parameters = urllib.parse.parse_qsl(parsed.query, keep_blank_values=True, strict_parsing=True)
+        except ValueError:
+            self._send_json(handler, 400, {'error': 'invalid history query'})
+            return
+        if len(parameters) > 1 or (parameters and parameters[0][0] != 'iteration') or (parameters and not parameters[0][1]):
+            self._send_json(handler, 400, {'error': 'history accepts only one nonempty iteration parameter'})
+            return
+        try:
+            model = load_history(self.project_root, parameters[0][1] if parameters else 'all')
+            if len(json.dumps(model).encode()) > MAX_UPSTREAM_BODY:
+                self._send_json(handler, 413, {'error': 'history response too large'})
+                return
+            self._send_json(handler, 200, model)
+        except (OSError, ValueError) as error:
+            self._send_json(handler, 200, {'schema': 1, 'series': [], 'events': [], 'errors': [str(error)[:500]]})
 
     def _serve_plan(self, handler):
         try:

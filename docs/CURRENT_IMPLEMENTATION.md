@@ -357,6 +357,12 @@ Only a fully paginated, error-free, identity-matched collection atomically repla
 
 Delivery polling has independent request/timer state. Workflow, CAO, and delivery failures remain visible without suppressing one another. Untrusted titles and diagnostics are text-only, and only validated `https://github.com/` links become clickable. Invalid configuration or unavailable data omits counts rather than substituting zeros.
 
+### Delivery history
+
+CR3 adds `tools/council_history.py` and a **History** view after Progress. Successful host sync and explicit `capture` create idempotent, locked, atomic 0600 observations containing only stable item IDs, status, iteration, estimates, counts, and timestamps. No titles, links, prompts, output, or credentials are retained. Capture is limited to 500 records; age over 90 days is identified, but only explicit `purge --before` deletes confined records.
+
+`GET /api/history` applies exact iteration query and response bounds without writes or network calls. The derived model exposes count-based burndown/burn-up, unique throughput, provisional velocity with explicit denominators, scope/reopen/iteration/estimate corrections, baseline/cutoff coverage, and time gaps. Missing baselines remain unknown and points require configured, complete numeric coverage. The native view provides described SVG charts, an equivalent accessible table, responsive keyboard controls, and independent polling/failure recovery.
+
 ### Follow-up safety
 
 TD-1 adds a server-side current-state check before every dashboard follow-up. The request must match the terminal's exact session incarnation and current status generation. Processing, unknown, exited, and otherwise unsafe states are refused without forwarding input. Ask/guide intents are accepted only for idle/completed terminals; answer intent requires an observed `waiting_user_answer` state on a provider verified to support it (currently Claude Code and Codex, not Kimi).
@@ -403,7 +409,7 @@ These are implemented limitations, not bugs to hide:
 6. **Session recovery is not guaranteed by the custom dashboard.** Worktrees persist, but active sessions may need to be recreated after a CAO restart.
 7. **Legacy runtime metadata may contain absolute container paths.** Do not clean legacy worktrees blindly from the host.
 8. **Delivery refresh is manual and host-run.** There is no daemon, browser refresh mutation, unattended scheduler, or in-container credential by default.
-9. **CR1 is current-state only.** It has no charts, historical observations, points sums, cross-repository aggregation, GitHub mutations, or inferred PR/OpenSpec correlation.
+9. **History starts only when captured.** Manual capture leaves explicit gaps; there is no automatic backfill, unattended scheduler, or claim that history is authoritative. Points require configured numeric coverage.
 10. **CR1 integration remains human-reviewed.** The separately authorized disposable GitHub smoke is complete; PR integration and archive remain separate decisions.
 
 ## 12. AI-agent operating rules
@@ -448,6 +454,7 @@ The following has been observed in the disposable smoke repository:
 - The authorized disposable GitHub smoke verified discover/check/sync, 13 raw and 8 eligible items, exact current-iteration counts, all exclusion classes, native dependencies, updater/restart preservation, and five live Chrome checks. Revoking the token produced `auth-error` without changing the last-complete snapshot SHA-256; the local token file was then removed.
 - CR2 Chrome checks cover exact current/past Agents identity, text-only hostile metadata, record diagnostics, focus, and 320px/coarse-pointer behavior, plus draft/submitting/refused/accepted/observed/uncertain dialogue states, unsupported Kimi answers, replacement-run refusal, and no automatic retry.
 - The disposable CR2 smoke linked a real CAO terminal/incarnation to issue #34, rejected a stale incarnation, and preserved the record through update/restart. Kimi provider initialization timed out and was recorded as failure, not a response; the real failed run appeared past/unavailable, refused follow-up with HTTP 409, and disclosed no smoke text or credential in controlled logs.
+- CR3 local fixture evidence passed explicit CLI capture, identical recapture, restart byte preservation, bounded read/model derivation, explicit expired-record purge, and live headless-Chrome chart/table rendering. No GitHub write or live provider claim is implied.
 - The M2 provider smoke launched Claude Code, Codex, and Kimi in explicit separate worktrees and retained their exact run records. Claude and Kimi initialization timed out; Codex reached its sign-in prompt without a response. The review records both reviewers as unavailable, synthesis as incomplete, and escalation as required, with no human resolution or retained raw output. Live headless Chrome rendered that failed council state without inventing findings or approval.
 
 ## 14. Example usage

@@ -50,7 +50,7 @@ Review `CONFLICT` output and commit the overlay on a feature branch. Existing ap
 
 Open the returned `http://127.0.0.1:<port>` URL. `ui` runs in the foreground; `ui-background` returns to the terminal. Cold CAO startup can take time. If a URL stops working, retrieve a fresh URL before debugging.
 
-GitHub project, issue, parent, dependency, and attention links open in a new tab with `noopener noreferrer`; the dashboard's own Workflow/Plan/Progress/Backlog/Agents/Review navigation stays in the current tab.
+GitHub project, issue, parent, dependency, and attention links open in a new tab with `noopener noreferrer`; the dashboard's own Workflow/Plan/Progress/History/Backlog/Agents/Review navigation stays in the current tab.
 
 Useful operations:
 
@@ -116,6 +116,24 @@ Open **Plan** in the dashboard. This is a persistent local preview, not a GitHub
 6. Select **Preview publication** to see dependency-ordered issue creation followed by parent and blocked-by operations. Preview works without approval and always reports `Publication: not-attempted`.
 
 Plans persist as `.ai/council/runtime/planning.json` with locked atomic writes and 0700/0600 permissions. Workflow remains the default view, and plan polling preserves dirty forms and other views during failures. This increment has no GitHub publish route and uses no GitHub credential; actual publication requires a separate approved change and write credential.
+
+## Review delivery history
+
+Every successful host `sync` also captures an idempotent local observation. Capture an existing complete snapshot explicitly with:
+
+```bash
+python3 tools/council_history.py capture
+```
+
+Open **History** to select an iteration and switch between Burndown and Burn-up. The SVG chart has a text description, and the table shows the same total/done/remaining counts. Scope additions/removals, completions, reopenings, iteration changes, and estimate corrections appear below. Throughput counts unique observed completions; velocity is provisional and uses only the frozen history cutoff. Missing baselines and time gaps are labeled, not filled with zero.
+
+History retains no issue titles, links, prompts, transcripts, or credentials. Points remain unavailable unless an estimate field is explicitly configured and every included item has numeric coverage. Capture stops at 500 records rather than deleting automatically. Records older than 90 days are identified as expired, but deletion is always explicit:
+
+```bash
+python3 tools/council_history.py purge --before 2026-01-01T00:00:00Z
+```
+
+Use a real UTC cutoff you intend; failed sync and dashboard reads never purge. History is observational, not GitHub authority. There is no scheduler or automatic backfill.
 
 ## Publish an approved plan from the host
 

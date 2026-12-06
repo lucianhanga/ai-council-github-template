@@ -1,6 +1,6 @@
 # Next steps
 
-Last updated: 2026-12-05.
+Last updated: 2026-12-06.
 
 ## Current position
 
@@ -9,7 +9,7 @@ Last updated: 2026-12-05.
 - The CR1 OpenSpec change is archived in [PR #46](https://github.com/lucianhanga/ai-council-github-template/pull/46); `delivery-visibility` is now a main capability spec.
 - CR2 safe exact-run workspaces merged in [PR #50](https://github.com/lucianhanga/ai-council-github-template/pull/50), adding the Agents view, manual run linking, provider-correct dialogue outcomes, and explicit uncertain-delivery reconciliation.
 - M2 independent architecture review merged in [PR #55](https://github.com/lucianhanga/ai-council-github-template/pull/55); its accepted capability spec is archived.
-- The M3 local dependency-planning preview merged in [PR #56](https://github.com/lucianhanga/ai-council-github-template/pull/56); its accepted capability spec is archived. GitHub publication remains a separate approved credential-gated change.
+- The M3 local dependency-planning preview merged in [PR #56](https://github.com/lucianhanga/ai-council-github-template/pull/56); its accepted capability spec is archived. Approved host publication is integrated in PR #58 and archived separately.
 - The dashboard's approved visual language is registered in `AGENTS.md`, the control-room design, and `docs/images/ai-council-ui-theme.svg`.
 - TD-1 [#27](https://github.com/lucianhanga/ai-council-github-template/issues/27) implements guarded follow-up delivery with exact run/state checks, provider-aware answers, and draft preservation.
 - TD-2 [#28](https://github.com/lucianhanga/ai-council-github-template/issues/28) separates dashboard action and CAO admin credentials; TD-3 [#29](https://github.com/lucianhanga/ai-council-github-template/issues/29) redacts follow-up text/credentials and restricts controlled logs to 0600.
@@ -29,7 +29,7 @@ CR1 deferred minors #41–#44 remain separate, lower-priority improvements.
 
 ## Later increments
 
-- CR3 starts after CR1 so real observations can begin accumulating.
+- CR3 delivery history is implemented on `feat/delivery-history` with private observations, charts/tables, retention, and explicit purge; integration follows final review.
 - CR2 defines the run record used by M5 and is integrated.
 - CR4 follows CR2 and CR3.
 - Final E2E follows M1–M5 and CR1–CR4.

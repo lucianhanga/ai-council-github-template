@@ -419,6 +419,14 @@ def sync(root, transport=None):
         attempt = {'schema': 1, 'state': 'error', 'observedAt': observed_at, 'errors': bounded_errors([str(error)])}
         write_runtime_json(root, 'last-attempt.json', attempt)
         return attempt
+    try:
+        from tools.council_history import capture_snapshot
+        capture_snapshot(root, snapshot)
+    except (OSError, ValueError) as error:
+        observed_at = datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z')
+        attempt = {'schema': 1, 'state': 'history-error', 'observedAt': observed_at, 'errors': bounded_errors([f'History capture failed: {error}'])}
+        write_runtime_json(root, 'last-attempt.json', attempt)
+        return attempt
     write_runtime_json(root, 'last-attempt.json', {
         'schema': 1,
         'state': 'fresh',
