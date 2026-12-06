@@ -261,6 +261,7 @@ function initializeControls() {
         lines.push(`${index + 1}. ${operation.action} ${operation.key}${target}`);
       }
       lines.push(`Publication: ${preview.publication}`);
+      lines.push(`Host command after current approval: python3 tools/council_publish.py --apply --revision ${preview.revision}`);
       output.textContent = lines.join('\n');
     } catch (error) {
       output.textContent = `Preview unavailable: ${error.message}`;

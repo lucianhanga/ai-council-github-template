@@ -1,0 +1,446 @@
+import importlib
+import importlib.util
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest import mock
+
+
+class FakeGitHub:
+    def __init__(self):
+        self.remote = []
+        self.parents = set()
+        self.blockers = set()
+        self.project_items = set()
+        self.calls = []
+        self.fail_path = None
+        self.wrong_create = False
+        self.nonobject_create = False
+        self.lost_update = False
+        self.null_project_content = False
+        self.lost_relationship = False
+        self.graphql_writes = 0
+
+    def issue(self, number, title, body, state='open'):
+        return {
+            'id': 1000 + number, 'node_id': f'node-{number}', 'number': number,
+            'title': title, 'body': body, 'state': state,
+            'html_url': f'https://github.com/owner/name/issues/{number}',
+        }
+
+    @staticmethod
+    def page(items, path):
+        page = int(__import__('re').search(r'[?&]page=(\d+)', path).group(1)) if 'page=' in path else 1
+        return items[(page - 1) * 100:page * 100]
+
+    def __call__(self, method, path, payload, token):
+        self.calls.append((method, path, 'write' if token == 'write-token' else 'read'))
+        if method == 'GET' and path.startswith('/repos/owner/name/issues?'):
+            return 200, self.page(self.remote, path)
+        if method == 'POST' and path == '/repos/owner/name/issues':
+            number = 50 + len(self.remote)
+            issue = self.issue(number, 'Wrong remote title' if self.wrong_create else payload['title'], payload['body'])
+            self.remote.append(issue)
+            return 201, [] if self.nonobject_create else issue
+        if method == 'PATCH' and path.startswith('/repos/owner/name/issues/'):
+            number = int(path.rsplit('/', 1)[1])
+            issue = next(issue for issue in self.remote if issue['number'] == number)
+            issue.update(title=payload['title'], body=payload['body'])
+            if self.lost_update:
+                self.lost_update = False
+                raise OSError('response lost after accepted update')
+            return 200, issue
+        if '/sub_issues' in path:
+            parent = int(path.split('/issues/')[1].split('/')[0])
+            parent_id = next(issue['id'] for issue in self.remote if issue['number'] == parent)
+            children = [issue for issue in self.remote if (parent_id, issue['id']) in self.parents]
+            if method == 'GET':
+                return 200, self.page(sorted(children, key=lambda issue: issue['id'], reverse=True), path)
+            if self.fail_path == path:
+                self.fail_path = None
+                raise OSError('injected interruption')
+            child = next(issue for issue in self.remote if issue['id'] == payload['sub_issue_id'])
+            self.parents.add((parent_id, child['id']))
+            return 201, child
+        if '/dependencies/blocked_by' in path:
+            number = int(path.split('/issues/')[1].split('/')[0])
+            issue_id = 1000 + number
+            blockers = [issue for issue in self.remote if (issue_id, issue['id']) in self.blockers]
+            if method == 'GET':
+                return 200, self.page(sorted(blockers, key=lambda issue: issue['id'], reverse=True), path)
+            if self.fail_path == path:
+                self.fail_path = None
+                raise OSError('injected interruption')
+            blocker = next(issue for issue in self.remote if issue['id'] == payload['issue_id'])
+            self.blockers.add((issue_id, blocker['id']))
+            if self.lost_relationship:
+                self.lost_relationship = False
+                raise OSError('response lost after accepted relationship')
+            return 201, blocker
+        if path == '/graphql':
+            if 'CouncilProjectMembership' in payload['query']:
+                nodes = [{'content': {'id': node_id}} for node_id in sorted(self.project_items)]
+                if self.null_project_content:
+                    nodes.insert(0, {'content': None})
+                return 200, {'data': {'node': {'items': {'pageInfo': {'hasNextPage': False, 'endCursor': None}, 'nodes': nodes}}}}
+            self.graphql_writes += 1
+            self.project_items.add(payload['variables']['contentId'])
+            if self.fail_path == '/graphql-lost':
+                self.fail_path = None
+                raise OSError('response lost after accepted project mutation')
+            return 200, {'data': {'addProjectV2ItemById': {'item': {'id': 'project-item'}}}}
+        raise AssertionError((method, path))
+
+
+class PublicationTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = pathlib.Path(self.tmp.name)
+        self.assertIsNotNone(importlib.util.find_spec('tools.council_publish'), 'publisher is missing')
+        self.publisher = importlib.import_module('tools.council_publish')
+        self.planning = importlib.import_module('tools.council_planning')
+        self.fake = FakeGitHub()
+
+    def approved_plan(self):
+        plan = load = self.planning.load_plan(self.root)
+        for item in (
+            {'key': 'EPIC-001', 'title': 'Document manager', 'description': 'Product epic', 'kind': 'epic', 'priority': 'high', 'parent': '', 'dependsOn': []},
+            {'key': 'FEATURE-001', 'title': 'Upload documents', 'description': 'Upload slice', 'kind': 'feature', 'priority': 'urgent', 'parent': 'EPIC-001', 'dependsOn': ['EPIC-001']},
+        ):
+            plan = self.planning.create_item(self.root, item, plan['revision'])
+        return self.planning.approve_plan(self.root, plan['revision'], 'human-owner')
+
+    def publish(self, revision, **changes):
+        options = {
+            'repository': 'owner/name', 'project_id': None,
+            'read_token': 'read-token', 'write_token': 'write-token', 'transport': self.fake,
+        }
+        options.update(changes)
+        return self.publisher.publish_plan(self.root, True, revision, **options)
+
+    def test_default_is_preview_without_credentials_or_network(self):
+        plan = self.approved_plan()
+        with mock.patch.object(self.publisher, 'read_write_token', side_effect=AssertionError('credential used')):
+            result = self.publisher.publish_plan(self.root, False, None, transport=self.fake)
+        self.assertEqual(result['publication'], 'not-attempted')
+        self.assertEqual(self.fake.calls, [])
+        self.assertEqual(result['revision'], plan['revision'])
+
+    def test_apply_requires_current_exact_human_approval_before_network(self):
+        plan = self.approved_plan()
+        for revision in (None, '0' * 64):
+            with self.subTest(revision=revision):
+                with self.assertRaises(ValueError):
+                    self.publish(revision)
+        self.assertEqual(self.fake.calls, [])
+        self.planning.update_item(self.root, 'EPIC-001', dict(self.planning.load_plan(self.root)['items'][0], title='Changed'), plan['revision'])
+        with self.assertRaises(ValueError):
+            self.publish(plan['revision'])
+        self.assertEqual(self.fake.calls, [])
+
+    def test_write_credential_must_be_separate_and_owner_only(self):
+        plan = self.approved_plan()
+        with self.assertRaises(ValueError):
+            self.publish(plan['revision'], write_token='read-token')
+        self.assertEqual(self.fake.calls, [])
+        path = self.root / 'write-token'
+        path.write_text('write-token\n')
+        path.chmod(0o644)
+        with self.assertRaises(ValueError):
+            self.publisher.read_write_token(path)
+        path.chmod(0o600)
+        self.assertEqual(self.publisher.read_write_token(path), 'write-token')
+        linked = self.root / 'linked-token'
+        linked.symlink_to(path)
+        with self.assertRaises(ValueError):
+            self.publisher.read_write_token(linked)
+
+    def test_redirects_and_unexpected_statuses_are_not_success(self):
+        plan = self.approved_plan()
+        for response in ((302, {}), (403, {'message': 'forbidden'}), (204, {})):
+            with self.subTest(response=response):
+                with mock.patch.object(self.publisher, 'http_transport', return_value=response):
+                    with self.assertRaises(ValueError):
+                        self.publisher.api_request('GET', '/repos/owner/name/issues?state=all&per_page=100&page=1', None, 'read-token')
+        with self.assertRaises(ValueError):
+            self.publisher.api_request('GET', 'https://example.com/secret', None, 'read-token')
+
+    def test_ordered_native_publication_and_project_insertion(self):
+        plan = self.approved_plan()
+        result = self.publish(plan['revision'], project_id='PVT_test')
+        self.assertEqual(result['status'], 'complete')
+        self.assertEqual([issue['title'] for issue in self.fake.remote], ['Document manager', 'Upload documents'])
+        epic, feature = self.fake.remote
+        self.assertIn((epic['id'], feature['id']), self.fake.parents)
+        self.assertIn((feature['id'], epic['id']), self.fake.blockers)
+        self.assertEqual(self.fake.project_items, {epic['node_id'], feature['node_id']})
+        self.assertTrue(all('ai-council:key=' in issue['body'] for issue in self.fake.remote))
+        self.assertTrue(all(call[2] == 'read' for call in self.fake.calls if call[0] == 'GET'))
+        journal = json.loads((self.root / '.ai/council/runtime/publication.json').read_text())
+        self.assertEqual(journal['status'], 'complete')
+        self.assertEqual(journal['revision'], plan['revision'])
+        self.assertNotIn('write-token', json.dumps(journal))
+        self.assertNotIn('Upload slice', json.dumps(journal))
+
+    def test_exact_existing_issue_is_idempotent_but_human_edit_or_closed_conflicts(self):
+        plan = self.approved_plan()
+        item = self.planning.load_plan(self.root)['items'][0]
+        expected_body = self.publisher.issue_body(item)
+        self.fake.remote = [self.fake.issue(80, item['title'], expected_body)]
+        first = self.publish(plan['revision'])
+        self.assertEqual(first['status'], 'complete')
+        self.assertEqual(len(self.fake.remote), 2)
+        create_count = len([call for call in self.fake.calls if call[:2] == ('POST', '/repos/owner/name/issues')])
+        second = self.publish(plan['revision'])
+        self.assertEqual(second['status'], 'complete')
+        self.assertEqual(len([call for call in self.fake.calls if call[:2] == ('POST', '/repos/owner/name/issues')]), create_count)
+        self.fake.remote[0]['title'] = 'Human edited title'
+        with self.assertRaises(self.publisher.PublicationConflict):
+            self.publish(plan['revision'])
+        self.fake.remote[0]['title'] = item['title']
+        self.fake.remote[0]['state'] = 'closed'
+        with self.assertRaises(self.publisher.PublicationConflict):
+            self.publish(plan['revision'])
+
+    def test_interrupted_relationship_retry_does_not_duplicate_or_claim_early_success(self):
+        plan = self.approved_plan()
+        self.fake.fail_path = '/repos/owner/name/issues/51/dependencies/blocked_by'
+        with self.assertRaises(self.publisher.PublicationUncertain):
+            self.publish(plan['revision'])
+        journal = json.loads((self.root / '.ai/council/runtime/publication.json').read_text())
+        self.assertEqual(journal['status'], 'uncertain')
+        self.assertEqual(len(self.fake.remote), 2)
+        result = self.publish(plan['revision'])
+        self.assertEqual(result['status'], 'complete')
+        self.assertEqual(len(self.fake.remote), 2)
+        creates = [call for call in self.fake.calls if call[:2] == ('POST', '/repos/owner/name/issues')]
+        self.assertEqual(len(creates), 2)
+
+    def test_configured_repository_without_project_is_supported(self):
+        plan = self.approved_plan()
+        with mock.patch.object(self.publisher, 'load_delivery_config', return_value={'repository': 'owner/name', 'project': None}):
+            result = self.publish(plan['revision'], repository=None)
+        self.assertEqual(result['status'], 'complete')
+
+    def test_concurrent_publication_runs_cannot_create_duplicates(self):
+        self.assertTrue(hasattr(self.publisher, 'publication_lock'), 'publication needs an interprocess lock')
+        plan = self.approved_plan()
+        class DelayedFake(FakeGitHub):
+            def __call__(self, method, path, payload, token):
+                response = super().__call__(method, path, payload, token)
+                if method == 'GET' and path.startswith('/repos/owner/name/issues?'):
+                    time.sleep(0.2)
+                return response
+
+        self.fake = DelayedFake()
+        barrier = threading.Barrier(3)
+        outcomes = []
+
+        def run():
+            barrier.wait()
+            try:
+                outcomes.append(self.publish(plan['revision']))
+            except Exception as error:
+                outcomes.append(error)
+
+        threads = [threading.Thread(target=run) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        barrier.wait()
+        for thread in threads:
+            thread.join(timeout=10)
+        self.assertTrue(all(not isinstance(outcome, Exception) for outcome in outcomes))
+        self.assertEqual(len(self.fake.remote), 2)
+
+    def test_publication_uses_one_approved_snapshot_when_plan_changes_during_read(self):
+        plan = self.approved_plan()
+        read_done = threading.Event()
+        resume = threading.Event()
+
+        class EditingFake(FakeGitHub):
+            def __call__(self, method, path, payload, token):
+                response = super().__call__(method, path, payload, token)
+                if method == 'GET' and path.startswith('/repos/owner/name/issues?') and not read_done.is_set():
+                    read_done.set()
+                    resume.wait(5)
+                return response
+
+        self.fake = EditingFake()
+        outcome = []
+        def run_publication():
+            try:
+                outcome.append(self.publish(plan['revision']))
+            except self.publisher.PublicationConflict as error:
+                outcome.append(error)
+        thread = threading.Thread(target=run_publication)
+        thread.start()
+        self.assertTrue(read_done.wait(5))
+        current = self.planning.load_plan(self.root)
+        item = dict(current['items'][1], dependsOn=[])
+        self.planning.update_item(self.root, 'FEATURE-001', item, current['revision'])
+        resume.set()
+        thread.join(timeout=10)
+        self.assertFalse(thread.is_alive())
+        self.assertTrue(self.fake.blockers, 'approved blocker disappeared after a concurrent plan edit')
+        self.assertIsInstance(outcome[0], self.publisher.PublicationConflict)
+        self.assertNotEqual(self.planning.load_plan(self.root)['approvalStatus'], 'approved')
+
+    def test_new_approved_revision_updates_unedited_issue_and_archives_prior_journal(self):
+        plan = self.approved_plan()
+        self.publish(plan['revision'])
+        current = self.planning.load_plan(self.root)
+        changed = self.planning.update_item(
+            self.root, 'EPIC-001', dict(current['items'][0], title='Renamed document manager'), current['revision'],
+        )
+        approved = self.planning.approve_plan(self.root, changed['revision'], 'human-owner')
+        result = self.publish(approved['revision'])
+        self.assertEqual(result['status'], 'complete')
+        self.assertEqual(self.fake.remote[0]['title'], 'Renamed document manager')
+        history = self.root / '.ai/council/runtime/publication-history' / f"{plan['revision']}.json"
+        self.assertTrue(history.is_file())
+        self.assertEqual(json.loads(history.read_text())['revision'], plan['revision'])
+
+    def test_remote_deletion_and_human_edit_cannot_leave_complete_journal(self):
+        plan = self.approved_plan()
+        self.publish(plan['revision'])
+        self.fake.remote = []
+        with self.assertRaises(self.publisher.PublicationConflict):
+            self.publish(plan['revision'])
+        journal = json.loads((self.root / '.ai/council/runtime/publication.json').read_text())
+        self.assertNotEqual(journal['status'], 'complete')
+        self.fake.remote = [self.fake.issue(80, 'Human edit', 'different')]
+        self.fake.remote[0]['body'] = self.publisher.issue_body(self.planning.load_plan(self.root)['items'][0])
+        self.fake.remote[0]['title'] = 'Human edited title'
+        with self.assertRaises(self.publisher.PublicationConflict):
+            self.publish(plan['revision'])
+        journal = json.loads((self.root / '.ai/council/runtime/publication.json').read_text())
+        self.assertEqual(journal['status'], 'conflict')
+
+    def test_lost_project_response_is_reconciled_before_retry(self):
+        plan = self.approved_plan()
+        self.fake.fail_path = '/graphql-lost'
+        with self.assertRaises(self.publisher.PublicationUncertain):
+            self.publish(plan['revision'], project_id='PVT_test')
+        result = self.publish(plan['revision'], project_id='PVT_test')
+        self.assertEqual(result['status'], 'complete')
+        self.assertEqual(self.fake.graphql_writes, 2)
+
+    def test_create_response_content_and_relationship_pagination_are_verified(self):
+        plan = self.approved_plan()
+        self.fake.wrong_create = True
+        with self.assertRaises(ValueError):
+            self.publish(plan['revision'])
+        journal = json.loads((self.root / '.ai/council/runtime/publication.json').read_text())
+        self.assertNotEqual(journal['status'], 'complete')
+
+    def test_page_two_relationship_is_reconciled_without_repeat_mutation(self):
+        plan = self.approved_plan()
+        self.fake.lost_relationship = True
+        with self.assertRaises(self.publisher.PublicationUncertain):
+            self.publish(plan['revision'])
+        feature = next(issue for issue in self.fake.remote if issue['title'] == 'Upload documents')
+        for index in range(100):
+            issue = self.fake.issue(1000 + index, f'Other {index}', '')
+            self.fake.remote.append(issue)
+            self.fake.blockers.add((feature['id'], issue['id']))
+        result = self.publish(plan['revision'])
+        self.assertEqual(result['status'], 'complete')
+        blocker_writes = [call for call in self.fake.calls if call[0] == 'POST' and '/dependencies/blocked_by' in call[1]]
+        self.assertEqual(len(blocker_writes), 1)
+
+    def test_same_credential_path_and_malformed_journal_are_refused(self):
+        plan = self.approved_plan()
+        with mock.patch.dict(os.environ, {
+            'AI_COUNCIL_GITHUB_TOKEN_FILE': str(self.root / 'same-token'),
+            'AI_COUNCIL_GITHUB_WRITE_TOKEN_FILE': str(self.root / 'same-token'),
+        }):
+            with self.assertRaises(ValueError):
+                self.publish(plan['revision'], read_token=None, write_token=None)
+        self.assertEqual(self.fake.calls, [])
+        self.publish(plan['revision'])
+        path = self.root / '.ai/council/runtime/publication.json'
+        journal = json.loads(path.read_text())
+        journal['items']['EPIC-001']['contentHash'] = []
+        path.write_text(json.dumps(journal))
+        with self.assertRaises(ValueError):
+            self.publish(plan['revision'])
+
+    def test_interrupted_later_revision_update_retries_using_archived_hashes(self):
+        plan = self.approved_plan()
+        self.publish(plan['revision'])
+        current = self.planning.load_plan(self.root)
+        changed = self.planning.update_item(self.root, 'EPIC-001', dict(current['items'][0], title='Retry renamed epic'), current['revision'])
+        approved = self.planning.approve_plan(self.root, changed['revision'], 'human-owner')
+        self.fake.lost_update = True
+        with self.assertRaises(self.publisher.PublicationUncertain):
+            self.publish(approved['revision'])
+        result = self.publish(approved['revision'])
+        self.assertEqual(result['status'], 'complete')
+        self.assertEqual(self.fake.remote[0]['title'], 'Retry renamed epic')
+
+    def test_two_overrides_cannot_bypass_configured_identity(self):
+        from tests.test_delivery import base_config
+        plan = self.approved_plan()
+        config_path = self.root / '.ai/council/project.json'
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        config_path.write_text(json.dumps({'delivery': base_config()}))
+        with self.assertRaises(self.publisher.PublicationConflict):
+            self.publish(plan['revision'], repository='other/repository', project_id='PVT_other')
+        self.assertEqual(self.fake.calls, [])
+
+    def test_null_project_content_and_nonobject_create_are_handled(self):
+        plan = self.approved_plan()
+        self.fake.null_project_content = True
+        result = self.publish(plan['revision'], project_id='PVT_test')
+        self.assertEqual(result['status'], 'complete')
+        self.fake.nonobject_create = True
+        current = self.planning.load_plan(self.root)
+        current = self.planning.create_item(self.root, {
+            'key': 'TASK-001', 'title': 'Additional task', 'description': '', 'kind': 'task', 'priority': 'low', 'parent': '', 'dependsOn': [],
+        }, current['revision'])
+        approved = self.planning.approve_plan(self.root, current['revision'], 'human-owner')
+        with self.assertRaises(self.publisher.PublicationUncertain):
+            self.publish(approved['revision'])
+        journal = json.loads((self.root / '.ai/council/runtime/publication.json').read_text())
+        self.assertNotEqual(journal['status'], 'complete')
+
+    def test_malformed_journal_types_have_bounded_validation_errors(self):
+        plan = self.approved_plan()
+        self.publish(plan['revision'])
+        path = self.root / '.ai/council/runtime/publication.json'
+        original = path.read_bytes()
+        for change in ('revision', 'operations'):
+            path.write_bytes(original)
+            journal = json.loads(path.read_text())
+            if change == 'revision':
+                journal['revision'] = []
+            else:
+                journal['completedOperations'] = [{}]
+            path.write_text(json.dumps(journal))
+            with self.subTest(change=change):
+                with self.assertRaises(ValueError):
+                    self.publish(plan['revision'])
+
+    def test_cli_dry_run_has_no_credential_requirement(self):
+        plan = self.approved_plan()
+        env = os.environ.copy()
+        env.pop('AI_COUNCIL_GITHUB_TOKEN_FILE', None)
+        env.pop('AI_COUNCIL_GITHUB_WRITE_TOKEN_FILE', None)
+        script = pathlib.Path(__file__).resolve().parents[1] / 'tools/council_publish.py'
+        result = subprocess.run([
+            sys.executable, str(script), '--root', str(self.root), '--repository', 'owner/name',
+        ], capture_output=True, text=True, env=env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(json.loads(result.stdout)['publication'], 'not-attempted')
+        self.assertEqual(self.fake.calls, [])
+
+
+if __name__ == '__main__':
+    unittest.main()

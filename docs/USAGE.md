@@ -117,6 +117,27 @@ Open **Plan** in the dashboard. This is a persistent local preview, not a GitHub
 
 Plans persist as `.ai/council/runtime/planning.json` with locked atomic writes and 0700/0600 permissions. Workflow remains the default view, and plan polling preserves dirty forms and other views during failures. This increment has no GitHub publish route and uses no GitHub credential; actual publication requires a separate approved change and write credential.
 
+## Publish an approved plan from the host
+
+The Plan preview remains read-only. After entering a human approver and approving the current revision, copy the shown command or run:
+
+```bash
+python3 tools/council_publish.py                         # preview only; no credentials/network
+python3 tools/council_publish.py --apply --revision <approved-revision>
+```
+
+Apply requires the repository configured in `.ai/council/project.json` (or an explicit `--repository owner/name`), the existing read token, and a **separate write token**. Provision a fine-grained token restricted to the target repository with Issues read/write and any optional Project write permission required by your configuration. Store it outside the repository as an owner-only 0600 file:
+
+```text
+~/.config/ai-council/github-write-token
+```
+
+Or set `AI_COUNCIL_GITHUB_WRITE_TOKEN_FILE` to its path. Never use the existing read-token file as the write credential, put either token in the browser, or paste tokens into the plan. The publisher checks that paths and values are distinct. Do not create a token with broader organization or repository access than the intended target.
+
+Publication reconciles all existing repository issues using a hidden stable-key marker. Exact open matches support retries; edited, closed, ambiguous, or unreadable matches stop as conflicts rather than being overwritten. A later approved revision archives the previous journal and can update an issue only while its remote content still matches the previously accepted content. Issues are created in dependency order, followed by native parent/sub-issue and blocked-by relationships and optional configured project insertion.
+
+`.ai/council/runtime/publication.json` records only repository, revision, issue identities, completed operations, and status. An uncertain response requires rereading/reconciliation before retrying. No automatic retry or remote rollback occurs. Remote content is checked immediately before an approved update, but GitHub issue PATCH has no documented atomic compare-and-swap; a concurrent human edit can still race the write and must be reviewed after publication. This increment does not create milestones or implement the target product.
+
 ## Start an independent architecture review
 
 Create or update the project-owned blueprint, then bind a review to its exact content hash:
