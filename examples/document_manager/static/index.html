@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Local documents</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <p class="eyebrow">LOCAL WALKING SKELETON</p>
+      <h1>Document manager</h1>
+      <p>Store and retrieve personal documents on this machine. No AI search or remote sharing.</p>
+    </header>
+    <section aria-labelledby="upload-title" class="panel">
+      <h2 id="upload-title">Upload a document</h2>
+      <form id="document-form" action="/api/documents" method="POST" aria-labelledby="upload-title">
+        <label for="document-input">Choose a file</label>
+        <p id="document-hint" class="hint">One nonempty file, up to 5 MiB.</p>
+        <input id="document-input" name="document" type="file" required aria-describedby="document-hint">
+        <button id="upload-button" type="submit">Upload</button>
+        <p id="document-status" role="status" aria-live="polite">Loading documents…</p>
+      </form>
+    </section>
+    <section aria-labelledby="library-title">
+      <h2 id="library-title">Your documents</h2>
+      <ul id="document-list" class="document-list"></ul>
+    </section>
+  </main>
+</body>
+</html>
