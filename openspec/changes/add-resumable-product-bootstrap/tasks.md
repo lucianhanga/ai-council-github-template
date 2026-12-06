@@ -23,7 +23,7 @@
 
 ## 5. Integration
 
-- [ ] 5.1 Commit, open, review, and merge the pull request after final GitHub checks pass; document remaining provider/approval limitations.
+- [x] 5.1 Commit, open, review, and merge the pull request after final GitHub checks pass; document remaining provider/approval limitations.
 
 ## Workflow follow-up
 
