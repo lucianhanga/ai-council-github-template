@@ -20,6 +20,7 @@ from tools.council_github import write_runtime_json
 from tools.council_runs import exact_run_id, write_record
 from tools.council_review import assign_reviewer, record_reviewer, start_review
 from tools.council_planning import create_item, load_plan
+from tools.council_history import capture_snapshot
 from tests.test_delivery import base_config
 
 
@@ -124,6 +125,9 @@ class DashboardTests(unittest.TestCase):
         plan = self.workflow_root / '.ai/council/runtime/planning.json'
         if plan.exists():
             plan.unlink()
+        history = self.workflow_root / '.ai/council/runtime/history'
+        if history.exists():
+            shutil.rmtree(history)
 
     @classmethod
     def tearDownClass(cls):
@@ -634,6 +638,52 @@ class DashboardTests(unittest.TestCase):
         self.assertIn('re-read', json.dumps(body).lower())
         self.assertEqual(path.read_bytes(), before)
 
+    def make_history(self):
+        for observed_at, status in (('2026-01-01T09:00:00Z', 'todo'), ('2026-01-02T09:00:00Z', 'done')):
+            capture_snapshot(self.workflow_root, {
+                'schema': 1, 'project': {'id': 'PVT_test'}, 'repository': 'owner/name',
+                'observedAt': observed_at, 'complete': True,
+                'items': [{'itemId': 'item-a', 'status': status, 'iterationId': 'iter-1', 'estimate': 2}],
+                'iterations': [{'id': 'iter-1', 'title': 'Sprint 1', 'startDate': '2026-01-01', 'duration': 14}],
+                'coverage': {}, 'errors': [],
+            })
+
+    def test_history_route_is_bounded_side_effect_free_and_query_scoped(self):
+        self.make_history()
+        directory = self.workflow_root / '.ai/council/runtime/history'
+        before = {path.name: path.read_bytes() for path in directory.iterdir()}
+        UpstreamHandler.get_paths = []
+        with unittest.mock.patch('tools.council_github.https_transport', side_effect=AssertionError('network used')) as transport:
+            status, body = self.request('/api/history')
+        self.assertEqual(status, 200, body)
+        model = json.loads(body)
+        self.assertEqual(model['metrics']['throughput'], 1)
+        self.assertEqual(model['series'][-1]['done'], 1)
+        self.assertEqual(model['iteration'], 'all')
+        self.assertEqual(UpstreamHandler.get_paths, [])
+        self.assertEqual(transport.call_count, 0)
+        self.assertEqual({path.name: path.read_bytes() for path in directory.iterdir()}, before)
+        status, selected = self.request('/api/history?iteration=iter-1')
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(selected)['iteration'], 'iter-1')
+        for query in ('?iteration=iter-1&iteration=all', '?unknown=value', '?iteration='):
+            with self.subTest(query=query):
+                self.assertEqual(self.request('/api/history' + query)[0], 400)
+        self.assertEqual(self.request('/api/history', {'Host': 'example.com'})[0], 403)
+        self.assertIn('series', json.loads(self.request('/api/history')[1]))
+
+    def test_history_route_preserves_valid_records_and_reports_invalid(self):
+        self.make_history()
+        directory = self.workflow_root / '.ai/council/runtime/history'
+        (directory / 'bad.json').write_text('{invalid')
+        status, body = self.request('/api/history')
+        self.assertEqual(status, 200)
+        payload = json.loads(body)
+        self.assertEqual(len(payload['series']), 2)
+        self.assertTrue(payload['errors'])
+        self.assertNotIn('item-a', json.dumps(payload.get('observations')))
+        self.assertLess(len(body), 1024 * 1024)
+
     def make_review(self, name='blueprint'):
         relative = f'docs/architecture/{name}.md'
         artifact = self.workflow_root / relative
@@ -775,7 +825,7 @@ class DashboardTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which('node'), 'Node.js is required for JavaScript syntax validation')
     def test_javascript_is_syntactically_valid(self):
-        for name in ('app.js', 'delivery.js', 'agents.js', 'review.js', 'planning.js'):
+        for name in ('app.js', 'delivery.js', 'agents.js', 'review.js', 'planning.js', 'history.js'):
             with self.subTest(script=name):
                 script = pathlib.Path(__file__).resolve().parents[1] / 'tools' / 'dashboard' / name
                 result = subprocess.run(['node', '--check', str(script)], capture_output=True, text=True)
@@ -797,6 +847,11 @@ class DashboardTests(unittest.TestCase):
         status, body = self.request('/agents.js')
         self.assertEqual(status, 200)
         self.assertIn(b'export function renderAgents', body)
+
+    def test_history_script_is_served(self):
+        status, body = self.request('/history.js')
+        self.assertEqual(status, 200)
+        self.assertIn(b'export function renderHistory', body)
 
     def test_planning_script_is_served(self):
         status, body = self.request('/planning.js')
@@ -833,6 +888,7 @@ class DashboardTests(unittest.TestCase):
             'workflow': '#workflow',
             'plan': '#plan',
             'progress': '#progress',
+            'history': '#history',
             'backlog': '#backlog',
             'agents': '#agents',
             'review': '#review',
@@ -842,6 +898,7 @@ class DashboardTests(unittest.TestCase):
             'workflow-view': False,
             'plan-view': True,
             'progress-view': True,
+            'history-view': True,
             'backlog-view': True,
             'agents-view': True,
             'review-view': True,

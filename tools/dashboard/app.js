@@ -2,6 +2,7 @@ import { renderDelivery, setDashboardView } from '/delivery.js';
 import { renderAgents } from '/agents.js';
 import { renderReviews } from '/review.js';
 import { renderPlan } from '/planning.js';
+import { renderHistory } from '/history.js';
 
 const state = {
   actionToken: '',
@@ -28,6 +29,10 @@ const state = {
   planTimer: null,
   planRequest: null,
   planMutation: 0,
+  historyModel: null,
+  historyTimer: null,
+  historyRequest: null,
+  historyIteration: 'all',
 };
 
 const byId = (id) => document.getElementById(id);
@@ -533,14 +538,49 @@ async function refreshPlan() {
   }
 }
 
+function selectHistoryIteration(value) {
+  state.historyIteration = value;
+  refreshHistory();
+}
+
+function applyHistoryModel(model) {
+  state.historyModel = model;
+  renderHistory(model, selectHistoryIteration, state.historyIteration);
+}
+
+async function refreshHistory() {
+  if (state.historyRequest) return;
+  state.historyRequest = new AbortController();
+  const status = byId('history-status');
+  const requestedIteration = state.historyIteration;
+  try {
+    const suffix = requestedIteration === 'all' ? '' : `?iteration=${encodeURIComponent(requestedIteration)}`;
+    const model = await fetchJSON(`/api/history${suffix}`, { signal: state.historyRequest.signal });
+    if (requestedIteration !== state.historyIteration) return;
+    applyHistoryModel(model);
+  } catch (error) {
+    if (error.name === 'AbortError') return;
+    const detail = error.details?.join('; ') || error.message;
+    renderHistory({
+      ...(state.historyModel || {series: [], events: []}),
+      errors: [...(state.historyModel?.errors || []), `Current history read failed: ${detail}`].slice(0, 8),
+    }, selectHistoryIteration, state.historyIteration);
+    status.textContent = `History data unavailable: ${detail}. Other views remain available.`;
+  } finally {
+    state.historyRequest = null;
+    if (requestedIteration !== state.historyIteration) refreshHistory();
+  }
+}
+
 function syncView() {
   const requested = window.location.hash.slice(1).split('?')[0];
-  if (['workflow', 'plan', 'progress', 'backlog', 'agents', 'review'].includes(requested)) state.view = requested;
+  if (['workflow', 'plan', 'progress', 'history', 'backlog', 'agents', 'review'].includes(requested)) state.view = requested;
   setDashboardView(state.view);
   if (state.deliveryModel) renderDelivery(state.deliveryModel);
   if (state.runsModel) renderAgents(state.runsModel, [...state.currentTerminals.values()], state.caoFresh);
   if (state.reviewsModel) renderReviews(state.reviewsModel);
   if (state.planModel) renderPlan(state.planModel, state.actionToken, applyPlanModel, notePlanMutation);
+  if (state.historyModel) applyHistoryModel(state.historyModel);
 }
 
 async function start() {
@@ -548,12 +588,13 @@ async function start() {
   window.addEventListener('hashchange', syncView);
   const config = await fetchJSON('/api/dashboard/config');
   state.actionToken = config.actionToken;
-  await Promise.all([refresh(), refreshDelivery(), refreshAgents(), refreshReviews(), refreshPlan()]);
+  await Promise.all([refresh(), refreshDelivery(), refreshAgents(), refreshReviews(), refreshPlan(), refreshHistory()]);
   state.timer = window.setInterval(refresh, 3000);
   state.deliveryTimer = window.setInterval(refreshDelivery, 3000);
   state.runsTimer = window.setInterval(refreshAgents, 3000);
   state.reviewsTimer = window.setInterval(refreshReviews, 3000);
   state.planTimer = window.setInterval(refreshPlan, 3000);
+  state.historyTimer = window.setInterval(refreshHistory, 3000);
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
       window.clearInterval(state.timer);
@@ -561,27 +602,32 @@ async function start() {
       window.clearInterval(state.runsTimer);
       window.clearInterval(state.reviewsTimer);
       window.clearInterval(state.planTimer);
+      window.clearInterval(state.historyTimer);
       state.timer = null;
       state.deliveryTimer = null;
       state.runsTimer = null;
       state.reviewsTimer = null;
       state.planTimer = null;
+      state.historyTimer = null;
       state.request?.abort();
       state.deliveryRequest?.abort();
       state.runsRequest?.abort();
       state.reviewsRequest?.abort();
       state.planRequest?.abort();
+      state.historyRequest?.abort();
     } else {
       refresh();
       refreshDelivery();
       refreshAgents();
       refreshReviews();
       refreshPlan();
+      refreshHistory();
       state.timer = window.setInterval(refresh, 3000);
       state.deliveryTimer = window.setInterval(refreshDelivery, 3000);
       state.runsTimer = window.setInterval(refreshAgents, 3000);
       state.reviewsTimer = window.setInterval(refreshReviews, 3000);
       state.planTimer = window.setInterval(refreshPlan, 3000);
+      state.historyTimer = window.setInterval(refreshHistory, 3000);
     }
   });
 }

@@ -71,6 +71,9 @@ async function waitFor(expression, description = expression) {
     initialized: document.getElementById('plan-create-form')?.dataset.initialized,
     cards: document.querySelectorAll('.plan-card').length,
     visibility: document.visibilityState,
+    history: document.getElementById('history-status')?.textContent,
+    historyErrors: document.getElementById('history-errors')?.textContent,
+    historyTable: document.getElementById('history-table')?.textContent,
   })`);
   throw new Error(`Timed out waiting for ${description}: ${JSON.stringify(diagnostic)}`);
 }
@@ -155,7 +158,7 @@ state = await evaluate(`({
   synthesis: document.querySelector('[data-review-current="true"] .review-synthesis')?.textContent,
   escalation: document.querySelector('[data-review-current="true"] .review-escalation')?.textContent,
 })`);
-assert.deepEqual(state.navigation, ['workflow', 'plan', 'progress', 'backlog', 'agents', 'review']);
+assert.deepEqual(state.navigation, ['workflow', 'plan', 'progress', 'history', 'backlog', 'agents', 'review']);
 assert.match(state.status, /1 current/);
 assert.match(state.status, /1 historical/);
 assert.equal(state.current, 1);
@@ -280,7 +283,7 @@ state = await evaluate(`({
   createVisible: !document.getElementById('plan-create-form').hidden,
   empty: document.getElementById('plan-status').textContent,
 })`);
-assert.deepEqual(state.navigation, ['workflow', 'plan', 'progress', 'backlog', 'agents', 'review']);
+assert.deepEqual(state.navigation, ['workflow', 'plan', 'progress', 'history', 'backlog', 'agents', 'review']);
 assert.equal(state.createVisible, true);
 assert.match(state.empty, /0 items/);
 
@@ -480,6 +483,67 @@ assert.match(await evaluate(`document.getElementById('agents-status').textConten
 await evaluate(`window.fetch = window.planOriginalFetch`);
 await waitFor(`!document.getElementById('plan-status').textContent.includes('unavailable')`, 'planning recovery');
 console.log('PASS planning polling isolation');
+
+await navigate('#history');
+await waitFor(`document.querySelectorAll('#history-table tbody tr').length === 2`, 'history table');
+state = await evaluate(`({
+  status: document.getElementById('history-status').textContent,
+  title: document.getElementById('history-chart-title')?.textContent,
+  description: document.getElementById('history-chart-description')?.textContent,
+  role: document.getElementById('history-chart')?.getAttribute('role'),
+  table: document.getElementById('history-table').textContent,
+  events: document.getElementById('history-events').textContent,
+  links: document.querySelectorAll('#history-view a').length,
+})`);
+assert.match(state.status, /1 throughput/);
+assert.match(state.status, /baseline available/i);
+assert.match(state.title, /Burndown/);
+assert.match(state.description, /remaining/);
+assert.equal(state.role, 'img');
+assert.match(state.table, /2026-01-02/);
+assert.match(state.events, /reopened item-b/);
+assert.match(state.events, /added item-c/);
+assert.equal(state.links, 0);
+await evaluate(`(async () => {
+  const { renderHistory } = await import('/history.js');
+  renderHistory({series: [], events: [], errors: ['malformed storage']});
+})()`);
+assert.match(await evaluate(`document.getElementById('history-status').textContent`), /unknown throughput/);
+assert.match(await evaluate(`document.getElementById('history-status').textContent`), /unknown time gaps/);
+await navigate('#workflow');
+await navigate('#history');
+
+await evaluate(`(() => {
+  const select = document.getElementById('history-mode');
+  select.value = 'burnup';
+  select.dispatchEvent(new Event('change', {bubbles: true}));
+})()`);
+assert.match(await evaluate(`document.getElementById('history-chart-description').textContent`), /Burn-up/);
+await evaluate(`(() => {
+  const select = document.getElementById('history-iteration');
+  select.value = 'iter-1';
+  select.dispatchEvent(new Event('change', {bubbles: true}));
+  select.focus();
+})()`);
+await sleep(3500);
+assert.equal(await evaluate(`document.activeElement.id`), 'history-iteration');
+assert.equal(await evaluate(`document.getElementById('history-iteration').value`), 'iter-1');
+await send('Emulation.setDeviceMetricsOverride', {width: 375, height: 812, deviceScaleFactor: 1, mobile: true});
+assert.equal(await evaluate(`document.documentElement.scrollWidth <= window.innerWidth`), true);
+await send('Emulation.clearDeviceMetricsOverride');
+console.log('PASS history workspace');
+
+await evaluate(`(() => {
+  window.historyOriginalFetch = window.fetch;
+  window.fetch = (input, options) => String(input).startsWith('/api/history')
+    ? Promise.reject(new Error('forced history outage'))
+    : window.historyOriginalFetch(input, options);
+})()`);
+await waitFor(`document.getElementById('history-status').textContent.includes('unavailable')`, 'history outage');
+assert.match(await evaluate(`document.getElementById('agents-status').textContent`), /current/);
+await evaluate(`window.fetch = window.historyOriginalFetch`);
+await waitFor(`!document.getElementById('history-status').textContent.includes('unavailable')`, 'history recovery');
+console.log('PASS history polling isolation');
 
 await fetch(`http://127.0.0.1:${debugPort}/json/close/${target.id}`);
 socket.close();

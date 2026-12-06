@@ -270,6 +270,8 @@ class GitHubCollectorTests(unittest.TestCase):
             self.assertEqual((root / '.ai/council/runtime/.gitignore').read_text(), '*\n')
             attempt = read_runtime_json(root, 'last-attempt.json')
             self.assertEqual(attempt['state'], 'fresh')
+            history = list((root / '.ai/council/runtime/history').glob('*.json'))
+            self.assertEqual(len(history), 1)
 
     def test_partial_sync_preserves_last_complete_bytes(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -278,10 +280,14 @@ class GitHubCollectorTests(unittest.TestCase):
             sync(root, FakeTransport([fixture('page-1'), fixture('page-2')]))
             path = root / '.ai/council/runtime/github/snapshot.json'
             original = path.read_bytes()
+            history_before = [item.read_bytes() for item in (root / '.ai/council/runtime/history').glob('*.json')]
             result = sync(root, FakeTransport([fixture('partial-error')]))
             self.assertEqual(result['state'], 'partial')
             self.assertEqual(path.read_bytes(), original)
             self.assertEqual(read_runtime_json(root, 'last-attempt.json')['state'], 'partial')
+            history = list((root / '.ai/council/runtime/history').glob('*.json'))
+            self.assertEqual(len(history), 1)
+            self.assertEqual([item.read_bytes() for item in history], history_before)
 
     def test_oversize_aggregate_snapshot_records_failure_and_preserves_complete_data(self):
         with tempfile.TemporaryDirectory() as temporary:

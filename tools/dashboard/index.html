@@ -16,6 +16,7 @@
       <a href="#workflow" data-view="workflow" aria-current="page">Workflow</a>
       <a href="#plan" data-view="plan">Plan</a>
       <a href="#progress" data-view="progress">Progress</a>
+      <a href="#history" data-view="history">History</a>
       <a href="#backlog" data-view="backlog">Backlog</a>
       <a href="#agents" data-view="agents">Agents</a>
       <a href="#review" data-view="review">Review</a>
@@ -134,6 +135,44 @@
       <section class="delivery-panel" aria-labelledby="diagnostics-title">
         <h3 id="diagnostics-title">Sync diagnostics</h3>
         <ul id="delivery-errors" class="error-list"></ul>
+      </section>
+    </section>
+
+    <section id="history-view" class="dashboard-view" aria-labelledby="history-title" hidden>
+      <div class="section-heading">
+        <p class="eyebrow">PROJECT-OWNED DELIVERY OBSERVATIONS</p>
+        <h2 id="history-title">History</h2>
+        <p>Explicit complete snapshots, count-based progress, and corrections. Missing baselines and time gaps are not zero activity.</p>
+      </div>
+      <div class="history-controls">
+        <label for="history-iteration">Iteration<select id="history-iteration" name="history-iteration"><option value="all">All work</option></select></label>
+        <label for="history-mode">Chart<select id="history-mode" name="history-mode"><option value="burndown">Burndown</option><option value="burnup">Burn-up</option></select></label>
+      </div>
+      <p id="history-status" class="status-line" role="status" aria-live="polite">Loading history…</p>
+      <div id="history-chart-container" class="delivery-panel"></div>
+      <section class="delivery-panel" aria-labelledby="history-table-title">
+        <h3 id="history-table-title">Accessible observation table</h3>
+        <div class="history-table-scroll">
+          <table id="history-table">
+            <caption>Exact counts at each complete observation</caption>
+            <thead><tr><th scope="col">Observed at</th><th scope="col">Total</th><th scope="col">Done</th><th scope="col">Remaining</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </section>
+      <div class="planning-layout">
+        <section class="delivery-panel" aria-labelledby="history-events-title">
+          <h3 id="history-events-title">Scope and corrections</h3>
+          <ul id="history-events" class="attention-list"></ul>
+        </section>
+        <section class="delivery-panel" aria-labelledby="history-points-title">
+          <h3 id="history-points-title">Numeric point coverage</h3>
+          <p id="history-points">Points unavailable until mapping and numeric coverage are verified.</p>
+        </section>
+      </div>
+      <section class="delivery-panel" aria-labelledby="history-errors-title">
+        <h3 id="history-errors-title">History diagnostics</h3>
+        <ul id="history-errors" class="error-list"></ul>
       </section>
     </section>
 
