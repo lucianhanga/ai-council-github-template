@@ -19,7 +19,7 @@
 
 ## 4. Integration
 
-- [ ] 4.1 Commit, open, review, and merge the pull request linked to #19 after final GitHub checks pass; close #19 only when the complete M5 scope and recovery evidence are integrated.
+- [x] 4.1 Commit, open, review, and merge the pull request linked to #19 after final GitHub checks pass; close #19 only when the complete M5 scope and recovery evidence are integrated.
 
 ## Workflow follow-up
 

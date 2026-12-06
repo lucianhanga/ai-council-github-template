@@ -23,7 +23,7 @@ PR #55 and the archive are complete. The provider-unavailable smoke is honest fa
 
 ### 2. M3 is integrated and archived
 
-PR #58 adds approved host-run publication with separate write credentials, stable-key reconciliation, native relationships, optional project insertion, and recoverable journals. PR #64 completes milestone editing, assignment, ordered publication, human-edit/recreated-identity conflicts, and schema-compatible recovery. Issue #17 is closed. A separately provisioned token is still required for a real write smoke; no live-write success is claimed. With M4 merged in PR #66 and archived, M5 thin launcher automation is implemented and its disposable provider/recovery smoke and PR integration are the next steps.
+PR #58 adds approved host-run publication with separate write credentials, stable-key reconciliation, native relationships, optional project insertion, and recoverable journals. PR #64 completes milestone editing, assignment, ordered publication, human-edit/recreated-identity conflicts, and schema-compatible recovery. Issue #17 is closed. A separately provisioned token is still required for a real write smoke; no live-write success is claimed. With M4 merged in PR #66 and archived, M5 thin launcher automation and recovery merged in PR #68 with a disposable provider-failure/recovery smoke; its capability is archived and #19 is closed.
 
 CR1 deferred minors #41–#44 remain separate, lower-priority improvements.
 
@@ -33,6 +33,6 @@ CR1 deferred minors #41–#44 remain separate, lower-priority improvements.
 - CR2 defines the run record used by M5 and is integrated.
 - CR4 exact-run statistics merged in PR #62 with health, censoring, observed parallelism, and accessible presentation; its accepted capability spec is archived.
 - M4 document upload/list/download merged in PR #66 with host, real-Chrome, non-root Docker, restart, and newly spawned disposable-repository acceptance. Its document-library capability is archived and #18 is complete.
-- Final E2E still follows M1–M5 and CR1–CR4; M5 remains before that acceptance run.
+- M1–M5 and CR1–CR4 are now integrated and archived. Final cross-view E2E acceptance is ready as issue #37.
 
 For current implemented behavior rather than planned work, read [Current implementation](CURRENT_IMPLEMENTATION.md). For operator actions, see [Usage](USAGE.md).
