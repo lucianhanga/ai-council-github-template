@@ -9,7 +9,7 @@ Last updated: 2026-12-06.
 - The CR1 OpenSpec change is archived in [PR #46](https://github.com/lucianhanga/ai-council-github-template/pull/46); `delivery-visibility` is now a main capability spec.
 - CR2 safe exact-run workspaces merged in [PR #50](https://github.com/lucianhanga/ai-council-github-template/pull/50), adding the Agents view, manual run linking, provider-correct dialogue outcomes, and explicit uncertain-delivery reconciliation.
 - M2 independent architecture review merged in [PR #55](https://github.com/lucianhanga/ai-council-github-template/pull/55); its accepted capability spec is archived.
-- The M3 local dependency-planning preview merged in [PR #56](https://github.com/lucianhanga/ai-council-github-template/pull/56); its accepted capability spec is archived. Approved host publication is integrated in PR #58 and archived separately.
+- The M3 local dependency-planning preview merged in [PR #56](https://github.com/lucianhanga/ai-council-github-template/pull/56); approved host publication merged in PR #58. Milestone planning, assignment, and recoverable publication merged in PR #64, completing issue #17; all M3 capability changes are archived.
 - The dashboard's approved visual language is registered in `AGENTS.md`, the control-room design, and `docs/images/ai-council-ui-theme.svg`.
 - TD-1 [#27](https://github.com/lucianhanga/ai-council-github-template/issues/27) implements guarded follow-up delivery with exact run/state checks, provider-aware answers, and draft preservation.
 - TD-2 [#28](https://github.com/lucianhanga/ai-council-github-template/issues/28) separates dashboard action and CAO admin credentials; TD-3 [#29](https://github.com/lucianhanga/ai-council-github-template/issues/29) redacts follow-up text/credentials and restricts controlled logs to 0600.
@@ -21,9 +21,9 @@ Last updated: 2026-12-06.
 
 PR #55 and the archive are complete. The provider-unavailable smoke is honest failure evidence, not a successful real review; rerun with authenticated providers when available.
 
-### 2. M3 host publication is integrated
+### 2. M3 is integrated and archived
 
-PR #58 adds approved host-run publication with separate write credentials, stable-key reconciliation, native relationships, optional project insertion, and recoverable journals. A separately provisioned token is still required for a real write smoke; no live-write success is claimed. Milestone modeling/publication remains separate and issue #17 stays open for that scope.
+PR #58 adds approved host-run publication with separate write credentials, stable-key reconciliation, native relationships, optional project insertion, and recoverable journals. PR #64 completes milestone editing, assignment, ordered publication, human-edit/recreated-identity conflicts, and schema-compatible recovery. Issue #17 is closed. A separately provisioned token is still required for a real write smoke; no live-write success is claimed. M4 is now the next roadmap dependency.
 
 CR1 deferred minors #41–#44 remain separate, lower-priority improvements.
 

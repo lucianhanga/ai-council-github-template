@@ -21,7 +21,7 @@
 
 - [x] 4.1 Propagate only managed planning/publication/UI/test files and verify existing plans, journals, credentials, runtime records, and dirty worktrees remain unchanged.
 - [x] 4.2 Run the full quality gate, strict OpenSpec validation, and independent review; fix verified findings and inspect the final Plan workspace in real Chrome.
-- [ ] 4.3 Commit, open, review, and merge the pull request linked to #17 after final GitHub checks pass; close #17 only when the complete M3 scope is integrated.
+- [x] 4.3 Commit, open, review, and merge the pull request linked to #17 after final GitHub checks pass; close #17 only when the complete M3 scope is integrated.
 
 ## Workflow follow-up
 
