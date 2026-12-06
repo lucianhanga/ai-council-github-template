@@ -18,7 +18,7 @@
 
 ## 4. Integration evidence
 
-- [ ] 4.1 Commit, open, review, and merge the pull request linked to #18 after GitHub CI passes; record the actual CI and PR decision in the disposable workflow without claiming archive early.
+- [x] 4.1 Commit, open, review, and merge the pull request linked to #18 after GitHub CI passes; record the actual CI and PR decision in the disposable workflow without claiming archive early.
 
 ## Workflow follow-up
 
