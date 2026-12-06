@@ -36,7 +36,7 @@ Epic [#14](https://github.com/lucianhanga/ai-council-github-template/issues/14) 
 | M1 | Manual inception and complete workflow visualization | Merged in PR #26; issue #15 Done |
 | M2 | Independent architecture council and review visualization | Merged in PR #55; issue #16 complete |
 | M3 | Dependency-aware GitHub planning and approved publication | Merged through PR #64; issue #17 complete |
-| M4 | Real document upload/retrieve walking skeleton | Implemented and smoke-tested; PR integration pending |
+| M4 | Real document upload/retrieve walking skeleton | Merged in PR #66; issue #18 complete |
 | M5 | Thin launcher automation and recovery | Planned; consumes the CR2 run-record contract |
 
 The detailed sequence and acceptance criteria are in the [project-inception roadmap](superpowers/plans/2026-12-04-project-inception-roadmap.md).
