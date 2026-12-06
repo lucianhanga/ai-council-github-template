@@ -238,3 +238,49 @@ class BrowserRegressionTests(unittest.TestCase):
                 upstream.shutdown()
                 dashboard.httpd.server_close()
                 upstream.server_close()
+
+    def test_document_manager_in_real_chrome(self):
+        chrome = next((path for path in (
+            shutil.which('google-chrome'), shutil.which('chromium'),
+            '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+        ) if path and pathlib.Path(path).exists()), None)
+        if not chrome:
+            self.skipTest('Chrome/Chromium is required for browser regressions')
+        from examples.document_manager.app import create_server
+        with tempfile.TemporaryDirectory() as temporary:
+            root = pathlib.Path(temporary)
+            upload = root / 'résumé <private>.txt'
+            upload.write_bytes(b'browser exact bytes\x00')
+            empty = root / 'empty.txt'
+            empty.write_bytes(b'')
+            server = create_server('127.0.0.1', 0, root / 'data')
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            with socket.socket() as listener:
+                listener.bind(('127.0.0.1', 0))
+                debug_port = listener.getsockname()[1]
+            process = subprocess.Popen([
+                chrome, '--headless=new', f'--remote-debugging-port={debug_port}',
+                f'--user-data-dir={root / "chrome-profile"}', '--no-first-run', '--disable-extensions', 'about:blank',
+            ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                env = os.environ.copy()
+                env.update({
+                    'DOCUMENT_MANAGER_URL': f'http://127.0.0.1:{server.server_port}',
+                    'CHROME_DEBUG_PORT': str(debug_port), 'UPLOAD_FILE': str(upload),
+                    'EMPTY_FILE': str(empty), 'DOWNLOAD_DIR': str(root / 'downloads'),
+                })
+                result = subprocess.run(
+                    ['node', str(ROOT / 'tests/document_manager_browser.mjs')],
+                    cwd=ROOT, env=env, capture_output=True, text=True, timeout=60,
+                )
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn('PASS document manager browser', result.stdout)
+            finally:
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+                server.shutdown()
+                server.server_close()

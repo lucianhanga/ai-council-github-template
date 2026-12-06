@@ -117,6 +117,27 @@ Open **Plan** in the dashboard. This is a persistent local preview, not a GitHub
 
 Plans persist as `.ai/council/runtime/planning.json` with locked atomic writes and 0700/0600 permissions. Workflow remains the default view, and plan polling preserves dirty forms and other views during failures. Planning and preview use no GitHub credential; approved host publication is described below.
 
+## Run the M4 document walking skeleton
+
+The reusable example in `examples/document_manager/` is a local-only personal document product with upload, metadata listing, exact download, and restart persistence. From the repository root:
+
+```bash
+python3 examples/document_manager/app.py --data-dir /tmp/my-documents --port 8000
+```
+
+Open `http://127.0.0.1:8000`, choose a nonempty file up to 5 MiB, and select **Upload**. Use the item's **Download** link to retrieve the exact bytes. Restart with the same data directory to retain the library. The native UI supports keyboard and mobile use; failed uploads leave existing documents available.
+
+For the non-root Docker version with a persistent named volume:
+
+```bash
+docker build -t council-document-manager examples/document_manager
+docker volume create council-document-data
+docker run -d --name council-documents -p 127.0.0.1:8000:8000 \
+  -v council-document-data:/data council-document-manager
+```
+
+Open the same URL and use `docker restart council-documents` to verify persistence. See `examples/document_manager/README.md` for cleanup. This example has no accounts or remote sharing; do not expose it to a network without a separate security design.
+
 ## Review delivery history
 
 Every successful host `sync` also captures an idempotent local observation. Capture an existing complete snapshot explicitly with:

@@ -32,6 +32,7 @@ CR1 deferred minors #41–#44 remain separate, lower-priority improvements.
 - CR3 delivery history merged in PR #60 with private observations, charts/tables, retention, and explicit purge; its accepted capability spec is archived in PR #61.
 - CR2 defines the run record used by M5 and is integrated.
 - CR4 exact-run statistics merged in PR #62 with health, censoring, observed parallelism, and accessible presentation; its accepted capability spec is archived.
-- Final E2E still follows M1–M5 and CR1–CR4; M4/M5 remain before that acceptance run.
+- M4 document upload/list/download is implemented with host, real-Chrome, non-root Docker, restart, and newly spawned disposable-repository acceptance. Its focused PR/integration and archive evidence are the next steps; #18 remains open until those complete.
+- Final E2E still follows M1–M5 and CR1–CR4; M5 remains before that acceptance run.
 
 For current implemented behavior rather than planned work, read [Current implementation](CURRENT_IMPLEMENTATION.md). For operator actions, see [Usage](USAGE.md).
