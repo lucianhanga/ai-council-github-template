@@ -118,6 +118,9 @@ class AdoptionTests(unittest.TestCase):
             'tools/council_planning.py',
             'tools/council_publish.py',
             'tools/council_history.py',
+            'tools/council_statistics.py',
+            'tests/test_statistics.py',
+            'tools/dashboard/statistics.js',
             'tests/test_publish.py',
             'tests/test_history.py',
             'tools/dashboard/history.js',
@@ -160,6 +163,7 @@ class AdoptionTests(unittest.TestCase):
             '.ai/council/runtime/review-input/claude.json': '{"status":"unavailable"}\n',
             '.ai/council/runtime/planning.json': '{"items":[],"approval":{"revision":"original"}}\n',
             '.ai/council/runtime/publication.json': '{"revision":"original","status":"uncertain"}\n',
+            '.ai/council/runtime/run-observations/run-1.json': '{"runs":[]}\n',
             'docs/product/vision.md': 'customized product vision\n',
             'docs/architecture/blueprint.md': 'customized architecture\n',
         }

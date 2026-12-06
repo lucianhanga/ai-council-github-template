@@ -13,6 +13,7 @@ from tools.council_dashboard import DashboardServer
 from tools.council_runs import exact_run_id, write_record
 from tools.council_review import assign_reviewer, record_reviewer, start_review
 from tools.council_history import capture_snapshot
+from tools.council_statistics import capture_observation
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -142,6 +143,14 @@ def make_history_observations(project):
         })
 
 
+def make_statistics_observations(project):
+    for observed_at, status in [('2026-01-01T12:00:00Z', 'processing'), ('2026-01-01T12:00:30Z', 'completed')]:
+        capture_observation(project, [{
+            'id': 'abc12345', 'session_name': 'cao-demo', 'session_incarnation_id': 'inc-1',
+            'provider': 'kimi_cli', 'status': status,
+        }], now=observed_at)
+
+
 @unittest.skipUnless(shutil.which('node'), 'Node.js is required for browser regressions')
 class BrowserRegressionTests(unittest.TestCase):
     def test_dialogue_and_agents_regressions_in_real_chrome(self):
@@ -167,6 +176,7 @@ class BrowserRegressionTests(unittest.TestCase):
             _, stale_artifact = make_browser_review(project, 'historical')
             stale_artifact.write_text('# historical\n\nChanged after review.\n')
             make_history_observations(project)
+            make_statistics_observations(project)
             UpstreamHandler.state = {
                 'id': 'abc12345', 'status': 'completed', 'provider': 'kimi_cli',
                 'session_name': 'cao-demo', 'session_incarnation_id': 'inc-1',
@@ -215,6 +225,8 @@ class BrowserRegressionTests(unittest.TestCase):
                 self.assertIn('PASS planning polling isolation', result.stdout)
                 self.assertIn('PASS history workspace', result.stdout)
                 self.assertIn('PASS history polling isolation', result.stdout)
+                self.assertIn('PASS statistics workspace', result.stdout)
+                self.assertIn('PASS statistics polling isolation', result.stdout)
             finally:
                 process.terminate()
                 try:

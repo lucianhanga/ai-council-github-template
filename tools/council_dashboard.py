@@ -15,6 +15,7 @@ from tools.council_github import read_runtime_json
 from tools.council_runs import load_records
 from tools.council_review import load_reviews
 from tools.council_history import load_history
+from tools.council_statistics import derive_statistics, load_parallelism, read_current_terminals
 from tools.council_planning import (
     KEY as PLAN_KEY, PlanningError, RevisionConflict, approve_plan, create_item,
     delete_item, empty_plan, load_plan, preview_plan, update_item,
@@ -85,7 +86,7 @@ class DashboardServer:
             def do_GET(self):
                 if not dashboard._valid_host(self):
                     return
-                if self.path in ('/', '/index.html', '/style.css', '/app.js', '/delivery.js', '/agents.js', '/review.js', '/planning.js', '/history.js'):
+                if self.path in ('/', '/index.html', '/style.css', '/app.js', '/delivery.js', '/agents.js', '/review.js', '/planning.js', '/history.js', '/statistics.js'):
                     dashboard._serve_static(self)
                 elif self.path == '/api/workflow':
                     dashboard._serve_workflow(self)
@@ -101,6 +102,8 @@ class DashboardServer:
                     dashboard._serve_plan_preview(self)
                 elif self.path == '/api/history' or self.path.startswith('/api/history?'):
                     dashboard._serve_history(self)
+                elif self.path == '/api/statistics':
+                    dashboard._serve_statistics(self)
                 elif self.path == '/api/dashboard/config':
                     dashboard._send_json(self, 200, {
                         'actionToken': dashboard.action_token,
@@ -234,11 +237,45 @@ class DashboardServer:
         except (OSError, ValueError) as error:
             self._send_json(handler, 200, {'schema': 1, 'runs': [], 'errors': [str(error)[:200]]})
 
+    def _serve_statistics(self, handler):
+        errors = []
+        try:
+            terminals = read_current_terminals(self.upstream_host, self.upstream_port, self.cao_token)
+        except (OSError, ValueError) as error:
+            terminals = None
+            errors.append(str(error)[:500])
+        try:
+            current = derive_statistics(self.project_root, terminals, datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z'))
+            parallelism = load_parallelism(self.project_root)
+            history = load_history(self.project_root)
+            delivery = {
+                'throughput': history['metrics']['throughput'],
+                'velocity': history['metrics']['velocity'],
+                'coverageComplete': history['coverage']['complete'],
+            }
+            errors.extend(current.get('errors', []))
+            errors.extend(parallelism.get('errors', []))
+            errors.extend(history['errors'])
+        except (OSError, ValueError) as error:
+            current = {'schema': 1, 'current': None, 'past': None, 'providers': None, 'roles': None, 'health': None, 'durations': None}
+            parallelism = {'series': [], 'errors': []}
+            delivery = {'throughput': None, 'velocity': None, 'coverageComplete': False}
+            errors.append(str(error)[:500])
+        model = {
+            **current, 'parallelism': parallelism, 'delivery': delivery,
+            'prCi': {'status': 'unavailable', 'reason': 'No verified PR/CI evidence source is configured'},
+            'usage': {'status': 'unavailable', 'reason': 'No verified provider token, quota, or cost evidence source is configured'},
+            'errors': errors[:8],
+        }
+        if len(json.dumps(model).encode()) > MAX_UPSTREAM_BODY:
+            self._send_json(handler, 413, {'error': 'statistics response too large'})
+            return
+        self._send_json(handler, 200, model)
+
     def _serve_history(self, handler):
         parsed = urllib.parse.urlsplit(handler.path)
-        try:
-            parameters = urllib.parse.parse_qsl(parsed.query, keep_blank_values=True, strict_parsing=True)
-        except ValueError:
+        parameters = urllib.parse.parse_qsl(parsed.query, keep_blank_values=True, strict_parsing=False)
+        if parsed.query and any(not segment or '=' not in segment for segment in parsed.query.split('&')):
             self._send_json(handler, 400, {'error': 'invalid history query'})
             return
         if len(parameters) > 1 or (parameters and parameters[0][0] != 'iteration') or (parameters and not parameters[0][1]):

@@ -20,6 +20,7 @@
       <a href="#backlog" data-view="backlog">Backlog</a>
       <a href="#agents" data-view="agents">Agents</a>
       <a href="#review" data-view="review">Review</a>
+      <a href="#statistics" data-view="statistics">Statistics</a>
     </nav>
     <p id="connection-status" class="status-line" role="status" aria-live="polite">Connecting to CAO…</p>
   </header>
@@ -251,6 +252,33 @@ python3 tools/council_runs.py link --terminal &lt;terminal-id&gt; --incarnation 
         <h3 id="review-errors-title">Record diagnostics</h3>
         <ul id="review-errors" class="error-list"></ul>
       </section>
+    </section>
+
+    <section id="statistics-view" class="dashboard-view" aria-labelledby="statistics-title" hidden>
+      <div class="section-heading">
+        <p class="eyebrow">EXACT-RUN EVIDENCE · NO AGENT RANKINGS</p>
+        <h2 id="statistics-title">Statistics</h2>
+        <p>Provider/role/health, duration censoring, and observed parallelism. Missing evidence is unknown, never zero.</p>
+      </div>
+      <p id="statistics-status" class="status-line" role="status" aria-live="polite">Loading exact-run statistics…</p>
+      <div class="planning-layout">
+        <section class="delivery-panel" aria-labelledby="provider-title"><h3 id="provider-title">Current providers</h3><table id="provider-table"><thead><tr><th scope="col">Provider</th><th scope="col">Runs</th></tr></thead><tbody></tbody></table></section>
+        <section class="delivery-panel" aria-labelledby="role-title"><h3 id="role-title">Current roles</h3><table id="role-table"><thead><tr><th scope="col">Role</th><th scope="col">Runs</th></tr></thead><tbody></tbody></table></section>
+      </div>
+      <section class="delivery-panel" aria-labelledby="health-title"><h3 id="health-title">Current run health</h3><table id="health-table"><thead><tr><th scope="col">State</th><th scope="col">Runs</th></tr></thead><tbody></tbody></table></section>
+      <section class="delivery-panel" aria-labelledby="duration-title"><h3 id="duration-title">Duration coverage</h3><p id="duration-summary">unknown</p></section>
+      <section class="delivery-panel" aria-labelledby="parallelism-title">
+        <h3 id="parallelism-title">Observed parallelism</h3>
+        <div id="parallelism-chart-container"></div>
+        <p id="parallelism-summary">unknown</p>
+        <div class="history-table-scroll"><table id="parallelism-table" tabindex="0"><caption>Processing counts at explicit observations</caption><thead><tr><th scope="col">Observed at</th><th scope="col">Processing</th></tr></thead><tbody></tbody></table></div>
+      </section>
+      <section class="delivery-panel" aria-labelledby="delivery-summary-title"><h3 id="delivery-summary-title">Frozen delivery history</h3><p id="delivery-summary">unknown</p></section>
+      <div class="planning-layout">
+        <section class="delivery-panel"><h3>Verified PR/CI evidence</h3><p id="pr-ci-status">unavailable</p></section>
+        <section class="delivery-panel"><h3>Provider usage and cost</h3><p id="usage-status">unavailable</p></section>
+      </div>
+      <section class="delivery-panel" aria-labelledby="statistics-errors-title"><h3 id="statistics-errors-title">Statistics diagnostics</h3><ul id="statistics-errors" class="error-list"></ul></section>
     </section>
   </main>
 

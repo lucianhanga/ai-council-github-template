@@ -21,6 +21,7 @@ from tools.council_runs import exact_run_id, write_record
 from tools.council_review import assign_reviewer, record_reviewer, start_review
 from tools.council_planning import create_item, load_plan
 from tools.council_history import capture_snapshot
+from tools.council_statistics import capture_observation
 from tests.test_delivery import base_config
 
 
@@ -30,6 +31,7 @@ class UpstreamHandler(BaseHTTPRequestHandler):
     post_paths = []
     get_paths = []
     fail_state = False
+    fail_sessions = False
 
     def do_POST(self):
         if self.headers.get('Authorization') != f'Bearer {self.token}':
@@ -50,6 +52,9 @@ class UpstreamHandler(BaseHTTPRequestHandler):
         if self.headers.get('Authorization') != f'Bearer {self.token}':
             self.send_response(401)
             self.end_headers()
+            return
+        if self.path == '/sessions' and type(self).fail_sessions:
+            self.send_error(503)
             return
         if self.path == '/health':
             body = b'{"status":"ok"}'
@@ -113,12 +118,14 @@ class DashboardTests(unittest.TestCase):
             'id': 'abc12345',
             'status': 'completed',
             'provider': 'kimi_cli',
+            'session_name': 'cao-demo',
             'session_incarnation_id': 'inc-1',
             'status_generation': 7,
             'output_generation': 3,
         }
         UpstreamHandler.post_paths = []
         UpstreamHandler.fail_state = False
+        UpstreamHandler.fail_sessions = False
         reviews = self.workflow_root / '.ai/council/runtime/reviews'
         if reviews.exists():
             shutil.rmtree(reviews)
@@ -128,6 +135,9 @@ class DashboardTests(unittest.TestCase):
         history = self.workflow_root / '.ai/council/runtime/history'
         if history.exists():
             shutil.rmtree(history)
+        observations = self.workflow_root / '.ai/council/runtime/run-observations'
+        if observations.exists():
+            shutil.rmtree(observations)
 
     @classmethod
     def tearDownClass(cls):
@@ -638,6 +648,59 @@ class DashboardTests(unittest.TestCase):
         self.assertIn('re-read', json.dumps(body).lower())
         self.assertEqual(path.read_bytes(), before)
 
+    def make_statistics(self):
+        runs = self.workflow_root / '.ai/council/runtime/runs'
+        if runs.exists():
+            shutil.rmtree(runs)
+        self.write_run_record()
+        capture_observation(self.workflow_root, [{
+            'id': 'abc12345', 'session_name': 'cao-demo', 'session_incarnation_id': 'inc-1',
+            'provider': 'kimi_cli', 'status': 'completed',
+        }], now='2026-12-05T12:06:00Z')
+
+    def test_statistics_route_uses_only_cao_and_preserves_runtime_bytes(self):
+        self.make_statistics()
+        directory = self.workflow_root / '.ai/council/runtime/run-observations'
+        before = {path.name: path.read_bytes() for path in directory.iterdir()}
+        UpstreamHandler.get_paths = []
+        with unittest.mock.patch('tools.council_github.https_transport', side_effect=AssertionError('GitHub used')) as transport:
+            status, body = self.request('/api/statistics')
+        self.assertEqual(status, 200, body)
+        model = json.loads(body)
+        self.assertEqual(model['current'], 1, body)
+        self.assertEqual(model['providers'], {'kimi_cli': 1})
+        self.assertEqual(model['health'], {'completed': 1})
+        self.assertEqual(model['parallelism']['series'][0]['processing'], 0)
+        self.assertEqual(model['delivery']['throughput'], None)
+        self.assertEqual(model['prCi']['status'], 'unavailable')
+        self.assertEqual(model['usage']['status'], 'unavailable')
+        self.assertEqual(transport.call_count, 0)
+        self.assertEqual({path.name: path.read_bytes() for path in directory.iterdir()}, before)
+        self.assertIn('/sessions', UpstreamHandler.get_paths)
+        self.assertIn('/sessions/demo/terminals', UpstreamHandler.get_paths)
+        self.assertLess(len(body), 1024 * 1024)
+        self.assertEqual(self.request('/api/statistics', {'Host': 'example.com'})[0], 403)
+
+    def test_statistics_outage_and_bad_observation_are_bounded_not_zero(self):
+        self.make_statistics()
+        directory = self.workflow_root / '.ai/council/runtime/run-observations'
+        (directory / 'bad.json').write_text('{invalid')
+        status, body = self.request('/api/statistics')
+        self.assertEqual(status, 200)
+        self.assertTrue(json.loads(body)['parallelism']['errors'])
+        self.assertTrue(any('bad.json' in error for error in json.loads(body)['errors']))
+        UpstreamHandler.fail_sessions = True
+        try:
+            status, body = self.request('/api/statistics')
+            model = json.loads(body)
+            self.assertEqual(status, 200)
+            self.assertIsNone(model['current'], body)
+            self.assertIsNone(model['health'])
+            self.assertEqual(model['past'], 1)
+            self.assertTrue(model['errors'])
+        finally:
+            UpstreamHandler.fail_sessions = False
+
     def make_history(self):
         for observed_at, status in (('2026-01-01T09:00:00Z', 'todo'), ('2026-01-02T09:00:00Z', 'done')):
             capture_snapshot(self.workflow_root, {
@@ -825,7 +888,7 @@ class DashboardTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which('node'), 'Node.js is required for JavaScript syntax validation')
     def test_javascript_is_syntactically_valid(self):
-        for name in ('app.js', 'delivery.js', 'agents.js', 'review.js', 'planning.js', 'history.js'):
+        for name in ('app.js', 'delivery.js', 'agents.js', 'review.js', 'planning.js', 'history.js', 'statistics.js'):
             with self.subTest(script=name):
                 script = pathlib.Path(__file__).resolve().parents[1] / 'tools' / 'dashboard' / name
                 result = subprocess.run(['node', '--check', str(script)], capture_output=True, text=True)
@@ -847,6 +910,11 @@ class DashboardTests(unittest.TestCase):
         status, body = self.request('/agents.js')
         self.assertEqual(status, 200)
         self.assertIn(b'export function renderAgents', body)
+
+    def test_statistics_script_is_served(self):
+        status, body = self.request('/statistics.js')
+        self.assertEqual(status, 200)
+        self.assertIn(b'export function renderStatistics', body)
 
     def test_history_script_is_served(self):
         status, body = self.request('/history.js')
@@ -892,6 +960,7 @@ class DashboardTests(unittest.TestCase):
             'backlog': '#backlog',
             'agents': '#agents',
             'review': '#review',
+            'statistics': '#statistics',
         })
         self.assertEqual(parser.current, ['workflow'])
         self.assertEqual(parser.views, {
@@ -902,6 +971,7 @@ class DashboardTests(unittest.TestCase):
             'backlog-view': True,
             'agents-view': True,
             'review-view': True,
+            'statistics-view': True,
         })
 
 
