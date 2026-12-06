@@ -316,8 +316,7 @@ def approve_plan(root, base_revision, approver):
     return write_plan(root, plan)
 
 
-def preview_plan(root):
-    plan = load_plan(root)
+def preview_from_plan(plan):
     by_key = {item['key']: item for item in plan['items']}
     ordered = []
     visited = set()
@@ -352,3 +351,7 @@ def preview_plan(root):
         'schema': 1, 'revision': plan['revision'], 'approvalStatus': plan['approvalStatus'],
         'operations': operations, 'publication': 'not-attempted',
     }
+
+
+def preview_plan(root):
+    return preview_from_plan(load_plan(root))
