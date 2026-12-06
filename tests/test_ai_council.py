@@ -81,6 +81,18 @@ class CockpitLauncherTests(unittest.TestCase):
         self.assertIn('implement owner/name#2', calls)
         self.assertIn('review owner/name#2 --change add-focused', calls)
 
+    def test_bootstrap_command_delegates_to_the_bootstrap_module(self):
+        python = self.bin / 'python3'
+        log = self.tmp.name + '/bootstrap-python-calls'
+        python.write_text('#!/usr/bin/env bash\nprintf \'%s\\n\' "$*" >> "$PYTHON_LOG"\n')
+        python.chmod(0o755)
+        self.env['PYTHON_LOG'] = log
+        result = self.run_launcher('bootstrap', 'status')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        calls = pathlib.Path(log).read_text()
+        self.assertIn('tools/council_bootstrap.py', calls)
+        self.assertIn('host status', calls)
+
 
 if __name__ == '__main__':
     unittest.main()

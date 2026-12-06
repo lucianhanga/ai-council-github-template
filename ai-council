@@ -47,6 +47,7 @@ MSG
   stop) dc stop ;;
   down) dc down ;;
   next|implement|review) exec python3 "$ROOT/tools/council_automation.py" --root "$ROOT" "$@" ;;
+  bootstrap) shift; exec python3 "$ROOT/tools/council_bootstrap.py" --root "$ROOT" host "$@" ;;
   update)
     shift
     template=""
@@ -105,6 +106,9 @@ PY
   *)
     cat <<'MSG'
 Usage: ./ai-council up | shell | login | ui | ui-background | url | logs | doctor | stop | down | destroy
+       ./ai-council bootstrap run --name NAME --description TEXT
+       ./ai-council bootstrap resume|status
+       ./ai-council bootstrap approve --review ID --approver NAME --rationale TEXT [--approve-vision]
        ./ai-council next [--change NAME]
        ./ai-council implement ISSUE [--change NAME] [--session NAME --reconcile]
        ./ai-council review ISSUE [--change NAME] [--session NAME --reconcile]

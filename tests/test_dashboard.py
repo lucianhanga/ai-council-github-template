@@ -132,6 +132,9 @@ class DashboardTests(unittest.TestCase):
         plan = self.workflow_root / '.ai/council/runtime/planning.json'
         if plan.exists():
             plan.unlink()
+        bootstrap = self.workflow_root / '.ai/council/runtime/bootstrap.json'
+        if bootstrap.exists():
+            bootstrap.unlink()
         history = self.workflow_root / '.ai/council/runtime/history'
         if history.exists():
             shutil.rmtree(history)
@@ -721,6 +724,39 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(status, 503)
         self.assertIn('re-read', json.dumps(body).lower())
         self.assertEqual(path.read_bytes(), before)
+
+    def test_bootstrap_active_worktree_supplies_workflow_to_primary_dashboard(self):
+        from tools import council_bootstrap, council_workflow
+        task = self.workflow_root / '.cao/task'
+        task.mkdir(parents=True)
+        council_workflow.write_manifest(task, council_workflow.default_manifest(task))
+        state = council_bootstrap.new_state('Task App', 'Hidden')
+        state['worktree'] = '.cao/task'
+        council_bootstrap.write_state(self.workflow_root, state)
+        status, body = self.request('/api/workflow')
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)['project']['name'], 'task')
+        self.assertEqual(json.loads(self.request('/api/bootstrap')[1])['name'], 'Task App')
+
+    def test_bootstrap_status_is_read_only_bounded_and_hides_description(self):
+        status, empty = self.request('/api/bootstrap')
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(empty)['status'], 'not-started')
+        from tools import council_bootstrap
+        state = council_bootstrap.new_state('Dashboard App', 'Sensitive product description')
+        state['stage'] = 'awaiting-approval'
+        state['status'] = 'waiting-approval'
+        council_bootstrap.write_state(self.workflow_root, state)
+        before = council_bootstrap.bootstrap_path(self.workflow_root).read_bytes()
+        status, body = self.request('/api/bootstrap')
+        payload = json.loads(body)
+        self.assertEqual(status, 200)
+        self.assertEqual(payload['status'], 'waiting-approval')
+        self.assertNotIn('description', payload)
+        self.assertNotIn('Sensitive', json.dumps(payload))
+        self.assertEqual(council_bootstrap.bootstrap_path(self.workflow_root).read_bytes(), before)
+        self.assertEqual(self.plan_request('POST', '/api/bootstrap', {'action': 'run'})[0], 404)
+        self.assertEqual(council_bootstrap.bootstrap_path(self.workflow_root).read_bytes(), before)
 
     def make_statistics(self):
         runs = self.workflow_root / '.ai/council/runtime/runs'

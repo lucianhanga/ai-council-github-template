@@ -21,6 +21,7 @@ from tools.council_planning import (
     create_milestone, delete_item, delete_milestone, empty_plan, load_plan,
     preview_plan, update_item, update_milestone,
 )
+from tools.council_bootstrap import BootstrapError, load_state as load_bootstrap_state, public_state as public_bootstrap_state
 from tools.council_workflow import ManifestTooLargeError, load_manifest, safe_path, validate_manifest
 
 
@@ -91,6 +92,8 @@ class DashboardServer:
                     dashboard._serve_static(self)
                 elif self.path == '/api/workflow':
                     dashboard._serve_workflow(self)
+                elif self.path == '/api/bootstrap':
+                    dashboard._serve_bootstrap(self)
                 elif self.path == '/api/delivery':
                     dashboard._serve_delivery(self)
                 elif self.path == '/api/runs':
@@ -310,7 +313,7 @@ class DashboardServer:
 
     def _serve_plan(self, handler):
         try:
-            model = load_plan(self.project_root)
+            model = load_plan(self._active_bootstrap_root())
             model['errors'] = []
         except (OSError, ValueError) as error:
             model = empty_plan()
@@ -319,13 +322,14 @@ class DashboardServer:
 
     def _serve_plan_preview(self, handler):
         try:
-            self._send_json(handler, 200, preview_plan(self.project_root))
+            self._send_json(handler, 200, preview_plan(self._active_bootstrap_root()))
         except (OSError, ValueError) as error:
             self._send_json(handler, 422, {'error': 'invalid plan', 'details': [str(error)[:500]]})
 
     def _mutate_plan(self, handler, action, key=None):
         if not self._valid_action(handler):
             return
+        root = self._active_bootstrap_root()
         try:
             try:
                 length = int(handler.headers.get('Content-Length', '0'))
@@ -350,19 +354,19 @@ class DashboardServer:
             if set(payload) != expected:
                 raise PlanningError(f'Plan mutation requires exactly: {", ".join(sorted(expected))}')
             if action == 'create':
-                model = create_item(self.project_root, payload['item'], payload['baseRevision'])
+                model = create_item(root, payload['item'], payload['baseRevision'])
             elif action == 'update':
-                model = update_item(self.project_root, key, payload['item'], payload['baseRevision'])
+                model = update_item(root, key, payload['item'], payload['baseRevision'])
             elif action == 'delete':
-                model = delete_item(self.project_root, key, payload['baseRevision'])
+                model = delete_item(root, key, payload['baseRevision'])
             elif action == 'milestone-create':
-                model = create_milestone(self.project_root, payload['milestone'], payload['baseRevision'])
+                model = create_milestone(root, payload['milestone'], payload['baseRevision'])
             elif action == 'milestone-update':
-                model = update_milestone(self.project_root, key, payload['milestone'], payload['baseRevision'])
+                model = update_milestone(root, key, payload['milestone'], payload['baseRevision'])
             elif action == 'milestone-delete':
-                model = delete_milestone(self.project_root, key, payload['baseRevision'])
+                model = delete_milestone(root, key, payload['baseRevision'])
             else:
-                model = approve_plan(self.project_root, payload['baseRevision'], payload['approver'])
+                model = approve_plan(root, payload['baseRevision'], payload['approver'])
             self._send_json(handler, 200, model)
         except RevisionConflict as error:
             self._send_json(handler, 409, {'error': 'revision-conflict', 'details': [str(error)[:500]]})
@@ -380,7 +384,7 @@ class DashboardServer:
 
     def _serve_reviews(self, handler):
         try:
-            model = load_reviews(self.project_root)
+            model = load_reviews(self._active_bootstrap_root())
             if len(json.dumps(model).encode()) > MAX_UPSTREAM_BODY:
                 self._send_json(handler, 413, {'error': 'review response too large'})
                 return
@@ -415,14 +419,38 @@ class DashboardServer:
             return
         self._proxy(handler, 'GET', f'/sessions/{urllib.parse.quote(session_name)}/terminals')
 
-    def _serve_workflow(self, handler):
+    def _active_bootstrap_root(self):
         try:
-            path = safe_path(self.project_root, '.ai/council/workflow.json')
+            state = load_bootstrap_state(self.project_root)
+            if state['worktree']:
+                path = safe_path(self.project_root, state['worktree'])
+                if path.is_dir():
+                    return path
+        except (BootstrapError, OSError, ValueError):
+            pass
+        return self.project_root
+
+    def _serve_bootstrap(self, handler):
+        try:
+            model = public_bootstrap_state(load_bootstrap_state(self.project_root))
+            self._send_json(handler, 200, model)
+        except BootstrapError as error:
+            if not safe_path(self.project_root, '.ai/council/runtime/bootstrap.json').exists():
+                self._send_json(handler, 200, {'schema': 1, 'stage': 'not-started', 'status': 'not-started', 'error': None})
+            else:
+                self._send_json(handler, 200, {'schema': 1, 'stage': 'unknown', 'status': 'failed', 'error': str(error)[:500]})
+        except OSError:
+            self._send_json(handler, 200, {'schema': 1, 'stage': 'unknown', 'status': 'failed', 'error': 'Bootstrap state is unavailable'})
+
+    def _serve_workflow(self, handler):
+        root = self._active_bootstrap_root()
+        try:
+            path = safe_path(root, '.ai/council/workflow.json')
             if not path.is_file():
                 self._send_json(handler, 404, {'error': 'workflow not found', 'status': 'empty'})
                 return
-            payload = load_manifest(self.project_root)
-            errors = validate_manifest(self.project_root, payload)
+            payload = load_manifest(root)
+            errors = validate_manifest(root, payload)
             if errors:
                 self._send_json(handler, 422, {'error': 'invalid workflow', 'details': errors})
                 return

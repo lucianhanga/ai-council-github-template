@@ -37,6 +37,9 @@ const state = {
   statisticsModel: null,
   statisticsTimer: null,
   statisticsRequest: null,
+  bootstrapModel: null,
+  bootstrapTimer: null,
+  bootstrapRequest: null,
 };
 
 const byId = (id) => document.getElementById(id);
@@ -595,6 +598,39 @@ async function refreshStatistics() {
   }
 }
 
+function renderBootstrap(model) {
+  const status = byId('bootstrap-status');
+  const details = byId('bootstrap-details');
+  const name = typeof model?.name === 'string' ? model.name : 'No application';
+  const stage = typeof model?.stage === 'string' ? model.stage : 'unknown';
+  const current = typeof model?.status === 'string' ? model.status : 'unknown';
+  status.textContent = `${name}: ${stage} · ${current}`;
+  const information = [];
+  if (typeof model?.reviewId === 'string') information.push(`Review ${model.reviewId.slice(0, 12)}`);
+  if (current === 'waiting-approval') information.push('Human architecture approval required before planning.');
+  if (typeof model?.error === 'string' && model.error) information.push(`Diagnostic: ${model.error.slice(0, 500)}`);
+  if (model?.sessions && typeof model.sessions === 'object') {
+    const sessions = Object.entries(model.sessions).slice(0, 8).map(([role, session]) => `${role}: ${String(session).slice(0, 128)}`);
+    if (sessions.length) information.push(`Sessions: ${sessions.join(', ')}`);
+  }
+  details.textContent = information.join(' · ') || 'No approval or diagnostic action is currently required.';
+}
+
+async function refreshBootstrap() {
+  if (state.bootstrapRequest) return;
+  state.bootstrapRequest = new AbortController();
+  try {
+    state.bootstrapModel = await fetchJSON('/api/bootstrap', {signal: state.bootstrapRequest.signal});
+    renderBootstrap(state.bootstrapModel);
+  } catch (error) {
+    if (error.name === 'AbortError') return;
+    byId('bootstrap-status').textContent = `Bootstrap status unavailable: ${error.message}`;
+    byId('bootstrap-details').textContent = 'Other dashboard views remain usable.';
+  } finally {
+    state.bootstrapRequest = null;
+  }
+}
+
 function syncView() {
   const requested = window.location.hash.slice(1).split('?')[0];
   if (['workflow', 'plan', 'progress', 'history', 'backlog', 'agents', 'review', 'statistics'].includes(requested)) state.view = requested;
@@ -605,6 +641,7 @@ function syncView() {
   if (state.planModel) renderPlan(state.planModel, state.actionToken, applyPlanModel, notePlanMutation);
   if (state.historyModel) applyHistoryModel(state.historyModel);
   if (state.statisticsModel) renderStatistics(state.statisticsModel);
+  if (state.bootstrapModel) renderBootstrap(state.bootstrapModel);
 }
 
 async function start() {
@@ -612,7 +649,7 @@ async function start() {
   window.addEventListener('hashchange', syncView);
   const config = await fetchJSON('/api/dashboard/config');
   state.actionToken = config.actionToken;
-  await Promise.all([refresh(), refreshDelivery(), refreshAgents(), refreshReviews(), refreshPlan(), refreshHistory(), refreshStatistics()]);
+  await Promise.all([refresh(), refreshDelivery(), refreshAgents(), refreshReviews(), refreshPlan(), refreshHistory(), refreshStatistics(), refreshBootstrap()]);
   state.timer = window.setInterval(refresh, 3000);
   state.deliveryTimer = window.setInterval(refreshDelivery, 3000);
   state.runsTimer = window.setInterval(refreshAgents, 3000);
@@ -620,6 +657,7 @@ async function start() {
   state.planTimer = window.setInterval(refreshPlan, 3000);
   state.historyTimer = window.setInterval(refreshHistory, 3000);
   state.statisticsTimer = window.setInterval(refreshStatistics, 3000);
+  state.bootstrapTimer = window.setInterval(refreshBootstrap, 3000);
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
       window.clearInterval(state.timer);
@@ -629,6 +667,7 @@ async function start() {
       window.clearInterval(state.planTimer);
       window.clearInterval(state.historyTimer);
       window.clearInterval(state.statisticsTimer);
+      window.clearInterval(state.bootstrapTimer);
       state.timer = null;
       state.deliveryTimer = null;
       state.runsTimer = null;
@@ -636,6 +675,7 @@ async function start() {
       state.planTimer = null;
       state.historyTimer = null;
       state.statisticsTimer = null;
+      state.bootstrapTimer = null;
       state.request?.abort();
       state.deliveryRequest?.abort();
       state.runsRequest?.abort();
@@ -643,6 +683,7 @@ async function start() {
       state.planRequest?.abort();
       state.historyRequest?.abort();
       state.statisticsRequest?.abort();
+      state.bootstrapRequest?.abort();
     } else {
       refresh();
       refreshDelivery();
@@ -651,6 +692,7 @@ async function start() {
       refreshPlan();
       refreshHistory();
       refreshStatistics();
+      refreshBootstrap();
       state.timer = window.setInterval(refresh, 3000);
       state.deliveryTimer = window.setInterval(refreshDelivery, 3000);
       state.runsTimer = window.setInterval(refreshAgents, 3000);
@@ -658,6 +700,7 @@ async function start() {
       state.planTimer = window.setInterval(refreshPlan, 3000);
       state.historyTimer = window.setInterval(refreshHistory, 3000);
       state.statisticsTimer = window.setInterval(refreshStatistics, 3000);
+  state.bootstrapTimer = window.setInterval(refreshBootstrap, 3000);
     }
   });
 }

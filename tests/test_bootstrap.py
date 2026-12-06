@@ -1,0 +1,640 @@
+import importlib
+import importlib.util
+import io
+import json
+import os
+import pathlib
+import subprocess
+import tempfile
+import threading
+import unittest
+from unittest import mock
+
+from tools import council_review, council_runs
+
+
+class BootstrapStateTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = pathlib.Path(self.tmp.name)
+        self.assertIsNotNone(importlib.util.find_spec('tools.council_bootstrap'), 'bootstrap module is missing')
+        self.model = importlib.import_module('tools.council_bootstrap')
+
+    def test_state_round_trip_is_bounded_and_excludes_provider_content(self):
+        state = self.model.new_state('Post-it Wall', 'A local visual note wall')
+        self.model.write_state(self.root, state)
+        loaded = self.model.load_state(self.root)
+        self.assertEqual(loaded['name'], 'Post-it Wall')
+        self.assertEqual(loaded['stage'], 'discovery')
+        self.assertEqual(loaded['status'], 'ready')
+        self.assertEqual(loaded['artifacts'], {})
+        self.assertEqual(self.model.bootstrap_path(self.root).stat().st_mode & 0o777, 0o600)
+        public = self.model.public_state(loaded)
+        self.assertNotIn('description', public)
+        self.assertNotIn('prompt', json.dumps(public))
+        self.assertNotIn('rawOutput', json.dumps(public))
+
+    def test_state_rejects_oversize_or_unknown_content_without_writing(self):
+        for value in ('', 'x' * 101, None):
+            with self.subTest(name=value):
+                with self.assertRaises(self.model.BootstrapError):
+                    self.model.new_state(value, 'description')
+        with self.assertRaises(self.model.BootstrapError):
+            self.model.new_state('Valid', 'x' * 4001)
+        state = self.model.new_state('Valid', 'description')
+        self.model.write_state(self.root, state)
+        before = self.model.bootstrap_path(self.root).read_bytes()
+        state['rawOutput'] = 'provider response'
+        with self.assertRaises(self.model.BootstrapError):
+            self.model.write_state(self.root, state)
+        self.assertEqual(self.model.bootstrap_path(self.root).read_bytes(), before)
+
+    def test_provider_mappings_and_arguments_are_fixed_and_safe(self):
+        current = {
+            'id': 'abc12345', 'session_name': 'cao-test', 'session_incarnation_id': 'inc-1',
+            'provider': 'kimi_cli', 'status': 'completed', 'worktree': '/workspace/.cao/test',
+        }
+        calls = []
+        result = self.model.run_provider(
+            self.root, 'discovery', 'test', '/workspace/.cao/test', 'bounded prompt',
+            runner=lambda args: calls.append(args), terminal_lister=lambda session: [{'id': 'abc12345'}],
+            terminal_reader=lambda terminal_id: dict(current),
+            result_reader=lambda terminal_id: {'success': True, 'output': '{"status":"complete"}'},
+        )
+        self.assertEqual(result['terminalId'], 'abc12345')
+        self.assertEqual(result['incarnation'], 'inc-1')
+        arguments = calls[0]
+        self.assertEqual(arguments[:2], ['cao', 'launch'])
+        self.assertIn('developer', arguments)
+        self.assertIn('kimi_cli', arguments)
+        self.assertIn('--headless', arguments)
+        self.assertIn('--async', arguments)
+        self.assertIn('--auto-approve', arguments)
+        self.assertNotIn('--yolo', arguments)
+        self.assertLess(len(arguments[-1]), 16001)
+
+    def test_resume_send_is_async_and_targets_the_exact_terminal(self):
+        states = iter(['completed', 'processing', 'completed'])
+        observed = []
+        current = {
+            'id': 'abc12345', 'session_name': 'cao-test', 'session_incarnation_id': 'inc-1',
+            'provider': 'kimi_cli', 'worktree': '/workspace',
+        }
+        calls = []
+        def reader(terminal_id):
+            status = next(states)
+            observed.append(status)
+            return dict(current, status=status)
+        result = self.model.run_provider(
+            self.root, 'synthesis', 'test', '/workspace', 'bounded prompt', resume=True,
+            runner=lambda args: calls.append(args), terminal_lister=lambda session: [{'id': 'abc12345'}],
+            terminal_reader=reader, poll_interval=0,
+        )
+        self.assertEqual(result['terminalId'], 'abc12345')
+        self.assertEqual(observed, ['completed', 'processing', 'completed'])
+        arguments = calls[0]
+        self.assertEqual(arguments[:5], ['cao', 'session', 'send', 'cao-test', '--terminal'])
+        self.assertEqual(arguments[5], 'abc12345')
+        self.assertIn('--async', arguments)
+        self.assertNotIn('--timeout', arguments)
+
+    def test_resume_reconciles_processing_turn_without_resending(self):
+        states = iter(['processing', 'completed'])
+        current = {
+            'id': 'abc12345', 'session_name': 'cao-test', 'session_incarnation_id': 'inc-1',
+            'provider': 'kimi_cli', 'worktree': '/workspace',
+        }
+        calls = []
+        result = self.model.run_provider(
+            self.root, 'synthesis', 'test', '/workspace', 'bounded prompt', resume=True,
+            runner=lambda args: calls.append(args), terminal_lister=lambda session: [{'id': 'abc12345'}],
+            terminal_reader=lambda terminal_id: dict(current, status=next(states)), poll_interval=0,
+        )
+        self.assertEqual(result['terminalId'], 'abc12345')
+        self.assertEqual(calls, [])
+
+    def test_resume_rejects_unchanged_completed_generation(self):
+        current = {
+            'id': 'abc12345', 'session_name': 'cao-test', 'session_incarnation_id': 'inc-1',
+            'provider': 'kimi_cli', 'worktree': '/workspace', 'status': 'completed',
+            'status_generation': 7, 'output_generation': 4,
+        }
+        with self.assertRaises(self.model.BootstrapUncertain):
+            self.model.run_provider(
+                self.root, 'synthesis', 'test', '/workspace', 'bounded prompt', resume=True,
+                runner=lambda args: None, terminal_lister=lambda session: [{'id': 'abc12345'}],
+                terminal_reader=lambda terminal_id: current, poll_interval=0, maximum_polls=1,
+            )
+
+    def test_resume_validates_exact_identity_before_send(self):
+        base = {
+            'id': 'abc12345', 'session_name': 'cao-test', 'session_incarnation_id': 'inc-1',
+            'provider': 'kimi_cli', 'worktree': '/workspace', 'status': 'completed',
+            'output_generation': 4,
+        }
+        for field, value in (
+            ('session_name', 'cao-other'), ('provider', 'codex'), ('worktree', '/other'),
+            ('session_incarnation_id', ''),
+        ):
+            with self.subTest(field=field):
+                calls = []
+                generations = iter([4, 5])
+                current = dict(base, **{field: value})
+                def reader(terminal_id):
+                    return dict(current, output_generation=next(generations))
+                with self.assertRaises(self.model.BootstrapError):
+                    self.model.run_provider(
+                        self.root, 'synthesis', 'test', '/workspace', 'bounded prompt', resume=True,
+                        runner=lambda args: calls.append(args), terminal_lister=lambda session: [{'id': 'abc12345'}],
+                        terminal_reader=reader, poll_interval=0,
+                    )
+                self.assertEqual(calls, [])
+
+    def test_container_failure_preserves_only_the_bounded_inner_diagnostic(self):
+        failure = subprocess.CalledProcessError(
+            1, ['docker'], stderr='untrusted container noise\nERROR: Provider reported a failed result\nSESSION=cao-bootstrap-synthesis\n',
+        )
+        with mock.patch.object(self.model.subprocess, 'run', side_effect=failure):
+            with self.assertRaises(self.model.BootstrapError) as captured:
+                self.model.compose_bootstrap(self.root, pathlib.PurePosixPath('/workspace'), ['resume'])
+        self.assertEqual(str(captured.exception), 'Provider reported a failed result')
+        self.assertNotIn('untrusted', str(captured.exception))
+
+    def test_container_uncertainty_preserves_status_and_exact_session(self):
+        state = self.model.new_state('Uncertain Resume', 'Preserve exact recovery identity')
+        state['sessions']['synthesis'] = 'cao-bootstrap-synthesis'
+        self.model.write_state(self.root, state)
+        failure = subprocess.CalledProcessError(
+            1, ['docker'], stderr='ERROR: Provider launch outcome is uncertain\nSESSION=cao-bootstrap-synthesis\n',
+        )
+        errors = io.StringIO()
+        with mock.patch.object(self.model.subprocess, 'run', side_effect=failure):
+            with mock.patch.object(self.model.sys, 'stderr', errors):
+                result = self.model.main(['--root', str(self.root), 'host', 'resume'])
+        self.assertEqual(result, 1)
+        self.assertEqual(self.model.load_state(self.root)['status'], 'uncertain')
+        self.assertIn('SESSION=cao-bootstrap-synthesis', errors.getvalue())
+
+    def test_provider_identity_failure_and_uncertain_launch_are_distinct(self):
+        current = {
+            'id': 'abc12345', 'session_name': 'other', 'session_incarnation_id': 'inc-1',
+            'provider': 'codex', 'status': 'completed', 'worktree': '/other',
+        }
+        with self.assertRaises(self.model.BootstrapError):
+            self.model.run_provider(
+                self.root, 'codex', 'test', '/workspace/.cao/test', 'prompt',
+                runner=lambda args: None, terminal_lister=lambda session: [{'id': 'abc12345'}],
+                terminal_reader=lambda terminal_id: current,
+                result_reader=lambda terminal_id: {'success': True, 'output': ''},
+            )
+        def failed(args):
+            raise OSError('lost launch result')
+        with self.assertRaises(self.model.BootstrapUncertain) as captured:
+            self.model.run_provider(
+                self.root, 'codex', 'test', '/workspace/.cao/test', 'prompt', runner=failed,
+                terminal_lister=lambda session: [], terminal_reader=lambda terminal_id: current,
+                result_reader=lambda terminal_id: {'success': False},
+            )
+        self.assertEqual(captured.exception.session, 'cao-test')
+
+    def test_polling_waits_for_terminal_result_and_extracts_json(self):
+        states = iter(['processing', 'completed'])
+        current = {
+            'id': 'abc12345', 'session_name': 'cao-test', 'session_incarnation_id': 'inc-1',
+            'provider': 'codex', 'worktree': '/workspace/.cao/test',
+        }
+        def reader(terminal_id):
+            return dict(current, status=next(states))
+        result = self.model.run_provider(
+            self.root, 'codex', 'test', '/workspace/.cao/test', 'prompt',
+            runner=lambda args: None, terminal_lister=lambda session: [{'id': 'abc12345'}],
+            terminal_reader=reader,
+            result_reader=lambda terminal_id: {'success': True, 'output': 'Result:\n{"status":"complete","findings":[]}'},
+            poll_interval=0,
+        )
+        self.assertEqual(result['output'], 'Result:\n{"status":"complete","findings":[]}')
+        payload = self.model.extract_json(result['output'])
+        self.assertEqual(payload, {'status': 'complete', 'findings': []})
+        with self.assertRaises(self.model.BootstrapError):
+            self.model.extract_json('not json')
+
+
+    def prepare_existing_review(self):
+        docs = self.root / 'docs/architecture'
+        docs.mkdir(parents=True)
+        (self.root / 'docs/product').mkdir()
+        (self.root / 'docs/product/vision.md').write_text('# Vision\n')
+        (docs / 'blueprint.md').write_text('# Architecture\n')
+        subprocess.run(['git', 'init', '-q', '-b', 'main', str(self.root)], check=True)
+        subprocess.run(['git', '-C', str(self.root), 'add', 'docs'], check=True)
+        subprocess.run(['git', '-C', str(self.root), '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-q', '-m', 'Architecture'], check=True)
+        run_ids = {}
+        for provider, terminal, path_name in (
+            ('claude_code', 'abc12345', 'claude'), ('codex', 'def67890', 'codex'),
+        ):
+            worktree = self.root / '.cao/worktrees' / path_name
+            subprocess.run(['git', '-C', str(self.root), 'worktree', 'add', '-q', '-b', f'review/{path_name}', str(worktree)], check=True)
+            session = f'cao-{path_name}'
+            incarnation = f'inc-{path_name}'
+            run_id = council_runs.exact_run_id(session, incarnation)
+            council_runs.write_record(self.root, {
+                'schema': 1, 'runId': run_id, 'repository': str(self.root.resolve()),
+                'issue': 'local/test#1', 'change': 'bootstrap-test', 'terminalId': terminal,
+                'sessionName': session, 'incarnation': incarnation, 'role': 'reviewer',
+                'provider': provider, 'model': 'unknown', 'worktree': str(worktree),
+                'firstSeenAt': '2026-12-06T12:00:00Z', 'lastSeenAt': '2026-12-06T12:00:00Z',
+            })
+            run_ids[provider] = run_id
+        review = council_review.start_review(self.root, 'docs/architecture/blueprint.md')
+        for provider, finding_id in (('claude_code', 'claude-finding'), ('codex', 'codex-finding')):
+            council_review.assign_reviewer(self.root, review['reviewId'], provider, run_ids[provider])
+            path = self.root / f'.ai/council/runtime/review-input/{provider}.json'
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps({'status': 'complete', 'findings': [{
+                'id': finding_id, 'severity': 'medium', 'evidence': 'Verified concern',
+                'location': 'docs/architecture/blueprint.md:1',
+            }]}))
+            council_review.record_reviewer(self.root, review['reviewId'], provider, f'.ai/council/runtime/review-input/{provider}.json')
+        return review
+
+    def test_existing_awaiting_synthesis_is_completed_automatically_and_not_repeated(self):
+        self.environment = mock.patch.dict(os.environ, {'CAO_AUTH_LOCAL_TOKEN': 'test-token'})
+        self.environment.start()
+        self.addCleanup(self.environment.stop)
+        review = self.prepare_existing_review()
+        calls = []
+        observed_stages = []
+        synthesis_worktree = self.root / '.cao/worktrees/synthesis'
+        current = {
+            'id': 'cafe1234', 'session_name': 'cao-test-synthesis',
+            'session_incarnation_id': 'inc-synthesis', 'provider': 'kimi_cli',
+            'status': 'completed', 'worktree': str(synthesis_worktree),
+        }
+        def runner(arguments):
+            calls.append(arguments)
+            current_state = self.model.load_state(self.root)
+            observed_stages.append((current_state['stage'], current_state['status']))
+            path = self.root / '.ai/council/runtime/review-input/synthesis.json'
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps({
+                'status': 'complete', 'agreement': [
+                    {'summary': 'Claude concern', 'references': [{'provider': 'claude_code', 'findingId': 'claude-finding'}]},
+                    {'summary': 'Codex concern', 'references': [{'provider': 'codex', 'findingId': 'codex-finding'}]},
+                ], 'disagreement': [], 'unresolved': [],
+            }))
+        state = self.model.complete_synthesis(
+            self.root, review['reviewId'], runner=runner,
+            terminal_lister=lambda session: [{'id': 'cafe1234'}], terminal_reader=lambda terminal_id: current,
+            result_reader=lambda terminal_id: {'success': True, 'output': ''}, session='test-synthesis',
+        )
+        self.assertEqual(state['stage'], 'awaiting-approval')
+        self.assertEqual(state['status'], 'waiting-approval')
+        self.assertEqual(state['reviewId'], review['reviewId'])
+        self.assertEqual(observed_stages, [('synthesis', 'running')])
+        self.assertEqual(len(calls), 1)
+        stored = council_review.load_review(self.root, review['reviewId'])
+        self.assertEqual(stored['synthesis']['status'], 'complete')
+        repeated = self.model.complete_synthesis(
+            self.root, review['reviewId'], runner=runner,
+            terminal_lister=lambda session: [{'id': 'cafe1234'}], terminal_reader=lambda terminal_id: current,
+            result_reader=lambda terminal_id: {'success': True, 'output': ''}, session='test-synthesis',
+        )
+        self.assertEqual(repeated['status'], 'waiting-approval')
+        self.assertEqual(len(calls), 1)
+
+    def test_fake_provider_inception_runs_end_to_end_and_resume_skips_completed_stages(self):
+        self.environment = mock.patch.dict(os.environ, {'CAO_AUTH_LOCAL_TOKEN': 'test-token'})
+        self.environment.start()
+        self.addCleanup(self.environment.stop)
+        (self.root / 'README.md').write_text('Test\n')
+        subprocess.run(['git', 'init', '-q', '-b', 'bootstrap/test', str(self.root)], check=True)
+        subprocess.run(['git', '-C', str(self.root), 'add', 'README.md'], check=True)
+        subprocess.run(['git', '-C', str(self.root), '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-q', '-m', 'Initial'], check=True)
+        sessions = {
+            'cao-bootstrap-discovery': ('aaaa0001', 'kimi_cli'),
+            'cao-bootstrap-architecture': ('aaaa0002', 'kimi_cli'),
+            'cao-bootstrap-claude': ('abc12345', 'claude_code'),
+            'cao-bootstrap-codex': ('def67890', 'codex'),
+            'cao-bootstrap-synthesis': ('cafe1234', 'kimi_cli'),
+            'cao-bootstrap-planning': ('aaaa0003', 'kimi_cli'),
+        }
+        calls = []
+        review_barrier = threading.Barrier(2)
+        def runner(arguments):
+            session = arguments[arguments.index('--session-name') + 1]
+            calls.append(session)
+            if session in ('bootstrap-claude', 'bootstrap-codex'):
+                review_barrier.wait(timeout=2)
+            if session == 'bootstrap-discovery':
+                path = self.root / 'docs/product/vision.md'
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text('# Vision\n\nSmall local notes.\n')
+            elif session == 'bootstrap-architecture':
+                path = self.root / 'docs/architecture/blueprint.md'
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text('# Architecture\n\nStatic browser application.\n')
+            elif session == 'bootstrap-synthesis':
+                path = self.root / '.ai/council/runtime/review-input/synthesis.json'
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps({'status': 'complete', 'agreement': [
+                    {'summary': 'Claude concern', 'references': [{'provider': 'claude_code', 'findingId': 'claude-finding'}]},
+                    {'summary': 'Codex concern', 'references': [{'provider': 'codex', 'findingId': 'codex-finding'}]},
+                ], 'disagreement': [], 'unresolved': []}))
+            elif session == 'bootstrap-planning':
+                path = self.root / '.ai/council/runtime/bootstrap-plan.json'
+                path.write_text(json.dumps({
+                    'milestones': [{'key': 'RELEASE-001', 'title': 'MVP', 'description': 'First slice', 'dueOn': '', 'state': 'open'}],
+                    'items': [
+                        {'key': 'EPIC-001', 'title': 'Application', 'description': 'Product epic', 'kind': 'epic', 'priority': 'high', 'parent': '', 'dependsOn': [], 'milestone': 'RELEASE-001'},
+                        {'key': 'FEAT-001', 'title': 'Walking skeleton', 'description': 'First usable flow', 'kind': 'feature', 'priority': 'high', 'parent': 'EPIC-001', 'dependsOn': ['EPIC-001'], 'milestone': 'RELEASE-001'},
+                    ],
+                }))
+        def lister(session):
+            return [{'id': sessions[session][0]}]
+        def reader(terminal_id):
+            session = next(name for name, values in sessions.items() if values[0] == terminal_id)
+            provider = sessions[session][1]
+            if terminal_id == 'abc12345': worktree = self.root / '.cao/worktrees/claude'
+            elif terminal_id == 'def67890': worktree = self.root / '.cao/worktrees/codex'
+            elif terminal_id == 'cafe1234': worktree = self.root / '.cao/worktrees/synthesis'
+            else: worktree = self.root
+            return {'id': terminal_id, 'session_name': session, 'session_incarnation_id': f'inc-{terminal_id}', 'provider': provider, 'worktree': str(worktree.resolve()), 'status': 'completed'}
+        def results(terminal_id):
+            if terminal_id == 'abc12345':
+                payload = {'status': 'complete', 'findings': [{'id': 'claude-finding', 'severity': 'medium', 'evidence': 'Claude evidence', 'location': 'docs/architecture/blueprint.md:1'}]}
+            elif terminal_id == 'def67890':
+                payload = {'status': 'complete', 'findings': [{'id': 'codex-finding', 'severity': 'low', 'evidence': 'Codex evidence', 'location': 'docs/architecture/blueprint.md:1'}]}
+            else:
+                payload = {'status': 'complete'}
+            return {'success': True, 'output': json.dumps(payload)}
+        state = self.model.run_inception(
+            self.root, 'Test App', 'Small test application', runner=runner,
+            terminal_lister=lister, terminal_reader=reader, result_reader=results,
+        )
+        self.assertEqual(state['stage'], 'awaiting-approval')
+        self.assertEqual(len(calls), 5)
+        review = council_review.load_review(self.root, state['reviewId'])
+        self.assertEqual(review['synthesis']['status'], 'complete')
+        self.assertTrue(all(item['status'] == 'complete' for item in review['reviewers']))
+        self.assertNotEqual(review['reviewers'][0]['runId'], review['reviewers'][1]['runId'])
+        self.assertTrue((self.root / 'docs/product/vision.md').is_file())
+        self.assertTrue((self.root / 'docs/architecture/blueprint.md').is_file())
+        repeated = self.model.run_inception(
+            self.root, 'Test App', 'Small test application', runner=runner,
+            terminal_lister=lister, terminal_reader=reader, result_reader=results,
+        )
+        self.assertEqual(repeated['status'], 'waiting-approval')
+        self.assertEqual(len(calls), 5)
+        with self.assertRaises(ValueError):
+            self.model.approve_architecture(self.root, state['reviewId'], 'kimi', 'Provider self approval')
+        approved = self.model.approve_architecture(self.root, state['reviewId'], 'human-owner', 'Reviewed findings and accept the architecture', approve_vision=True)
+        self.assertEqual(approved['stage'], 'planning')
+        completed = self.model.generate_plan(
+            self.root, runner=runner, terminal_lister=lister, terminal_reader=reader,
+            result_reader=results, openspec_validator=lambda change: None,
+        )
+        self.assertEqual(completed['stage'], 'complete')
+        from tools import council_planning
+        plan = council_planning.load_plan(self.root)
+        self.assertEqual(len(plan['items']), 2)
+        self.assertEqual(len(plan['milestones']), 1)
+        self.assertEqual(plan['approvalStatus'], 'not-approved')
+        self.assertTrue((self.root / 'openspec/changes/bootstrap-test-app/proposal.md').is_file())
+        self.assertEqual(len(calls), 6)
+
+    def test_invalid_generated_plan_preserves_existing_plan_bytes(self):
+        state = self.model.new_state('Invalid Plan', 'Test invalid generation')
+        docs = self.root / 'docs/architecture'
+        docs.mkdir(parents=True)
+        (docs / 'blueprint.md').write_text('# Blueprint\n')
+        review = council_review.start_review(self.root, 'docs/architecture/blueprint.md')
+        review['synthesis']['status'] = 'complete'
+        review['synthesis']['runId'] = 'a' * 64
+        review['resolution'] = {'approver': 'human', 'decision': 'approved', 'rationale': 'Accepted', 'resolvedAt': '2026-12-06T12:00:00Z'}
+        council_review.write_review(self.root, review)
+        state['reviewId'] = review['reviewId']
+        state['stage'] = 'planning'
+        state['status'] = 'ready'
+        self.model.write_state(self.root, state)
+        from tools import council_planning
+        original = council_planning.load_plan(self.root)
+        def runner(arguments):
+            path = self.root / '.ai/council/runtime/bootstrap-plan.json'
+            path.write_text(json.dumps({'milestones': [], 'items': [{
+                'key': 'FEAT-001', 'title': 'Invalid', 'description': '', 'kind': 'feature',
+                'priority': 'high', 'parent': '', 'dependsOn': ['MISSING-001'], 'milestone': '',
+            }]}))
+        current = {'id': 'aaaa0003', 'session_name': 'cao-bootstrap-planning', 'session_incarnation_id': 'inc-plan', 'provider': 'kimi_cli', 'worktree': str(self.root.resolve()), 'status': 'completed'}
+        with self.assertRaises(ValueError):
+            self.model.generate_plan(
+                self.root, runner=runner, terminal_lister=lambda session: [{'id': 'aaaa0003'}],
+                terminal_reader=lambda terminal_id: current,
+                result_reader=lambda terminal_id: {'success': True, 'output': ''},
+            )
+        self.assertEqual(council_planning.load_plan(self.root)['items'], original['items'])
+        self.assertFalse(council_planning.planning_path(self.root).exists())
+
+    def test_main_status_is_read_only_and_hides_description(self):
+        state = self.model.new_state('Status App', 'Private product details')
+        self.model.write_state(self.root, state)
+        before = self.model.bootstrap_path(self.root).read_bytes()
+        output = io.StringIO()
+        with mock.patch.object(self.model.sys, 'stdout', output):
+            result = self.model.main(['--root', str(self.root), 'status'])
+        self.assertEqual(result, 0)
+        payload = json.loads(output.getvalue())
+        self.assertEqual(payload['name'], 'Status App')
+        self.assertNotIn('description', payload)
+        self.assertEqual(self.model.bootstrap_path(self.root).read_bytes(), before)
+
+    def test_existing_artifacts_and_corrupt_state_fail_closed_without_provider_calls(self):
+        state = self.model.new_state('Preserve', 'Existing work must survive')
+        self.model.write_state(self.root, state)
+        vision = self.root / 'docs/product/vision.md'
+        vision.parent.mkdir(parents=True)
+        vision.write_text('Human authored vision\n')
+        calls = []
+        with self.assertRaises(self.model.BootstrapError):
+            self.model.generate_artifact(
+                self.root, state, 'discovery', 'bootstrap-discovery', 'docs/product/vision.md', 'prompt',
+                {'runner': lambda args: calls.append(args), 'terminal_lister': lambda session: [], 'terminal_reader': lambda terminal_id: {}},
+            )
+        self.assertEqual(vision.read_text(), 'Human authored vision\n')
+        self.assertEqual(calls, [])
+        path = self.model.bootstrap_path(self.root)
+        path.write_text('{malformed')
+        before = path.read_bytes()
+        with self.assertRaises(self.model.BootstrapError):
+            self.model.run_inception(self.root, 'Preserve', 'Existing work must survive')
+        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(calls, [])
+
+    def test_review_worktree_must_match_branch_and_baseline(self):
+        (self.root / 'README.md').write_text('Test\n')
+        subprocess.run(['git', 'init', '-q', '-b', 'main', str(self.root)], check=True)
+        subprocess.run(['git', '-C', str(self.root), 'add', 'README.md'], check=True)
+        subprocess.run(['git', '-C', str(self.root), '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-q', '-m', 'Initial'], check=True)
+        baseline = subprocess.check_output(['git', '-C', str(self.root), 'rev-parse', 'HEAD'], text=True).strip()
+        path = self.root / '.cao/worktrees/claude'
+        subprocess.run(['git', '-C', str(self.root), 'worktree', 'add', '-q', '-b', 'wrong/branch', str(path), baseline], check=True)
+        with self.assertRaises(self.model.BootstrapError):
+            self.model.ensure_review_worktree(self.root, 'claude', baseline)
+        self.assertEqual(subprocess.check_output(['git', '-C', str(path), 'branch', '--show-current'], text=True).strip(), 'wrong/branch')
+
+    def test_existing_openspec_content_is_not_overwritten(self):
+        state = self.model.new_state('OpenSpec App', 'Preserve authored planning')
+        change = self.root / 'openspec/changes/bootstrap-openspec-app'
+        change.mkdir(parents=True)
+        (change / 'proposal.md').write_text('Human proposal\n')
+        payload = {'milestones': [], 'items': [{
+            'key': 'EPIC-001', 'title': 'Epic', 'description': 'Scope', 'kind': 'epic',
+            'priority': 'high', 'parent': '', 'dependsOn': [], 'milestone': '',
+        }]}
+        with self.assertRaises(self.model.BootstrapError):
+            self.model.write_openspec_artifacts(self.root, state, payload)
+        self.assertEqual((change / 'proposal.md').read_text(), 'Human proposal\n')
+
+    def test_lost_structured_result_is_uncertain_with_exact_session(self):
+        current = {'id': 'abc12345', 'session_name': 'cao-test', 'session_incarnation_id': 'inc-1', 'provider': 'codex', 'worktree': '/workspace/.cao/test', 'status': 'completed'}
+        def lost(terminal_id):
+            raise self.model.BootstrapError('lost provider output')
+        with self.assertRaises(self.model.BootstrapUncertain) as captured:
+            self.model.run_provider(
+                self.root, 'codex', 'test', '/workspace/.cao/test', 'prompt',
+                runner=lambda args: None, terminal_lister=lambda session: [{'id': 'abc12345'}],
+                terminal_reader=lambda terminal_id: current, result_reader=lost,
+            )
+        self.assertEqual(captured.exception.session, 'cao-test')
+
+    def test_existing_plan_resume_refuses_before_provider_launch(self):
+        state = self.model.new_state('Existing Plan', 'Do not duplicate planning')
+        docs = self.root / 'docs/architecture'
+        docs.mkdir(parents=True)
+        (docs / 'blueprint.md').write_text('# Blueprint\n')
+        review = council_review.start_review(self.root, 'docs/architecture/blueprint.md')
+        review['synthesis']['status'] = 'complete'
+        review['synthesis']['runId'] = 'a' * 64
+        review['resolution'] = {'approver': 'human', 'decision': 'approved', 'rationale': 'Accepted', 'resolvedAt': '2026-12-06T12:00:00Z'}
+        council_review.write_review(self.root, review)
+        state['reviewId'] = review['reviewId']
+        state['stage'] = 'planning'
+        self.model.write_state(self.root, state)
+        from tools import council_planning
+        plan = council_planning.create_item(self.root, {
+            'key': 'EPIC-001', 'title': 'Existing', 'description': '', 'kind': 'epic',
+            'priority': 'high', 'parent': '', 'dependsOn': [], 'milestone': '',
+        }, council_planning.load_plan(self.root)['revision'])
+        before = council_planning.planning_path(self.root).read_bytes()
+        calls = []
+        with self.assertRaises(self.model.BootstrapError):
+            self.model.generate_plan(self.root, runner=lambda args: calls.append(args), openspec_validator=lambda change: None)
+        self.assertEqual(calls, [])
+        self.assertEqual(council_planning.planning_path(self.root).read_bytes(), before)
+
+    def test_resume_with_unrelated_staged_file_preserves_index_and_head(self):
+        (self.root / 'README.md').write_text('Test\n')
+        subprocess.run(['git', 'init', '-q', '-b', 'main', str(self.root)], check=True)
+        subprocess.run(['git', '-C', str(self.root), 'add', 'README.md'], check=True)
+        subprocess.run(['git', '-C', str(self.root), '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-q', '-m', 'Initial'], check=True)
+        artifacts = {
+            'docs/product/vision.md': '# Vision\n',
+            'docs/architecture/blueprint.md': '# Architecture\n',
+        }
+        state = self.model.new_state('Preserve Index', 'Keep unrelated staged work')
+        state['stage'] = 'architecture'
+        for relative, content in artifacts.items():
+            path = self.root / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content)
+            state['artifacts'][relative] = self.model.artifact_digest(path)
+        self.model.write_state(self.root, state)
+        (self.root / 'notes.txt').write_text('Human staged work\n')
+        subprocess.run(['git', '-C', str(self.root), 'add', 'notes.txt'], check=True)
+        head = subprocess.check_output(['git', '-C', str(self.root), 'rev-parse', 'HEAD'], text=True).strip()
+        staged = subprocess.check_output(['git', '-C', str(self.root), 'diff', '--cached', '--name-only'], text=True).splitlines()
+        with mock.patch.object(self.model, 'ensure_review_worktree', side_effect=self.model.BootstrapError('stop after baseline')):
+            with self.assertRaises(self.model.BootstrapError):
+                self.model.run_inception(self.root)
+        self.assertEqual(subprocess.check_output(['git', '-C', str(self.root), 'rev-parse', 'HEAD'], text=True).strip(), head)
+        self.assertEqual(subprocess.check_output(['git', '-C', str(self.root), 'diff', '--cached', '--name-only'], text=True).splitlines(), staged)
+        self.assertEqual((self.root / 'notes.txt').read_text(), 'Human staged work\n')
+
+    def test_malformed_reviewer_does_not_block_valid_result_or_resume_it(self):
+        self.environment = mock.patch.dict(os.environ, {'CAO_AUTH_LOCAL_TOKEN': 'test-token'})
+        self.environment.start()
+        self.addCleanup(self.environment.stop)
+        (self.root / 'README.md').write_text('Test\n')
+        subprocess.run(['git', 'init', '-q', '-b', 'main', str(self.root)], check=True)
+        subprocess.run(['git', '-C', str(self.root), 'add', 'README.md'], check=True)
+        subprocess.run(['git', '-C', str(self.root), '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-q', '-m', 'Initial'], check=True)
+        artifacts = {
+            'docs/product/vision.md': '# Vision\n',
+            'docs/architecture/blueprint.md': '# Architecture\n',
+        }
+        state = self.model.new_state('Reviewer Recovery', 'Preserve independent valid evidence')
+        state['stage'] = 'architecture'
+        for relative, content in artifacts.items():
+            path = self.root / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content)
+            state['artifacts'][relative] = self.model.artifact_digest(path)
+        self.model.write_state(self.root, state)
+        sessions = {'cao-bootstrap-claude': 'abc12345', 'cao-bootstrap-codex': 'def67890'}
+        claude_read = threading.Event()
+        claude_valid = False
+        resume_reads = 0
+        calls = []
+        def runner(arguments):
+            session = arguments[arguments.index('--session-name') + 1] if '--session-name' in arguments else arguments[3]
+            calls.append(session)
+        def lister(session):
+            return [{'id': sessions[session]}]
+        def reader(terminal_id):
+            nonlocal resume_reads
+            role = 'claude' if terminal_id == 'abc12345' else 'codex'
+            if role == 'codex':
+                self.assertTrue(claude_read.wait(timeout=2))
+            else:
+                claude_read.set()
+            status = 'completed'
+            if role == 'claude' and claude_valid:
+                resume_reads += 1
+                if resume_reads == 2:
+                    status = 'processing'
+            return {
+                'id': terminal_id, 'session_name': f'cao-bootstrap-{role}',
+                'session_incarnation_id': f'inc-{role}',
+                'provider': 'claude_code' if role == 'claude' else 'codex',
+                'worktree': str((self.root / '.cao/worktrees' / role).resolve()), 'status': status,
+            }
+        def results(terminal_id):
+            role = 'claude' if terminal_id == 'abc12345' else 'codex'
+            if role == 'claude' and not claude_valid:
+                return {'success': True, 'output': 'not json'}
+            return {'success': True, 'output': json.dumps({'status': 'complete', 'findings': [{
+                'id': f'{role}-finding', 'severity': 'medium', 'evidence': f'{role} evidence',
+                'location': 'docs/architecture/blueprint.md:1',
+            }]})}
+        options = {'runner': runner, 'terminal_lister': lister, 'terminal_reader': reader, 'result_reader': results}
+        with self.assertRaises(self.model.BootstrapError):
+            self.model.run_inception(self.root, **options)
+        state = self.model.load_state(self.root)
+        review = council_review.load_review(self.root, state['reviewId'])
+        claude = next(item for item in review['reviewers'] if item['provider'] == 'claude_code')
+        codex = next(item for item in review['reviewers'] if item['provider'] == 'codex')
+        self.assertNotEqual(claude['status'], 'complete')
+        self.assertEqual(codex['status'], 'complete')
+        self.assertIn('codex', state['runs'])
+        claude_valid = True
+        calls.clear()
+        with mock.patch.object(self.model, 'complete_synthesis', return_value={'stage': 'awaiting-approval'}) as synthesis:
+            self.model.run_inception(self.root, **options)
+        self.assertEqual(calls, ['cao-bootstrap-claude'])
+        synthesis.assert_called_once()
+        review = council_review.load_review(self.root, state['reviewId'])
+        self.assertTrue(all(item['status'] == 'complete' for item in review['reviewers']))
+
+
+if __name__ == '__main__':
+    unittest.main()
