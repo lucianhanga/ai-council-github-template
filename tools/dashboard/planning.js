@@ -1,4 +1,6 @@
 const cards = new Map();
+const milestoneCards = new Map();
+let fieldSequence = 0;
 let latestModel = null;
 let planningToken = '';
 let modelHandler = null;
@@ -42,6 +44,17 @@ function formItem(form) {
     priority: control('priority').value,
     parent: control('parent').value.trim(),
     dependsOn: control('dependsOn').value.split(',').map((value) => value.trim()).filter(Boolean),
+    milestone: control('milestone').value,
+  };
+}
+
+function formMilestone(form) {
+  return {
+    key: form.elements.key.value.trim(),
+    title: form.elements.title.value,
+    description: form.elements.description.value,
+    dueOn: form.elements.dueOn.value,
+    state: 'open',
   };
 }
 
@@ -65,6 +78,8 @@ function field(name, labelText, type = 'text') {
     input.type = type;
   }
   input.name = name;
+  input.id = `plan-field-${fieldSequence += 1}`;
+  label.htmlFor = input.id;
   input.dataset.field = name;
   input.required = ['key', 'title', 'kind', 'priority'].includes(name);
   if (name === 'key') input.readOnly = true;
@@ -83,7 +98,7 @@ function choices(select, values) {
 }
 
 function setFormValues(form, item) {
-  for (const name of ['key', 'title', 'description', 'kind', 'priority', 'parent']) {
+  for (const name of ['key', 'title', 'description', 'kind', 'priority', 'parent', 'milestone']) {
     form.elements[name].value = item[name] || '';
   }
   form.elements.dependsOn.value = (item.dependsOn || []).join(', ');
@@ -107,8 +122,9 @@ function createCard(item) {
   choices(priority.querySelector('select'), ['low', 'medium', 'high', 'urgent']);
   const parent = field('parent', 'Parent');
   const dependencies = field('dependsOn', 'Blocked by (comma-separated keys)');
+  const milestone = field('milestone', 'Milestone', 'select');
   const grid = element('div', '', 'plan-editor-grid');
-  grid.append(key, title, kind, priority, parent, dependencies);
+  grid.append(key, title, kind, priority, parent, dependencies, milestone);
   const actions = element('div', '', 'plan-actions');
   const save = element('button', 'Save changes');
   save.type = 'submit';
@@ -205,7 +221,165 @@ function updateCard(card, item, revision) {
   setFormValues(form, item);
 }
 
+function setMilestoneValues(form, milestone) {
+  for (const name of ['key', 'title', 'description', 'dueOn']) {
+    form.elements[name].value = milestone[name] || '';
+  }
+}
+
+function createMilestoneCard(milestone) {
+  const card = element('article', '', 'issue-card milestone-card');
+  card.dataset.milestoneKey = milestone.key;
+  card.baseRevision = latestModel?.revision;
+  card.dirty = false;
+  card.editVersion = 0;
+  const heading = element('h3', `${milestone.key} · ${milestone.title}`, 'issue-heading');
+  heading.id = `milestone-heading-${milestone.key}`;
+  const form = element('form', '', 'plan-editor');
+  form.setAttribute('aria-labelledby', heading.id);
+  const key = field('key', 'Stable key');
+  const title = field('title', 'Title');
+  const dueOn = field('dueOn', 'Due date (optional)', 'date');
+  const grid = element('div', '', 'plan-editor-grid');
+  grid.append(key, title, dueOn);
+  const description = field('description', 'Description', 'textarea');
+  const actions = element('div', '', 'plan-actions');
+  const save = element('button', 'Save milestone');
+  save.type = 'submit';
+  const reset = element('button', 'Reset draft', 'secondary-button');
+  reset.type = 'button';
+  reset.dataset.action = 'reset';
+  const remove = element('button', 'Delete milestone', 'danger-button');
+  remove.type = 'button';
+  remove.dataset.action = 'delete';
+  const status = element('span', '', 'plan-form-status');
+  status.setAttribute('role', 'status');
+  status.setAttribute('aria-live', 'polite');
+  actions.append(save, reset, remove);
+  form.append(grid, description, actions, status);
+  card.append(heading, form);
+  setMilestoneValues(form, milestone);
+  form.addEventListener('input', () => {
+    card.dirty = true;
+    card.editVersion += 1;
+    status.textContent = 'Draft not saved.';
+  });
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const submittedVersion = card.editVersion;
+    save.disabled = true;
+    status.textContent = 'Saving…';
+    try {
+      const model = await mutation(`/api/plan/milestones/${encodeURIComponent(milestone.key)}`, 'PATCH', {
+        baseRevision: card.baseRevision, milestone: formMilestone(form),
+      });
+      card.baseRevision = model.revision;
+      card.dirty = card.editVersion !== submittedVersion;
+      status.textContent = card.dirty ? 'Saved earlier draft; newer input is not saved.' : 'Saved.';
+      modelHandler?.(model);
+    } catch (error) {
+      status.textContent = errorMessage(error);
+    } finally {
+      save.disabled = false;
+    }
+  });
+  reset.addEventListener('click', () => {
+    card.dirty = false;
+    card.confirmDelete = false;
+    remove.textContent = 'Delete milestone';
+    const current = latestModel?.milestones?.find((candidate) => candidate.key === milestone.key);
+    if (current) {
+      card.baseRevision = latestModel.revision;
+      setMilestoneValues(form, current);
+      status.textContent = 'Draft reset to the latest plan.';
+    } else {
+      milestoneCards.delete(milestone.key);
+      card.remove();
+    }
+  });
+  remove.addEventListener('click', async () => {
+    if (!card.confirmDelete) {
+      card.confirmDelete = true;
+      remove.textContent = 'Confirm delete milestone';
+      status.textContent = 'Delete is not confirmed yet.';
+      return;
+    }
+    remove.disabled = true;
+    try {
+      const model = await mutation(`/api/plan/milestones/${encodeURIComponent(milestone.key)}`, 'DELETE', {
+        baseRevision: card.baseRevision,
+      });
+      card.dirty = false;
+      milestoneCards.delete(milestone.key);
+      modelHandler?.(model);
+    } catch (error) {
+      status.textContent = errorMessage(error);
+    } finally {
+      remove.disabled = false;
+      remove.textContent = 'Delete milestone';
+      card.confirmDelete = false;
+    }
+  });
+  return card;
+}
+
+function updateMilestoneCard(card, milestone, revision) {
+  const form = card.querySelector('form');
+  if (card.dirty) {
+    if (card.baseRevision !== revision) {
+      card.querySelector('.plan-form-status').textContent = 'Plan changed elsewhere; draft preserved. Saving will require reconciliation.';
+    }
+    return;
+  }
+  card.baseRevision = revision;
+  card.querySelector('h3').textContent = `${milestone.key} · ${milestone.title}`;
+  setMilestoneValues(form, milestone);
+}
+
+function updateMilestoneChoices(milestones) {
+  for (const select of document.querySelectorAll('#plan-view [data-field="milestone"]')) {
+    const value = select.value;
+    const options = [new Option('No milestone', '')];
+    for (const milestone of milestones) options.push(new Option(`${milestone.key} · ${milestone.title}`, milestone.key));
+    if (value && !milestones.some((milestone) => milestone.key === value)) {
+      options.push(new Option(`${value} · deleted elsewhere`, value));
+    }
+    select.replaceChildren(...options);
+    select.value = value;
+  }
+}
+
 function initializeControls() {
+  const milestoneCreate = document.getElementById('milestone-create-form');
+  if (milestoneCreate.dataset.initialized !== 'true') {
+    milestoneCreate.dataset.initialized = 'true';
+    milestoneCreate.editVersion = 0;
+    milestoneCreate.addEventListener('input', () => { milestoneCreate.editVersion += 1; });
+    milestoneCreate.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const submittedVersion = milestoneCreate.editVersion;
+      const submit = milestoneCreate.querySelector('[type="submit"]');
+      submit.disabled = true;
+      const status = document.getElementById('milestone-create-status');
+      status.textContent = 'Creating…';
+      try {
+        const model = await mutation('/api/plan/milestones', 'POST', {
+          baseRevision: latestModel.revision, milestone: formMilestone(milestoneCreate),
+        });
+        if (milestoneCreate.editVersion === submittedVersion) {
+          milestoneCreate.reset();
+          status.textContent = 'Created.';
+        } else {
+          status.textContent = 'Created earlier draft; newer input is not saved.';
+        }
+        modelHandler?.(model);
+      } catch (error) {
+        status.textContent = errorMessage(error);
+      } finally {
+        submit.disabled = false;
+      }
+    });
+  }
   const create = document.getElementById('plan-create-form');
   if (create.dataset.initialized === 'true') return;
   create.dataset.initialized = 'true';
@@ -257,7 +431,7 @@ function initializeControls() {
       const preview = await request('/api/plan/preview');
       const lines = [`Revision: ${preview.revision}`, `Approval: ${preview.approvalStatus}`];
       for (const [index, operation] of (preview.operations || []).entries()) {
-        const target = operation.parent ? ` parent=${operation.parent}` : operation.blockedBy ? ` blockedBy=${operation.blockedBy}` : '';
+        const target = operation.parent ? ` parent=${operation.parent}` : operation.blockedBy ? ` blockedBy=${operation.blockedBy}` : operation.milestone ? ` milestone=${operation.milestone}` : '';
         lines.push(`${index + 1}. ${operation.action} ${operation.key}${target}`);
       }
       lines.push(`Publication: ${preview.publication}`);
@@ -276,7 +450,34 @@ export function renderPlan(model, actionToken = planningToken, onModel = modelHa
   mutationStartHandler = onMutationStart;
   initializeControls();
   const items = Array.isArray(model?.items) ? model.items : [];
-  document.getElementById('plan-status').textContent = `${items.length} items · revision ${(model?.revision || '').slice(0, 12) || 'unknown'}`;
+  const milestones = Array.isArray(model?.milestones) ? model.milestones : [];
+  updateMilestoneChoices(milestones);
+  document.getElementById('plan-status').textContent = `${items.length} items · ${milestones.length} milestones · revision ${(model?.revision || '').slice(0, 12) || 'unknown'}`;
+  const milestoneContainer = document.getElementById('milestone-items');
+  const milestoneNodes = milestones.map((milestone) => {
+    let card = milestoneCards.get(milestone.key);
+    if (!card) {
+      card = createMilestoneCard(milestone);
+      card.baseRevision = model.revision;
+      milestoneCards.set(milestone.key, card);
+    }
+    updateMilestoneCard(card, milestone, model.revision);
+    return card;
+  });
+  for (const [key, card] of milestoneCards) {
+    if (!milestones.some((milestone) => milestone.key === key)) {
+      if (card.dirty) {
+        card.querySelector('.plan-form-status').textContent = 'Milestone deleted elsewhere; draft preserved. Reset to acknowledge deletion.';
+        milestoneNodes.push(card);
+      } else {
+        milestoneCards.delete(key);
+      }
+    }
+  }
+  const currentMilestones = Array.from(milestoneContainer.children);
+  if (currentMilestones.length !== milestoneNodes.length || currentMilestones.some((node, index) => node !== milestoneNodes[index])) {
+    milestoneContainer.replaceChildren(...milestoneNodes);
+  }
   const approval = model?.approval;
   const approvalStatus = model?.approvalStatus || 'not-approved';
   document.getElementById('plan-approval-status').textContent = approval
@@ -289,6 +490,7 @@ export function renderPlan(model, actionToken = planningToken, onModel = modelHa
       card = createCard(item);
       card.baseRevision = model.revision;
       cards.set(item.key, card);
+      updateMilestoneChoices(milestones);
       setFormValues(card.querySelector('form'), item);
     }
     updateCard(card, item, model.revision);

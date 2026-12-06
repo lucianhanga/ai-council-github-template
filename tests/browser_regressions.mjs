@@ -288,11 +288,42 @@ assert.equal(state.createVisible, true);
 assert.match(state.empty, /0 items/);
 
 await evaluate(`(() => {
+  const form = document.getElementById('milestone-create-form');
+  form.elements.key.value = 'RELEASE-001';
+  form.elements.title.value = 'Walking skeleton';
+  form.elements.description.value = 'First usable slice';
+  form.elements.dueOn.value = '2026-12-31';
+  form.requestSubmit();
+})()`);
+await waitFor(`document.querySelectorAll('[data-milestone-key="RELEASE-001"]').length === 1`, 'milestone card');
+assert.equal(await evaluate(`document.querySelector('[data-milestone-key="RELEASE-001"] [data-field="dueOn"]').value`), '2026-12-31');
+await evaluate(`(() => {
+  const card = document.querySelector('[data-milestone-key="RELEASE-001"]');
+  card.querySelector('[data-field="title"]').value = 'MVP foundation';
+  card.querySelector('[data-field="title"]').dispatchEvent(new Event('input', {bubbles: true}));
+  card.querySelector('form').requestSubmit();
+})()`);
+await waitFor(`document.querySelector('[data-milestone-key="RELEASE-001"] .plan-form-status').textContent === 'Saved.'`, 'milestone edit');
+
+await evaluate(`(() => {
+  const form = document.getElementById('milestone-create-form');
+  form.elements.key.value = 'RELEASE-002';
+  form.elements.title.value = 'Disposable milestone';
+  form.requestSubmit();
+})()`);
+await waitFor(`document.querySelector('[data-milestone-key="RELEASE-002"]')`, 'second milestone');
+await evaluate(`document.querySelector('[data-milestone-key="RELEASE-002"] [data-action="delete"]').click()`);
+assert.match(await evaluate(`document.querySelector('[data-milestone-key="RELEASE-002"] [data-action="delete"]').textContent`), /Confirm/);
+await evaluate(`document.querySelector('[data-milestone-key="RELEASE-002"] [data-action="delete"]').click()`);
+await waitFor(`!document.querySelector('[data-milestone-key="RELEASE-002"]')`, 'milestone delete');
+
+await evaluate(`(() => {
   const form = document.getElementById('plan-create-form');
   form.elements.key.value = 'DOC-001';
   form.elements.title.value = 'Document manager skeleton';
   form.elements.description.value = 'Upload and retrieve one document';
   form.elements.kind.value = 'epic';
+  form.elements.milestone.value = 'RELEASE-001';
   form.querySelector('[name="priority"]').value = 'high';
   form.requestSubmit();
 })()`);
@@ -309,6 +340,35 @@ await evaluate(`(() => {
   form.requestSubmit();
 })()`);
 await waitFor(`document.querySelectorAll('.plan-card').length === 2`, 'dependent plan card');
+assert.equal(await evaluate(`document.querySelector('[data-plan-key="DOC-001"] [data-field="milestone"]').value`), 'RELEASE-001');
+await evaluate(`(() => {
+  const card = document.querySelector('[data-milestone-key="RELEASE-001"]');
+  card.querySelector('[data-action="delete"]').click();
+  card.querySelector('[data-action="delete"]').click();
+})()`);
+await waitFor(`document.querySelector('[data-milestone-key="RELEASE-001"] .plan-form-status').textContent.includes('assigned')`, 'assigned milestone deletion refusal');
+
+await evaluate(`(() => {
+  const card = document.querySelector('[data-milestone-key="RELEASE-001"]');
+  const input = card.querySelector('[data-field="description"]');
+  input.value = 'Unsaved milestone draft';
+  input.dispatchEvent(new Event('input', {bubbles: true}));
+})()`);
+await evaluate(`(async () => {
+  const config = await fetch('/api/dashboard/config').then((response) => response.json());
+  const plan = await fetch('/api/plan').then((response) => response.json());
+  await fetch('/api/plan/milestones/RELEASE-001', {
+    method: 'PATCH', headers: {'Content-Type': 'application/json', 'X-Council-Token': config.actionToken},
+    body: JSON.stringify({baseRevision: plan.revision, milestone: {
+      key: 'RELEASE-001', title: 'Remote milestone title', description: 'Remote description', dueOn: '', state: 'open',
+    }}),
+  });
+})()`);
+await sleep(3500);
+assert.equal(await evaluate(`document.querySelector('[data-milestone-key="RELEASE-001"] [data-field="description"]').value`), 'Unsaved milestone draft');
+assert.match(await evaluate(`document.querySelector('[data-milestone-key="RELEASE-001"] .plan-form-status').textContent`), /changed elsewhere/i);
+await evaluate(`document.querySelector('[data-milestone-key="RELEASE-001"] [data-action="reset"]').click()`);
+assert.equal(await evaluate(`document.querySelector('[data-milestone-key="RELEASE-001"] [data-field="description"]').value`), 'Remote description');
 
 await evaluate(`(() => {
   const card = document.querySelector('[data-plan-key="DOC-001"]');
@@ -453,6 +513,8 @@ assert.match(await evaluate(`document.querySelector('[data-plan-key="DOC-001"] [
 await evaluate(`document.getElementById('plan-preview-button').click()`);
 await waitFor(`document.getElementById('plan-preview-content').textContent.includes('set-blocked-by')`, 'publication preview');
 state = await evaluate(`document.getElementById('plan-preview-content').textContent`);
+assert.match(state, /create-milestone RELEASE-001/);
+assert.match(state, /create-issue DOC-001 milestone=RELEASE-001/);
 assert.match(state, /create-issue/);
 assert.match(state, /DOC-002/);
 assert.match(state, /not-attempted/);
@@ -462,6 +524,32 @@ await evaluate(`document.querySelector('[data-plan-key="DOC-003"] [data-action="
 assert.match(await evaluate(`document.querySelector('[data-plan-key="DOC-003"] [data-action="delete"]').textContent`), /Confirm/);
 await evaluate(`document.querySelector('[data-plan-key="DOC-003"] [data-action="delete"]').click()`);
 await waitFor(`document.querySelectorAll('.plan-card').length === 2`, 'confirmed delete');
+
+await evaluate(`(() => {
+  const card = document.querySelector('[data-plan-key="DOC-001"]');
+  const select = card.querySelector('[data-field="milestone"]');
+  select.value = 'RELEASE-001';
+  select.dispatchEvent(new Event('input', {bubbles: true}));
+})()`);
+await evaluate(`(async () => {
+  const config = await fetch('/api/dashboard/config').then((response) => response.json());
+  const plan = await fetch('/api/plan').then((response) => response.json());
+  const item = plan.items.find((candidate) => candidate.key === 'DOC-001');
+  item.milestone = '';
+  await fetch('/api/plan/items/DOC-001', {
+    method: 'PATCH', headers: {'Content-Type': 'application/json', 'X-Council-Token': config.actionToken},
+    body: JSON.stringify({baseRevision: plan.revision, item}),
+  });
+  const changed = await fetch('/api/plan').then((response) => response.json());
+  await fetch('/api/plan/milestones/RELEASE-001', {
+    method: 'DELETE', headers: {'Content-Type': 'application/json', 'X-Council-Token': config.actionToken},
+    body: JSON.stringify({baseRevision: changed.revision}),
+  });
+})()`);
+await sleep(3500);
+assert.equal(await evaluate(`document.querySelector('[data-plan-key="DOC-001"] [data-field="milestone"]').value`), 'RELEASE-001');
+assert.match(await evaluate(`document.querySelector('[data-plan-key="DOC-001"] [data-field="milestone"]').selectedOptions[0].textContent`), /deleted|unavailable/i);
+assert.match(await evaluate(`document.querySelector('[data-plan-key="DOC-001"] .plan-form-status').textContent`), /changed elsewhere/i);
 
 await evaluate(`document.getElementById('plan-create-form').elements.key.focus()`);
 await send('Input.dispatchKeyEvent', {type: 'rawKeyDown', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9});

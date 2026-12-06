@@ -32,18 +32,31 @@ class PlanningModelTests(unittest.TestCase):
         value.update(changes)
         return value
 
+    def milestone(self, key='RELEASE-001', **changes):
+        value = {
+            'key': key,
+            'title': 'Walking skeleton',
+            'description': 'First usable product slice',
+            'dueOn': '2026-12-31',
+            'state': 'open',
+        }
+        value.update(changes)
+        return value
+
     def path(self):
         return self.root / '.ai/council/runtime/planning.json'
 
     def test_create_preserves_stable_items_and_computes_exact_revision(self):
         empty = self.model.load_plan(self.root)
         created = self.model.create_item(self.root, self.item(), empty['revision'])
+        normalized = dict(self.item(), milestone='')
         expected = hashlib.sha256(json.dumps(
-            [self.item()], separators=(',', ':'), sort_keys=True, ensure_ascii=True,
+            {'items': [normalized], 'milestones': []}, separators=(',', ':'), sort_keys=True, ensure_ascii=True,
         ).encode()).hexdigest()
         self.assertEqual(created['revision'], expected)
-        self.assertEqual(created['items'], [self.item()])
-        self.assertEqual(self.model.load_plan(self.root)['items'], [self.item()])
+        self.assertEqual(created['items'], [normalized])
+        self.assertEqual(created['milestones'], [])
+        self.assertEqual(self.model.load_plan(self.root)['items'], [normalized])
         self.assertEqual(self.path().stat().st_mode & 0o777, 0o600)
         self.assertEqual(self.path().parent.stat().st_mode & 0o777, 0o700)
 
@@ -197,6 +210,110 @@ class PlanningModelTests(unittest.TestCase):
                 self.model.load_plan(self.root)
         self.path().write_bytes(original)
         self.assertEqual(self.model.load_plan(self.root)['revision'], plan['revision'])
+
+    def test_milestone_crud_assignment_and_preview_order(self):
+        plan = self.model.load_plan(self.root)
+        plan = self.model.create_milestone(self.root, self.milestone(), plan['revision'])
+        self.assertEqual(plan['milestones'], [self.milestone()])
+        plan = self.model.create_item(self.root, self.item(milestone='RELEASE-001'), plan['revision'])
+        self.assertEqual(plan['items'][0]['milestone'], 'RELEASE-001')
+        edited = self.model.update_milestone(
+            self.root, 'RELEASE-001', self.milestone(title='MVP', dueOn=''), plan['revision'],
+        )
+        self.assertEqual(edited['milestones'][0]['title'], 'MVP')
+        self.assertEqual(edited['items'], plan['items'])
+        preview = self.model.preview_plan(self.root)
+        self.assertEqual(preview['operations'][0]['action'], 'create-milestone')
+        self.assertEqual(preview['operations'][0]['key'], 'RELEASE-001')
+        self.assertEqual(preview['operations'][1]['milestone'], 'RELEASE-001')
+        remaining = self.model.delete_item(self.root, 'EPIC-001', edited['revision'])
+        remaining = self.model.delete_milestone(self.root, 'RELEASE-001', remaining['revision'])
+        self.assertEqual(remaining['milestones'], [])
+
+    def test_invalid_milestones_and_references_never_write(self):
+        plan = self.model.create_milestone(
+            self.root, self.milestone(), self.model.load_plan(self.root)['revision'],
+        )
+        before = self.path().read_bytes()
+        cases = (
+            self.milestone(key='lowercase'),
+            self.milestone(title=''),
+            self.milestone(description='x' * 4001),
+            self.milestone(dueOn='2026-02-30'),
+            self.milestone(dueOn='31-12-2026'),
+            self.milestone(dueOn=None),
+            self.milestone(state='closed'),
+            self.milestone(unknown='raw'),
+        )
+        for value in cases:
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    self.model.create_milestone(self.root, value, plan['revision'])
+                self.assertEqual(self.path().read_bytes(), before)
+        with self.assertRaises(ValueError):
+            self.model.create_milestone(self.root, self.milestone(), plan['revision'])
+        with self.assertRaises(ValueError):
+            self.model.create_item(self.root, self.item(milestone='MISSING-001'), plan['revision'])
+        self.assertEqual(self.path().read_bytes(), before)
+
+    def test_assigned_milestone_deletion_and_stale_writes_preserve_plan(self):
+        plan = self.model.create_milestone(
+            self.root, self.milestone(), self.model.load_plan(self.root)['revision'],
+        )
+        plan = self.model.create_item(self.root, self.item(milestone='RELEASE-001'), plan['revision'])
+        before = self.path().read_bytes()
+        with self.assertRaises(ValueError):
+            self.model.delete_milestone(self.root, 'RELEASE-001', plan['revision'])
+        with self.assertRaises(self.model.RevisionConflict):
+            self.model.update_milestone(
+                self.root, 'RELEASE-001', self.milestone(title='Conflict'), '0' * 64,
+            )
+        self.assertEqual(self.path().read_bytes(), before)
+
+    def test_milestone_and_assignment_edits_make_approval_stale(self):
+        plan = self.model.create_milestone(
+            self.root, self.milestone(), self.model.load_plan(self.root)['revision'],
+        )
+        plan = self.model.create_item(self.root, self.item(), plan['revision'])
+        approved = self.model.approve_plan(self.root, plan['revision'], 'human-owner')
+        changed = self.model.update_milestone(
+            self.root, 'RELEASE-001', self.milestone(title='Changed'), approved['revision'],
+        )
+        self.assertEqual(changed['approvalStatus'], 'stale')
+        approved = self.model.approve_plan(self.root, changed['revision'], 'human-owner')
+        assigned = self.model.update_item(
+            self.root, 'EPIC-001', self.item(milestone='RELEASE-001'), approved['revision'],
+        )
+        self.assertEqual(assigned['approvalStatus'], 'stale')
+        self.assertNotEqual(assigned['revision'], approved['revision'])
+
+    def test_pre_milestone_plan_normalizes_without_writing_and_stales_approval(self):
+        items = [self.item()]
+        old_revision = hashlib.sha256(json.dumps(
+            items, separators=(',', ':'), sort_keys=True, ensure_ascii=True,
+        ).encode()).hexdigest()
+        old = {
+            'schema': 1, 'items': items, 'revision': old_revision,
+            'createdAt': '2026-12-05T00:00:00Z', 'updatedAt': '2026-12-05T00:00:00Z',
+            'approval': {
+                'approver': 'human-owner', 'decision': 'approved',
+                'revision': old_revision, 'decidedAt': '2026-12-05T00:00:00Z',
+            },
+        }
+        self.path().parent.mkdir(parents=True)
+        self.path().write_text(json.dumps(old))
+        before = self.path().read_bytes()
+        loaded = self.model.load_plan(self.root)
+        self.assertEqual(loaded['milestones'], [])
+        self.assertEqual(loaded['items'][0]['milestone'], '')
+        self.assertEqual(loaded['approvalStatus'], 'stale')
+        self.assertNotEqual(loaded['revision'], old_revision)
+        self.assertEqual(self.path().read_bytes(), before)
+        old['revision'] = '0' * 64
+        old['approval']['revision'] = '0' * 64
+        self.path().write_text(json.dumps(old))
+        with self.assertRaises(ValueError):
+            self.model.load_plan(self.root)
 
 
 if __name__ == '__main__':
