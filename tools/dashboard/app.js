@@ -3,6 +3,7 @@ import { renderAgents } from '/agents.js';
 import { renderReviews } from '/review.js';
 import { renderPlan } from '/planning.js';
 import { renderHistory } from '/history.js';
+import { renderStatistics } from '/statistics.js';
 
 const state = {
   actionToken: '',
@@ -33,6 +34,9 @@ const state = {
   historyTimer: null,
   historyRequest: null,
   historyIteration: 'all',
+  statisticsModel: null,
+  statisticsTimer: null,
+  statisticsRequest: null,
 };
 
 const byId = (id) => document.getElementById(id);
@@ -572,15 +576,35 @@ async function refreshHistory() {
   }
 }
 
+async function refreshStatistics() {
+  if (state.statisticsRequest) return;
+  state.statisticsRequest = new AbortController();
+  const status = byId('statistics-status');
+  try {
+    state.statisticsModel = await fetchJSON('/api/statistics', { signal: state.statisticsRequest.signal });
+    renderStatistics(state.statisticsModel);
+  } catch (error) {
+    if (error.name === 'AbortError') return;
+    renderStatistics({
+      ...(state.statisticsModel || {}),
+      errors: [...(state.statisticsModel?.errors || []), `Current statistics read failed: ${error.message}`].slice(0, 8),
+    });
+    status.textContent = `Statistics unavailable: ${error.message}. Other views remain usable.`;
+  } finally {
+    state.statisticsRequest = null;
+  }
+}
+
 function syncView() {
   const requested = window.location.hash.slice(1).split('?')[0];
-  if (['workflow', 'plan', 'progress', 'history', 'backlog', 'agents', 'review'].includes(requested)) state.view = requested;
+  if (['workflow', 'plan', 'progress', 'history', 'backlog', 'agents', 'review', 'statistics'].includes(requested)) state.view = requested;
   setDashboardView(state.view);
   if (state.deliveryModel) renderDelivery(state.deliveryModel);
   if (state.runsModel) renderAgents(state.runsModel, [...state.currentTerminals.values()], state.caoFresh);
   if (state.reviewsModel) renderReviews(state.reviewsModel);
   if (state.planModel) renderPlan(state.planModel, state.actionToken, applyPlanModel, notePlanMutation);
   if (state.historyModel) applyHistoryModel(state.historyModel);
+  if (state.statisticsModel) renderStatistics(state.statisticsModel);
 }
 
 async function start() {
@@ -588,13 +612,14 @@ async function start() {
   window.addEventListener('hashchange', syncView);
   const config = await fetchJSON('/api/dashboard/config');
   state.actionToken = config.actionToken;
-  await Promise.all([refresh(), refreshDelivery(), refreshAgents(), refreshReviews(), refreshPlan(), refreshHistory()]);
+  await Promise.all([refresh(), refreshDelivery(), refreshAgents(), refreshReviews(), refreshPlan(), refreshHistory(), refreshStatistics()]);
   state.timer = window.setInterval(refresh, 3000);
   state.deliveryTimer = window.setInterval(refreshDelivery, 3000);
   state.runsTimer = window.setInterval(refreshAgents, 3000);
   state.reviewsTimer = window.setInterval(refreshReviews, 3000);
   state.planTimer = window.setInterval(refreshPlan, 3000);
   state.historyTimer = window.setInterval(refreshHistory, 3000);
+  state.statisticsTimer = window.setInterval(refreshStatistics, 3000);
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
       window.clearInterval(state.timer);
@@ -603,18 +628,21 @@ async function start() {
       window.clearInterval(state.reviewsTimer);
       window.clearInterval(state.planTimer);
       window.clearInterval(state.historyTimer);
+      window.clearInterval(state.statisticsTimer);
       state.timer = null;
       state.deliveryTimer = null;
       state.runsTimer = null;
       state.reviewsTimer = null;
       state.planTimer = null;
       state.historyTimer = null;
+      state.statisticsTimer = null;
       state.request?.abort();
       state.deliveryRequest?.abort();
       state.runsRequest?.abort();
       state.reviewsRequest?.abort();
       state.planRequest?.abort();
       state.historyRequest?.abort();
+      state.statisticsRequest?.abort();
     } else {
       refresh();
       refreshDelivery();
@@ -622,12 +650,14 @@ async function start() {
       refreshReviews();
       refreshPlan();
       refreshHistory();
+      refreshStatistics();
       state.timer = window.setInterval(refresh, 3000);
       state.deliveryTimer = window.setInterval(refreshDelivery, 3000);
       state.runsTimer = window.setInterval(refreshAgents, 3000);
       state.reviewsTimer = window.setInterval(refreshReviews, 3000);
       state.planTimer = window.setInterval(refreshPlan, 3000);
       state.historyTimer = window.setInterval(refreshHistory, 3000);
+      state.statisticsTimer = window.setInterval(refreshStatistics, 3000);
     }
   });
 }

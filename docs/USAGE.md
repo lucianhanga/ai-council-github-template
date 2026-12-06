@@ -50,7 +50,7 @@ Review `CONFLICT` output and commit the overlay on a feature branch. Existing ap
 
 Open the returned `http://127.0.0.1:<port>` URL. `ui` runs in the foreground; `ui-background` returns to the terminal. Cold CAO startup can take time. If a URL stops working, retrieve a fresh URL before debugging.
 
-GitHub project, issue, parent, dependency, and attention links open in a new tab with `noopener noreferrer`; the dashboard's own Workflow/Plan/Progress/History/Backlog/Agents/Review navigation stays in the current tab.
+GitHub project, issue, parent, dependency, and attention links open in a new tab with `noopener noreferrer`; the dashboard's own Workflow/Plan/Progress/History/Backlog/Agents/Review/Statistics navigation stays in the current tab.
 
 Useful operations:
 
@@ -134,6 +134,22 @@ python3 tools/council_history.py purge --before 2026-01-01T00:00:00Z
 ```
 
 Use a real UTC cutoff you intend; failed sync and dashboard reads never purge. History is observational, not GitHub authority. There is no scheduler or automatic backfill.
+
+## Inspect exact-run statistics
+
+Open **Statistics** for current/past exact-run counts, providers, explicit roles, health, duration coverage, and observed processing parallelism. No role is inferred from a provider, and reused terminal identities remain past when their incarnation differs.
+
+Durations use first/last-seen timestamps. Active runs are right-censored at the displayed cutoff; observed and completed averages are labeled separately. Parallelism uses explicit samples only. To capture the current exact CAO state from inside the repository container:
+
+```bash
+./ai-council shell
+python3 tools/council_statistics.py capture
+exit
+```
+
+Samples retain only run IDs, health status, repository, and timestamp. Repeated identical capture is idempotent. There is no scheduler; intervals over 300 seconds are gaps and excluded from the covered denominator. Zero processing is shown only when actually observed. CAO outage, missing history, PR/CI outcomes, and provider usage/cost remain unavailable or unknown without verified evidence.
+
+Statistics reads use CAO loopback and project-owned records without GitHub writes or runtime mutation. All metrics have textual labels, and parallelism SVG has an equivalent table.
 
 ## Publish an approved plan from the host
 

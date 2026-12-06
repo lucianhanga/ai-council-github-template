@@ -158,7 +158,7 @@ state = await evaluate(`({
   synthesis: document.querySelector('[data-review-current="true"] .review-synthesis')?.textContent,
   escalation: document.querySelector('[data-review-current="true"] .review-escalation')?.textContent,
 })`);
-assert.deepEqual(state.navigation, ['workflow', 'plan', 'progress', 'history', 'backlog', 'agents', 'review']);
+assert.deepEqual(state.navigation, ['workflow', 'plan', 'progress', 'history', 'backlog', 'agents', 'review', 'statistics']);
 assert.match(state.status, /1 current/);
 assert.match(state.status, /1 historical/);
 assert.equal(state.current, 1);
@@ -283,7 +283,7 @@ state = await evaluate(`({
   createVisible: !document.getElementById('plan-create-form').hidden,
   empty: document.getElementById('plan-status').textContent,
 })`);
-assert.deepEqual(state.navigation, ['workflow', 'plan', 'progress', 'history', 'backlog', 'agents', 'review']);
+assert.deepEqual(state.navigation, ['workflow', 'plan', 'progress', 'history', 'backlog', 'agents', 'review', 'statistics']);
 assert.equal(state.createVisible, true);
 assert.match(state.empty, /0 items/);
 
@@ -544,6 +544,59 @@ assert.match(await evaluate(`document.getElementById('agents-status').textConten
 await evaluate(`window.fetch = window.historyOriginalFetch`);
 await waitFor(`!document.getElementById('history-status').textContent.includes('unavailable')`, 'history recovery');
 console.log('PASS history polling isolation');
+
+await navigate('#statistics');
+await waitFor(`document.querySelectorAll('#parallelism-table tbody tr').length === 2`, 'statistics parallelism table');
+state = await evaluate(`({
+  status: document.getElementById('statistics-status').textContent,
+  providers: document.getElementById('provider-table').textContent,
+  roles: document.getElementById('role-table').textContent,
+  health: document.getElementById('health-table').textContent,
+  durations: document.getElementById('duration-summary').textContent,
+  chartTitle: document.getElementById('parallelism-chart-title')?.textContent,
+  chartRole: document.getElementById('parallelism-chart')?.getAttribute('role'),
+  prCi: document.getElementById('pr-ci-status').textContent,
+  usage: document.getElementById('usage-status').textContent,
+  links: document.querySelectorAll('#statistics-view a').length,
+})`);
+assert.match(state.status, /1 current/);
+assert.match(state.status, /4 past/);
+assert.match(state.providers, /kimi_cli/);
+assert.match(state.roles, /implementer/);
+assert.match(state.health, /completed/);
+assert.match(state.durations, /300/);
+assert.match(state.durations, /0 censored/);
+assert.match(state.chartTitle, /parallelism/i);
+assert.equal(state.chartRole, 'img');
+assert.match(state.prCi, /unavailable/);
+assert.match(state.usage, /unavailable/);
+assert.equal(state.links, 0);
+await evaluate(`(async () => {
+  const { renderStatistics } = await import('/statistics.js');
+  renderStatistics({});
+})()`);
+assert.match(await evaluate(`document.getElementById('statistics-status').textContent`), /unknown current/);
+assert.doesNotMatch(await evaluate(`document.getElementById('duration-summary').textContent`), /unknowns/);
+await navigate('#review');
+await navigate('#statistics');
+await evaluate(`document.getElementById('parallelism-table').focus()`);
+assert.equal(await evaluate(`document.activeElement.id`), 'parallelism-table');
+await send('Emulation.setDeviceMetricsOverride', {width: 375, height: 812, deviceScaleFactor: 1, mobile: true});
+assert.equal(await evaluate(`document.documentElement.scrollWidth <= window.innerWidth`), true);
+await send('Emulation.clearDeviceMetricsOverride');
+console.log('PASS statistics workspace');
+
+await evaluate(`(() => {
+  window.statisticsOriginalFetch = window.fetch;
+  window.fetch = (input, options) => String(input) === '/api/statistics'
+    ? Promise.reject(new Error('forced statistics outage'))
+    : window.statisticsOriginalFetch(input, options);
+})()`);
+await waitFor(`document.getElementById('statistics-status').textContent.includes('unavailable')`, 'statistics outage');
+assert.match(await evaluate(`document.getElementById('agents-status').textContent`), /current/);
+await evaluate(`window.fetch = window.statisticsOriginalFetch`);
+await waitFor(`!document.getElementById('statistics-status').textContent.includes('unavailable')`, 'statistics recovery');
+console.log('PASS statistics polling isolation');
 
 await fetch(`http://127.0.0.1:${debugPort}/json/close/${target.id}`);
 socket.close();
