@@ -33,9 +33,9 @@ class CockpitLauncherTests(unittest.TestCase):
         self.env['CALL_LOG'] = str(self.calls)
         self.env['PATH'] = f'{self.bin}:{self.env["PATH"]}'
 
-    def run_launcher(self, command):
+    def run_launcher(self, command, *args):
         return subprocess.run(
-            [str(ROOT / 'ai-council'), command],
+            [str(ROOT / 'ai-council'), command, *args],
             cwd=ROOT,
             env=self.env,
             capture_output=True,
@@ -62,6 +62,24 @@ class CockpitLauncherTests(unittest.TestCase):
         self.assertIn('python3 -m tools.council_dashboard', script)
         self.assertIn('CAO_MEMORY_ENABLED=false', script)
         self.assertIn('http://127.0.0.1:49737', result.stdout)
+
+    def test_automation_commands_delegate_to_the_python_module(self):
+        python = self.bin / 'python3'
+        log = self.tmp.name + '/python-calls'
+        python.write_text('#!/usr/bin/env bash\nprintf \'%s\\n\' "$*" >> "$PYTHON_LOG"\n')
+        python.chmod(0o755)
+        self.env['PYTHON_LOG'] = log
+        for args in (
+            ('next',), ('implement', 'owner/name#2'), ('review', 'owner/name#2', '--change', 'add-focused'),
+        ):
+            with self.subTest(args=args):
+                result = self.run_launcher(*args)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        calls = pathlib.Path(log).read_text()
+        self.assertIn('tools/council_automation.py', calls)
+        self.assertIn('next', calls)
+        self.assertIn('implement owner/name#2', calls)
+        self.assertIn('review owner/name#2 --change add-focused', calls)
 
 
 if __name__ == '__main__':

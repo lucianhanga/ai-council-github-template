@@ -1,0 +1,61 @@
+# Spec Delta
+
+## Purpose
+
+Moves an approved, published backlog item into isolated implementation and independent review through thin commands that reuse GitHub snapshots, Git worktrees, CAO, and exact CR2 run records without introducing another orchestrator.
+
+## ADDED Requirements
+
+### Requirement: Approved eligible issue selection
+
+`./ai-council next` SHALL use only a complete fresh configured CR1 snapshot and a complete M3 journal mapping the selected stable key to the same open issue. Closed, blocked, parent, excluded, stale, unapproved, ambiguous, or unmapped work SHALL NOT be selected.
+
+#### Scenario: Select the next leaf issue
+
+- **WHEN** the snapshot contains a blocked item and an eligible published leaf item
+- **THEN** the command selects the leaf with its exact issue and focused change without contacting GitHub or mutating runtime state
+
+### Requirement: Strict command and change correlation
+
+`implement` and `review` SHALL accept exactly one syntactically valid owner/repository#issue and identify one active focused OpenSpec change, with an explicit option to disambiguate multiple changes. Missing, foreign, malformed, or ambiguous input SHALL fail before Git, provider, or runtime mutation.
+
+#### Scenario: Ambiguous active changes
+
+- **WHEN** more than one active change exists and no `--change` option identifies the intended one
+- **THEN** the command refuses launch and identifies the ambiguity without exposing file contents
+
+### Requirement: Isolated role-specific worktrees
+
+Implementation and review SHALL use separate task-specific Git branches/worktrees with exact issue/change/role correlation. Existing dirty work, unrelated branches, protected main, and project-owned runtime files SHALL remain unchanged during preparation.
+
+#### Scenario: Prepare implementation and review
+
+- **WHEN** an eligible issue is implemented and later reviewed
+- **THEN** the reviewer uses a distinct worktree at the implementation revision and the existing CR2 records distinguish implementer from reviewer
+
+### Requirement: Verified CAO launch and exact-run record
+
+Provider launch SHALL use fixed CAO arguments, an explicit provider/profile, a unique session, bounded prompt text, and the selected worktree without unrestricted tool flags. The launcher SHALL write the CR2 record only after rereading and matching terminal, session, incarnation, provider, repository, role, and worktree.
+
+#### Scenario: Provider or identity failure
+
+- **WHEN** launch fails or the returned terminal identity cannot be verified
+- **THEN** no successful result or exact-run record is claimed and the prepared worktree remains available for recovery
+
+### Requirement: Honest retry and restart recovery
+
+Retry SHALL validate and preserve existing exact worktrees/branches and run records rather than deleting or duplicating them. A failed process with possible remote terminal creation SHALL be reported uncertain and reconciled by exact session identity before another launch.
+
+#### Scenario: Restart after a recorded launch
+
+- **WHEN** the launcher or dashboard restarts
+- **THEN** the existing run remains visible with the same identity and no second terminal is launched merely because of restart
+
+### Requirement: Thin verified integration
+
+The increment SHALL include deterministic selection, Git, CLI, provider, identity, concurrency, recovery, and updater tests plus strict OpenSpec validation, independent review, and a disposable smoke. It SHALL NOT add browser write authority, automatic commit/PR/merge, a scheduler, or provider-success claims when providers are unavailable.
+
+#### Scenario: Apply template update
+
+- **WHEN** an existing project receives launcher files
+- **THEN** snapshots, publication journals, run records, provider credentials, and dirty worktrees remain unchanged
