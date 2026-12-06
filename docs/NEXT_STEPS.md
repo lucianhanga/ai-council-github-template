@@ -29,7 +29,7 @@ CR1 deferred minors #41–#44 remain separate, lower-priority improvements.
 
 ## Later increments
 
-- CR3 delivery history is implemented on `feat/delivery-history` with private observations, charts/tables, retention, and explicit purge; integration follows final review.
+- CR3 delivery history merged in PR #60 with private observations, charts/tables, retention, and explicit purge; its accepted capability spec is archived. CR4 statistics follows its CR2/CR3 dependencies.
 - CR2 defines the run record used by M5 and is integrated.
 - CR4 follows CR2 and CR3.
 - Final E2E follows M1–M5 and CR1–CR4.
