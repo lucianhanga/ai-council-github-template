@@ -6,10 +6,15 @@ import mimetypes
 import os
 import pathlib
 import re
+import sys
 import threading
 import urllib.parse
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+if __package__ in (None, ''):
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+
 from tools.council_delivery import derive_delivery, load_delivery_config
 from tools.council_github import read_runtime_json
 from tools.council_runs import load_records

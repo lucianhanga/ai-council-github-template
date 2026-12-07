@@ -38,5 +38,6 @@ CR1 deferred minors #41–#44 remain separate, lower-priority improvements.
 - Dashboard polling corrections for #25 and #43 merged in [PR #75](https://github.com/lucianhanga/ai-council-github-template/pull/75) with real-Chrome cache/focus and live-region mutation evidence.
 - Workflow CLI change binding and deliberate optional-field clearing for #20/#24 merged in [PR #77](https://github.com/lucianhanga/ai-council-github-template/pull/77) with real-CLI preservation/clearing regressions.
 - Secondary rate-limit and malformed-configuration classification for #41/#42 merged in [PR #79](https://github.com/lucianhanga/ai-council-github-template/pull/79) with collector/API side-effect regressions.
+- Direct dashboard entry-point compatibility for #21 is implemented with real subprocess import/credential-guard coverage; integration review remains.
 
 For current implemented behavior rather than planned work, read [Current implementation](CURRENT_IMPLEMENTATION.md). For operator actions, see [Usage](USAGE.md).

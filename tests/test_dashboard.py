@@ -1120,5 +1120,25 @@ class DashboardTests(unittest.TestCase):
         })
 
 
+class DashboardEntrypointTests(unittest.TestCase):
+    def test_direct_and_module_entrypoints_reach_the_same_credential_guard(self):
+        root = pathlib.Path(__file__).resolve().parents[1]
+        environment = os.environ.copy()
+        environment.pop('CAO_AUTH_LOCAL_TOKEN', None)
+        environment.pop('COUNCIL_ACTION_TOKEN', None)
+        for arguments in (
+            [sys.executable, str(root / 'tools/council_dashboard.py')],
+            [sys.executable, '-m', 'tools.council_dashboard'],
+        ):
+            with self.subTest(arguments=arguments):
+                result = subprocess.run(
+                    arguments, cwd=root, env=environment, capture_output=True, text=True, timeout=5,
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('CAO_AUTH_LOCAL_TOKEN is required', result.stderr)
+                self.assertNotIn('Traceback', result.stderr)
+                self.assertNotIn('ModuleNotFoundError', result.stderr)
+
+
 if __name__ == '__main__':
     unittest.main()
