@@ -395,6 +395,17 @@ class DashboardServer:
     def _serve_delivery(self, handler):
         try:
             config = load_delivery_config(self.project_root)
+        except (OSError, ValueError, json.JSONDecodeError):
+            self._send_json(handler, 200, {
+                'schema': 1,
+                'source': {'kind': 'github', 'syncMode': 'host'},
+                'freshness': 'config-invalid',
+                'complete': False,
+                'iteration': None,
+                'errors': ['Delivery configuration is invalid'],
+            })
+            return
+        try:
             snapshot = read_runtime_json(self.project_root, 'snapshot.json')
             attempt = read_runtime_json(self.project_root, 'last-attempt.json')
             model = derive_delivery(snapshot, attempt, config, datetime.now(timezone.utc))

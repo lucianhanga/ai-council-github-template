@@ -158,7 +158,7 @@ def execute_query(document, variables, token, transport):
         raise GitHubReadError('auth-error', 'GitHub token must provide read:project without project-write scope')
     if len(result.body) > MAX_RESPONSE_BYTES:
         raise GitHubReadError('error', 'GitHub response exceeds the 1 MiB limit')
-    if result.status == 429 or (result.status == 403 and headers.get('x-ratelimit-remaining') == '0'):
+    if result.status == 429 or (result.status == 403 and (headers.get('x-ratelimit-remaining') == '0' or headers.get('retry-after'))):
         raise GitHubReadError('rate-limited', 'GitHub rate limit requires a later explicit sync', headers.get('retry-after'))
     if result.status != 200:
         raise GitHubReadError('error', f'GitHub returned HTTP {result.status}')

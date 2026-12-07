@@ -37,5 +37,6 @@ CR1 deferred minors #41–#44 remain separate, lower-priority improvements.
 - M1–M5 and CR1–CR4 are integrated and archived. Issue #37 merged in [PR #73](https://github.com/lucianhanga/ai-council-github-template/pull/73) with disposable cross-view E2E and explicit non-root Docker acceptance, including Chrome before/after updater/restart. Live Kimi synthesis stays in #70 and live GitHub publication remains separately authorized, so neither external success is claimed.
 - Dashboard polling corrections for #25 and #43 merged in [PR #75](https://github.com/lucianhanga/ai-council-github-template/pull/75) with real-Chrome cache/focus and live-region mutation evidence.
 - Workflow CLI change binding and deliberate optional-field clearing for #20/#24 are implemented with real-CLI preservation/clearing regressions; integration review remains.
+- Secondary rate-limit and malformed-configuration classification for #41/#42 are implemented with collector/API side-effect regressions; integration review remains.
 
 For current implemented behavior rather than planned work, read [Current implementation](CURRENT_IMPLEMENTATION.md). For operator actions, see [Usage](USAGE.md).
