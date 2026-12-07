@@ -9,7 +9,7 @@
 ## 2. Integration
 
 - [x] 2.1 Run the full quality gate and strict OpenSpec validation, obtain independent review, and fix verified findings.
-- [ ] 2.2 Commit, open, and merge the PR after GitHub checks pass; close #41/#42 and remove merged branches/worktrees.
+- [x] 2.2 Commit, open, and merge the PR after GitHub checks pass; close #41/#42 and remove merged branches/worktrees.
 
 ## Workflow follow-up
 
