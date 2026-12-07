@@ -333,9 +333,9 @@ def main():
     stage = subparsers.add_parser('set-stage')
     stage.add_argument('id')
     stage.add_argument('--status', choices=sorted(STAGE_STATUSES), required=True)
-    stage.add_argument('--owner', default='')
-    stage.add_argument('--session', default='')
-    stage.add_argument('--artifacts', nargs='*', default=[])
+    stage.add_argument('--owner', default=None)
+    stage.add_argument('--session', default=None)
+    stage.add_argument('--artifacts', nargs='*', default=None)
     gate = subparsers.add_parser('record-gate')
     gate.add_argument('id')
     gate.add_argument('--artifact', required=True)
@@ -349,8 +349,8 @@ def main():
     check = subparsers.add_parser('record-check')
     check.add_argument('id')
     check.add_argument('--status', choices=sorted(CHECK_STATUSES), required=True)
-    check.add_argument('--command', dest='check_command', default='')
-    check.add_argument('--evidence', default='')
+    check.add_argument('--command', dest='check_command', default=None)
+    check.add_argument('--evidence', default=None)
     args = parser.parse_args()
     root = pathlib.Path(args.root).resolve()
     try:
@@ -359,6 +359,7 @@ def main():
             if path.exists():
                 raise ValueError('Workflow manifest already exists')
             data = default_manifest(root)
+            data['project']['change'] = args.change
             errors = validate_manifest(root, data)
             if errors:
                 raise ValueError('\n'.join(errors))
@@ -380,11 +381,11 @@ def main():
             if args.status != stage['status'] and args.status not in ALLOWED_TRANSITIONS[stage['status']]:
                 raise ValueError(f'Invalid stage transition for {args.id}: {stage["status"]} -> {args.status}')
             stage['status'] = args.status
-            if args.owner:
+            if args.owner is not None:
                 stage['owner'] = args.owner
-            if args.session:
+            if args.session is not None:
                 stage['session'] = args.session
-            if args.artifacts:
+            if args.artifacts is not None:
                 for artifact in args.artifacts:
                     safe_path(root, artifact)
                 stage['artifacts'] = args.artifacts
@@ -437,9 +438,9 @@ def main():
             check = _find(data['checks'], args.id)
             check['status'] = args.status
             check['revision'] = _current_revision(root)
-            if args.check_command:
+            if args.check_command is not None:
                 check['command'] = args.check_command
-            if args.evidence:
+            if args.evidence is not None:
                 check['evidence'] = args.evidence
         errors = validate_manifest(root, data)
         if errors:
