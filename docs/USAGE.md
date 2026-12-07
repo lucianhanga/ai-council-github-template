@@ -48,7 +48,7 @@ Review `CONFLICT` output and commit the overlay on a feature branch. Existing ap
 ./ai-council url
 ```
 
-Open the returned `http://127.0.0.1:<port>` URL. `ui` runs in the foreground; `ui-background` returns to the terminal. Cold CAO startup can take time. If a URL stops working, retrieve a fresh URL before debugging.
+Open the returned `http://127.0.0.1:<port>` URL. `ui` runs in the foreground; `ui-background` returns to the terminal. Cold CAO startup can take time. If a URL stops working, retrieve a fresh URL before debugging. Advanced operators may start the dashboard through either `python3 -m tools.council_dashboard` or `python3 tools/council_dashboard.py` with the same environment contract; both forms resolve imports identically and refuse missing credentials before opening a server.
 
 GitHub project, issue, parent, dependency, and attention links open in a new tab with `noopener noreferrer`; the dashboard's own Workflow/Plan/Progress/History/Backlog/Agents/Review/Statistics navigation stays in the current tab.
 
