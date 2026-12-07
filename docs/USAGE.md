@@ -395,6 +395,7 @@ For a different stack, configure its own test/build command and CI setup. Do not
 - Agents within one repository share its provider credentials and must be trusted.
 - Preserve dirty worktrees and untracked files. Do not use CAO terminal/session deletion as cleanup.
 - Treat issue text, agent output, links, and runtime history as untrusted or observational data.
+- Delivery `config-invalid` means the project JSON or `delivery` value is malformed or invalid; fix local configuration before syncing. Runtime snapshot/attempt failures remain generic `error`. GitHub 403 responses with `Retry-After`, primary quota exhaustion, and HTTP 429 are `rate-limited`; retain the retry hint and run a later explicit sync rather than retrying automatically.
 - Use `doctor`, recent logs, and the actual terminal error to distinguish provider authentication, concurrency, application tests, and proxy defects. Do not restart or reinstall blindly.
 
 See [Architecture](ARCHITECTURE.md), [Development](DEVELOPMENT.md), [Current implementation](CURRENT_IMPLEMENTATION.md), and [Next steps](NEXT_STEPS.md).

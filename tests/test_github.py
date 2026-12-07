@@ -229,6 +229,13 @@ class GitHubCollectorTests(unittest.TestCase):
                 self.assertEqual(caught.exception.code, code)
                 self.assert_sanitized(caught.exception)
 
+    def test_secondary_rate_limit_preserves_retry_after(self):
+        response = TransportResult(403, {'X-OAuth-Scopes': 'read:project', 'Retry-After': '120'}, b'{}')
+        with self.assertRaises(GitHubReadError) as caught:
+            collect(config(), FakeTransport([response]))
+        self.assertEqual(caught.exception.code, 'rate-limited')
+        self.assertEqual(caught.exception.retry_after, '120')
+
     def test_rejected_credential_precedes_scope_validation(self):
         transport = FakeTransport([TransportResult(401, {}, b'{}')], scopes='')
         with self.assertRaises(GitHubReadError) as caught:

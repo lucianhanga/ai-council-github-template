@@ -430,6 +430,41 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, 404)
         caught.exception.close()
 
+    def test_delivery_config_errors_are_distinct_and_side_effect_free(self):
+        config_path = self.workflow_root / '.ai/council/project.json'
+        original = config_path.read_bytes() if config_path.exists() else None
+        def restore():
+            if original is None:
+                if config_path.exists():
+                    config_path.unlink()
+            else:
+                config_path.write_bytes(original)
+        self.addCleanup(restore)
+        for content in ('{malformed', '[]', json.dumps({'delivery': []})):
+            with self.subTest(content=content):
+                config_path.write_text(content)
+                before = config_path.read_bytes()
+                with unittest.mock.patch('tools.council_github.https_transport', side_effect=AssertionError('network used')) as transport:
+                    status, body = self.request('/api/delivery')
+                self.assertEqual(status, 200)
+                model = json.loads(body)
+                self.assertEqual(model['freshness'], 'config-invalid')
+                self.assertFalse(model['complete'])
+                self.assertEqual(model['errors'], ['Delivery configuration is invalid'])
+                self.assertLess(len(body), 1000)
+                self.assertEqual(config_path.read_bytes(), before)
+                self.assertEqual(transport.call_count, 0)
+        config_path.write_text(json.dumps({'delivery': base_config()}))
+        snapshot = self.workflow_root / '.ai/council/runtime/github/snapshot.json'
+        snapshot.parent.mkdir(parents=True, exist_ok=True)
+        snapshot.write_text('{malformed')
+        before = snapshot.read_bytes()
+        status, body = self.request('/api/delivery')
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)['freshness'], 'error')
+        self.assertEqual(snapshot.read_bytes(), before)
+        self.addCleanup(lambda: snapshot.unlink(missing_ok=True))
+
     def write_run_record(self):
         return write_record(self.workflow_root, {
             'schema': 1,
