@@ -110,7 +110,9 @@ class WorkflowValidationTests(unittest.TestCase):
                 text=True,
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        gate = json.loads((self.root / '.ai/council/workflow.json').read_text())['gates'][0]
+        data = json.loads((self.root / '.ai/council/workflow.json').read_text())
+        gate = data['gates'][0]
+        self.assertEqual(data['project']['change'], 'add-demo')
         self.assertEqual(gate['status'], 'approved')
         self.assertEqual(gate['revision'], hashlib.sha256(artifact.read_bytes()).hexdigest())
         self.assertEqual(gate['approver'], 'human')
@@ -194,6 +196,39 @@ class WorkflowValidationTests(unittest.TestCase):
                 self.manifest['gates'] = gates
                 self.write_manifest()
                 self.assertTrue(validate_manifest(self.root))
+
+    def test_cli_distinguishes_omitted_and_explicitly_empty_optional_values(self):
+        artifact = self.root / 'docs/product/vision.md'
+        artifact.parent.mkdir(parents=True)
+        artifact.write_text('vision\n')
+        commands = [
+            ['init', '--change', 'add-demo'],
+            ['set-stage', 'D0', '--status', 'in-progress', '--owner', 'kimi', '--session', 'cao-demo', '--artifacts', 'docs/product/vision.md'],
+            ['record-check', 'quality-gate', '--status', 'running', '--command', 'python3 -m unittest', '--evidence', '12 checks'],
+            ['set-stage', 'D0', '--status', 'in-progress'],
+            ['record-check', 'quality-gate', '--status', 'running'],
+        ]
+        for args in commands:
+            result = self.run_cli(*args)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        data = json.loads((self.root / '.ai/council/workflow.json').read_text())
+        self.assertEqual(data['stages'][0]['owner'], 'kimi')
+        self.assertEqual(data['stages'][0]['session'], 'cao-demo')
+        self.assertEqual(data['stages'][0]['artifacts'], ['docs/product/vision.md'])
+        self.assertEqual(data['checks'][0]['command'], 'python3 -m unittest')
+        self.assertEqual(data['checks'][0]['evidence'], '12 checks')
+        for args in (
+            ['set-stage', 'D0', '--status', 'in-progress', '--owner', '', '--session', '', '--artifacts'],
+            ['record-check', 'quality-gate', '--status', 'failed', '--command', '', '--evidence', ''],
+        ):
+            result = self.run_cli(*args)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        data = json.loads((self.root / '.ai/council/workflow.json').read_text())
+        self.assertEqual(data['stages'][0]['owner'], '')
+        self.assertEqual(data['stages'][0]['session'], '')
+        self.assertEqual(data['stages'][0]['artifacts'], [])
+        self.assertEqual(data['checks'][0]['command'], '')
+        self.assertEqual(data['checks'][0]['evidence'], '')
 
     def test_cli_rejects_invalid_transition_without_write(self):
         self.assertEqual(self.run_cli('init', '--change', 'add-demo').returncode, 0)

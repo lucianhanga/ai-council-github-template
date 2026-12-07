@@ -343,7 +343,9 @@ python3 tools/council_workflow.py record-check quality-gate --status passed --co
 python3 tools/council_workflow.py validate
 ```
 
-Record only real decisions and observed evidence. Editing an approved artifact invalidates its approval; dependent transitions fail closed. Re-approval binds the artifact and its existing handoffs to the new exact content hash. The dashboard shows validation details and labels previous nodes as `last valid` after an error.
+Record only real decisions and observed evidence. `init --change` stores the exact OpenSpec change in project metadata. Editing an approved artifact invalidates its approval; dependent transitions fail closed. Re-approval binds the artifact and its existing handoffs to the new exact content hash. The dashboard shows validation details and labels previous nodes as `last valid` after an error.
+
+Optional values remain unchanged when their flags are omitted. Deliberately clear them with explicit empty values, for example `--owner ""`, `--session ""`, `--command ""`, or `--evidence ""`; use `--artifacts` with no values to clear a stage's artifact list. The existing status and whole-manifest validation still applies.
 
 ## Create a disposable project
 
