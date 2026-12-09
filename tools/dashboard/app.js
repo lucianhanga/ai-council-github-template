@@ -609,6 +609,7 @@ function renderBootstrap(model) {
   const stage = typeof model?.stage === 'string' ? model.stage : 'unknown';
   const current = typeof model?.status === 'string' ? model.status : 'unknown';
   status.textContent = `${name}: ${stage} · ${current}`;
+  byId('bootstrap-review-link').hidden = current !== 'waiting-approval';
   const information = [];
   if (typeof model?.reviewId === 'string') information.push(`Review ${model.reviewId.slice(0, 12)}`);
   if (current === 'waiting-approval') information.push('Human architecture approval required before planning.');
