@@ -13,6 +13,7 @@ import shlex
 import subprocess
 import sys
 import time
+import uuid
 
 if __package__ in (None, ''):
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
@@ -149,6 +150,25 @@ def cao_runner(arguments):
     except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
         raise OSError('CAO launch failed') from error
     return result.stdout[-16000:]
+
+
+def list_active_sessions(runner=None):
+    runner = runner or cao_runner
+    try:
+        payload = json.loads(runner(['cao', 'session', 'list', '--json']))
+    except (OSError, TypeError, json.JSONDecodeError) as error:
+        raise BootstrapError('Active CAO sessions are unavailable') from error
+    if not isinstance(payload, list) or len(payload) > 200:
+        raise BootstrapError('Active CAO session list is invalid')
+    sessions = set()
+    for entry in payload:
+        if not isinstance(entry, dict):
+            raise BootstrapError('Active CAO session entry is invalid')
+        session = entry.get('session')
+        if not isinstance(session, str) or not re.fullmatch(r'[a-z0-9-]{1,128}', session):
+            raise BootstrapError('Active CAO session identity is invalid')
+        sessions.add(session)
+    return sessions
 
 
 def default_result_reader(terminal_id):
@@ -295,7 +315,8 @@ def state_for_review(root, review):
 
 
 def complete_synthesis(root, review_id, runner=None, terminal_lister=None, terminal_reader=None,
-                       result_reader=None, session='bootstrap-synthesis'):
+                       result_reader=None, session='bootstrap-synthesis', reconcile=False,
+                       active_session_lister=None, recovery_session=None):
     root = pathlib.Path(root).resolve()
     review = load_review(root, review_id)
     state = state_for_review(root, review)
@@ -306,10 +327,29 @@ def complete_synthesis(root, review_id, runner=None, terminal_lister=None, termi
         return write_state(root, state)
     if any(reviewer['status'] != 'complete' for reviewer in review['reviewers']):
         raise BootstrapError('Both independent reviewers must complete before synthesis')
+    output_path = safe_path(root, '.ai/council/runtime/review-input/synthesis.json')
+    existing_session = state['sessions'].get('synthesis')
+    if reconcile:
+        if (state['stage'] != 'synthesis' or state['status'] not in ('failed', 'uncertain')
+                or not existing_session or review['resolution'] is not None):
+            raise BootstrapError('Only unresolved failed or uncertain synthesis can be reconciled')
+        if output_path.is_symlink() or output_path.exists():
+            raise BootstrapError('Existing synthesis output requires review before reconciliation')
+        sessions = active_session_lister() if active_session_lister else list_active_sessions(runner)
+        if existing_session in sessions:
+            raise BootstrapError('The recorded synthesis session is still active')
+        recovery_session = recovery_session or f'bootstrap-synthesis-recovery-{uuid.uuid4().hex[:12]}'
+        recovery_session = bounded(recovery_session, 'Recovery session', 95)
+        expected_recovery = recovery_session if recovery_session.startswith('cao-') else f'cao-{recovery_session}'
+        if expected_recovery in sessions:
+            raise BootstrapError('The replacement synthesis session is still active')
+        session = recovery_session
+        existing_session = None
+    elif existing_session:
+        session = existing_session
     if not state['baseline']:
         state['baseline'] = git(root, 'rev-parse', 'HEAD')
     worktree = ensure_review_worktree(root, 'synthesis', state['baseline'])
-    output_path = safe_path(root, '.ai/council/runtime/review-input/synthesis.json')
     prompt = (
         f"Synthesize the exact architecture review {review_id}. Read the review and both reviewer inputs "
         f"under {root / '.ai/council/runtime'}. Do not modify the architecture or review records. "
@@ -319,19 +359,53 @@ def complete_synthesis(root, review_id, runner=None, terminal_lister=None, termi
         "Reference every Claude and Codex finding exactly once across all groups; disagreement entries "
         "must include both providers. Do not approve the architecture."
     )
-    existing_session = state['sessions'].get('synthesis')
     if existing_session:
         session = existing_session
+    late_recovery_output = (
+        not reconcile and existing_session
+        and existing_session.startswith('cao-bootstrap-synthesis-recovery-')
+        and state['status'] == 'failed' and state['error'] in (
+            'Provider returned no valid JSON object',
+            'Late synthesis output does not match a completed exact recovery session',
+        )
+        and output_path.is_file() and not output_path.is_symlink()
+    )
+    result = None
+    if late_recovery_output:
+        lister = terminal_lister or read_session_terminals
+        terminals = lister(existing_session)
+        if not isinstance(terminals, list) or len(terminals) != 1 or not isinstance(terminals[0], dict):
+            raise BootstrapError('Exact completed recovery session is unavailable')
+        terminal_id = terminals[0].get('id')
+        if not isinstance(terminal_id, str):
+            raise BootstrapError('Recovery terminal identity is invalid')
+        reader = terminal_reader or (lambda identity: read_current_terminal(identity, http_terminal_transport))
+        current = dict(reader(terminal_id))
+        current['worktree'] = current.get('worktree') or current.get('working_directory') or str(worktree)
+        if (current.get('id') != terminal_id
+                or (current.get('sessionName') or current.get('session_name')) != existing_session
+                or current.get('provider') != 'kimi_cli'
+                or not isinstance(current.get('worktree'), str)
+                or pathlib.Path(current['worktree']).resolve() != worktree.resolve()
+                or not isinstance(current.get('session_incarnation_id'), str)
+                or not current['session_incarnation_id'].strip()
+                or current.get('status') not in ('completed', 'idle')):
+            raise BootstrapError('Late synthesis output does not match a completed exact recovery session')
+        result = {
+            'terminalId': terminal_id, 'session': existing_session,
+            'incarnation': current['session_incarnation_id'], 'output': '',
+        }
     state['sessions']['synthesis'] = session if session.startswith('cao-') else f'cao-{session}'
     state['stage'] = 'synthesis'
     state['status'] = 'running'
     state['error'] = None
     write_state(root, state)
-    result = run_provider(
-        root, 'synthesis', session, str(worktree), prompt, runner=runner,
-        terminal_lister=terminal_lister, terminal_reader=terminal_reader,
-        result_reader=result_reader, resume=bool(existing_session),
-    )
+    if result is None:
+        result = run_provider(
+            root, 'synthesis', session, str(worktree), prompt, runner=runner,
+            terminal_lister=terminal_lister, terminal_reader=terminal_reader,
+            result_reader=result_reader, resume=bool(existing_session),
+        )
     current = {
         'id': result['terminalId'], 'session_name': result['session'],
         'session_incarnation_id': result['incarnation'], 'provider': 'kimi_cli',
@@ -404,7 +478,7 @@ def generate_artifact(root, state, role, session, relative, prompt, provider_opt
 
 
 def run_inception(root, name=None, description=None, runner=None, terminal_lister=None,
-                  terminal_reader=None, result_reader=None):
+                  terminal_reader=None, result_reader=None, reconcile=False):
     root = pathlib.Path(root).resolve()
     if bootstrap_path(root).exists():
         state = load_state(root)
@@ -425,6 +499,13 @@ def run_inception(root, name=None, description=None, runner=None, terminal_liste
         state = new_state(name, description)
         state['worktree'] = os.environ.get('COUNCIL_BOOTSTRAP_WORKTREE', '')
         write_state(root, state)
+    if reconcile:
+        if state['stage'] != 'synthesis' or not state['reviewId']:
+            raise BootstrapError('Only unresolved failed or uncertain synthesis can be reconciled')
+        return complete_synthesis(
+            root, state['reviewId'], runner=runner, terminal_lister=terminal_lister,
+            terminal_reader=terminal_reader, result_reader=result_reader, reconcile=True,
+        )
     if state['stage'] == 'awaiting-approval' or state['stage'] == 'complete':
         return state
     if state['reviewId']:
@@ -774,7 +855,8 @@ def main(argv=None):
     run = subparsers.add_parser('run')
     run.add_argument('--name', required=True)
     run.add_argument('--description', required=True)
-    subparsers.add_parser('resume')
+    resume = subparsers.add_parser('resume')
+    resume.add_argument('--reconcile', action='store_true')
     approve = subparsers.add_parser('approve')
     approve.add_argument('--review', required=True)
     approve.add_argument('--approver', required=True)
@@ -792,7 +874,7 @@ def main(argv=None):
                 if args.command == 'run':
                     result = public_state(run_inception(args.root, args.name, args.description))
                 elif args.command == 'resume':
-                    result = public_state(run_inception(args.root))
+                    result = public_state(run_inception(args.root, reconcile=args.reconcile))
                 else:
                     approve_architecture(args.root, args.review, args.approver, args.rationale, args.approve_vision)
                     result = public_state(generate_plan(args.root))

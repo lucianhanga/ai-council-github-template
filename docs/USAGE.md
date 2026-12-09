@@ -197,6 +197,8 @@ After synthesis, review the findings and approve the exact architecture and, for
 
 Approval unlocks one automatic planning pass that strictly validates generated OpenSpec artifacts and creates an editable local backlog. It does **not** approve the plan or publish GitHub objects. Use `./ai-council bootstrap resume` after provider/process failure; exact sessions and completed stages are reused. Provider logins must remain valid, and no bootstrap command auto-approves provider tools beyond CAO's own launch confirmation, commits on protected main, merges, or enables unrestricted access.
 
+If a failed or uncertain synthesis's provider session has disappeared, ordinary resume cannot safely recover a stale `processing` record. After the previous command has ended, use `./ai-council bootstrap resume --reconcile`. Reconciliation verifies through CAO's structured active-session list that the recorded session is absent, refuses if it is active or cannot be proven absent, and refuses to attribute existing synthesis output to a new run. It persists one fresh session identity before launch, so ordinary `resume` reconciles that replacement after an uncertain launch. If CAO reports the replacement completed before its file becomes visible, wait for the agent to finish rather than resending. After the resulting no-valid-JSON failure, ordinary `resume` can record the late output only when the exact completed replacement terminal still matches; it does not send another prompt. Completed artifacts, reviews, and historical run records are preserved, and successful recovery still pauses for human architecture approval.
+
 ## Select and launch approved work
 
 After a complete fresh host `sync`, an exact human-approved plan, and successful publication, use:
