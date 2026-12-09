@@ -991,6 +991,144 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(payload['reviews'], [])
         self.assertTrue(any('aggregate' in error for error in payload['errors']))
 
+    def test_review_artifact_endpoint_returns_only_exact_bounded_content(self):
+        review, artifact = self.make_review('inspect')
+        directory = self.workflow_root / '.ai/council/runtime/reviews'
+        before = {path.name: path.read_bytes() for path in directory.iterdir()}
+        UpstreamHandler.get_paths = []
+        status, body = self.request(f"/api/review-artifact?review={review['reviewId']}")
+        self.assertEqual(status, 200)
+        payload = json.loads(body)
+        self.assertEqual(payload['artifact'], 'docs/architecture/inspect.md')
+        self.assertEqual(payload['artifactHash'], review['artifactHash'])
+        self.assertEqual(payload['content'], '# inspect\n\nExact architecture content.\n')
+        self.assertEqual(UpstreamHandler.get_paths, [])
+        self.assertEqual({path.name: path.read_bytes() for path in directory.iterdir()}, before)
+        self.assertEqual(self.request(f"/api/review-artifact?review={review['reviewId']}", {'Host': 'example.com'})[0], 403)
+
+    def test_review_artifact_endpoint_fails_closed_without_content(self):
+        review, artifact = self.make_review('guarded')
+        for path in (
+            '/api/review-artifact',
+            '/api/review-artifact?review=',
+            '/api/review-artifact?review=bad',
+            f"/api/review-artifact?review={review['reviewId']}&review={review['reviewId']}",
+            f"/api/review-artifact?review={review['reviewId']}&extra=1",
+            f"/api/review-artifact?extra={review['reviewId']}",
+        ):
+            with self.subTest(path=path):
+                status, body = self.request(path)
+                self.assertEqual(status, 400)
+                self.assertNotIn('content', json.loads(body))
+        status, body = self.request(f"/api/review-artifact?review={'0' * 64}")
+        self.assertEqual(status, 404)
+        self.assertNotIn('content', json.loads(body))
+        for label, status_expected, mutation in (
+            ('stale', 409, lambda: artifact.write_text('# changed\n')),
+            ('missing', 404, lambda: artifact.unlink()),
+            ('utf8', 422, lambda: artifact.write_bytes(b'\xff')),
+            ('oversize', 413, lambda: artifact.write_bytes(b'a' * (1024 * 1024 + 1))),
+        ):
+            with self.subTest(case=label):
+                artifact.write_text('# guarded\n\nExact architecture content.\n')
+                mutation()
+                status, body = self.request(f"/api/review-artifact?review={review['reviewId']}")
+                self.assertEqual(status, status_expected)
+                self.assertNotIn('content', json.loads(body))
+        artifact.write_text('# guarded\n\nExact architecture content.\n')
+        artifact.unlink()
+        artifact.symlink_to(pathlib.Path(__file__).resolve().parents[1] / 'README.md')
+        status, body = self.request(f"/api/review-artifact?review={review['reviewId']}")
+        self.assertEqual(status, 404)
+        self.assertNotIn('content', json.loads(body))
+
+    def test_review_artifact_uses_the_active_bootstrap_root(self):
+        from tools import council_bootstrap
+        task = self.workflow_root / '.cao/task'
+        artifact = task / 'docs/architecture/task.md'
+        artifact.parent.mkdir(parents=True, exist_ok=True)
+        artifact.write_text('# task revision\n')
+        task_review = start_review(task, 'docs/architecture/task.md')
+        primary_artifact = self.workflow_root / 'docs/architecture/primary.md'
+        primary_artifact.parent.mkdir(parents=True, exist_ok=True)
+        primary_artifact.write_text('# primary revision\n')
+        primary_review = start_review(self.workflow_root, 'docs/architecture/primary.md')
+        state = council_bootstrap.new_state('Task App', 'Hidden')
+        state['worktree'] = '.cao/task'
+        council_bootstrap.write_state(self.workflow_root, state)
+        reviews = json.loads(self.request('/api/reviews')[1])['reviews']
+        self.assertIn(task_review['reviewId'], [item['reviewId'] for item in reviews])
+        self.assertNotIn(primary_review['reviewId'], [item['reviewId'] for item in reviews])
+        status, body = self.request(f"/api/review-artifact?review={task_review['reviewId']}")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)['content'], '# task revision\n')
+        status, body = self.request(f"/api/review-artifact?review={primary_review['reviewId']}")
+        self.assertEqual(status, 404)
+        self.assertNotIn('content', json.loads(body))
+
+    def test_review_artifact_accepts_exact_boundaries_and_json_unicode(self):
+        maximum = 1024 * 1024
+        cases = {
+            'ascii': b'a' * maximum,
+            'escaped': (b'"\\\n' * (maximum // 3)) + b'a' * (maximum % 3),
+            'unicode': 'é'.encode() * (maximum // 2),
+        }
+        for name, content in cases.items():
+            with self.subTest(case=name):
+                relative = f'docs/architecture/{name}.md'
+                artifact = self.workflow_root / relative
+                artifact.parent.mkdir(parents=True, exist_ok=True)
+                artifact.write_bytes(content)
+                review = start_review(self.workflow_root, relative)
+                status, body = self.request(f"/api/review-artifact?review={review['reviewId']}")
+                self.assertEqual(status, 200)
+                self.assertEqual(json.loads(body)['content'], content.decode())
+        relative = 'docs/architecture/over-limit.md'
+        review, artifact = self.make_review('over-limit')
+        artifact.write_bytes(b'a' * (maximum + 1))
+        status, body = self.request(f"/api/review-artifact?review={review['reviewId']}")
+        self.assertEqual(status, 413)
+        self.assertNotIn('content', json.loads(body))
+
+    def test_review_artifact_refuses_a_check_to_open_symlink_swap(self):
+        review, artifact = self.make_review('descriptor')
+        original_open = os.open
+        def swap_before_open(path, flags, **kwargs):
+            artifact.unlink()
+            artifact.symlink_to(pathlib.Path(__file__).resolve().parents[1] / 'README.md')
+            return original_open(path, flags, **kwargs)
+        try:
+            with unittest.mock.patch('tools.council_dashboard.os.open', side_effect=swap_before_open):
+                status, body = self.request(f"/api/review-artifact?review={review['reviewId']}")
+        finally:
+            artifact.unlink()
+            artifact.write_text('# descriptor\n\nExact architecture content.\n')
+        self.assertEqual(status, 404)
+        self.assertNotIn('content', json.loads(body))
+
+    def test_review_artifact_parent_directory_swap_fails_closed(self):
+        review, artifact = self.make_review('parent-race')
+        outside = self.workflow_root / 'outside'
+        outside.mkdir()
+        (outside / artifact.name).write_bytes(b'outside replacement')
+        original_open = os.open
+        def swap_parent_before_open(path, flags, mode=0o777, dir_fd=None):
+            if pathlib.Path(path).name in (artifact.parent.name, artifact.name) and not artifact.parent.name.endswith('-original'):
+                original_parent = artifact.parent
+                moved = original_parent.with_name(original_parent.name + '-original')
+                original_parent.rename(moved)
+                original_parent.symlink_to(outside, target_is_directory=True)
+            return original_open(path, flags, mode=mode, dir_fd=dir_fd)
+        moved = artifact.parent.with_name(artifact.parent.name + '-original')
+        try:
+            with unittest.mock.patch('tools.council_dashboard.os.open', side_effect=swap_parent_before_open):
+                status, body = self.request(f"/api/review-artifact?review={review['reviewId']}")
+        finally:
+            artifact.parent.unlink()
+            moved.rename(artifact.parent)
+        self.assertEqual(status, 404)
+        self.assertNotIn('content', json.loads(body))
+
     def test_reviews_endpoint_is_independent_of_invalid_workflow(self):
         self.make_review('isolated')
         workflow = self.workflow_root / '.ai/council/workflow.json'

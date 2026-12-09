@@ -93,7 +93,7 @@ def make_browser_review(project, name, failed=False):
     relative = f'docs/architecture/{name}.md'
     artifact = project / relative
     artifact.parent.mkdir(parents=True, exist_ok=True)
-    artifact.write_text(f'# {name}\n\nBrowser architecture fixture.\n')
+    artifact.write_text(f'# {name}\n\nBrowser architecture fixture.\n\n<img src=x onerror=alert(1)> and <a href="https://example.invalid">literal links</a>.\n')
     review = start_review(project, relative)
     for index, provider in enumerate(('claude_code', 'codex')):
         worktree = project / '.worktrees' / f'{name}-{provider}'
@@ -179,8 +179,8 @@ class BrowserRegressionTests(unittest.TestCase):
             make_statistics_observations(project)
             from tools import council_bootstrap
             bootstrap = council_bootstrap.new_state('Browser App', 'Hidden product description')
-            bootstrap['stage'] = 'synthesis'
-            bootstrap['status'] = 'running'
+            bootstrap['stage'] = 'awaiting-approval'
+            bootstrap['status'] = 'waiting-approval'
             bootstrap['sessions']['synthesis'] = 'cao-browser-synthesis'
             council_bootstrap.write_state(project, bootstrap)
             UpstreamHandler.state = {

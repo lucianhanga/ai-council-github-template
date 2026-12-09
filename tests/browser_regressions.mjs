@@ -203,6 +203,11 @@ assert.equal(state.hostileNodes, 0);
 assert.match(state.synthesis, /incomplete/);
 assert.match(state.escalation, /required/i);
 assert.equal(await evaluate(`document.querySelector('[data-review-current="false"] .finding-evidence').textContent.includes('browser evidence')`), true);
+state = await evaluate(`document.querySelector('[data-review-current="true"] summary').textContent`);
+assert.match(state, /1\/2 reviewers complete/);
+assert.match(state, /1 finding/);
+assert.match(state, /synthesis incomplete/);
+assert.match(state, /resolution pending/);
 
 await evaluate(`(() => {
   const summary = document.querySelector('#review-list .review-card summary');
@@ -219,6 +224,47 @@ await send('Emulation.setDeviceMetricsOverride', {width: 375, height: 812, devic
 assert.equal(await evaluate(`document.documentElement.scrollWidth <= window.innerWidth`), true);
 await send('Emulation.clearDeviceMetricsOverride');
 
+await evaluate(`(() => {
+  const card = document.querySelector('[data-review-current="true"]');
+  window.reviewStableBody = card.querySelector(':scope > div');
+  const target = card.querySelector('.finding-evidence');
+  const range = document.createRange();
+  range.selectNodeContents(target);
+  const selection = window.getSelection();
+  selection.removeAllRanges();
+  selection.addRange(range);
+  window.reviewExpectedSelection = selection.toString();
+})()`);
+await sleep(3800);
+assert.equal(await evaluate(`document.querySelector('[data-review-current="true"] > div') === window.reviewStableBody`), true);
+assert.equal(await evaluate(`window.getSelection().toString()`), await evaluate('window.reviewExpectedSelection'));
+await evaluate(`(() => {
+  const summary = document.querySelector('[data-review-current="true"] .artifact-details summary');
+  summary.focus();
+})()`);
+await send('Input.dispatchKeyEvent', {type: 'keyDown', key: ' ', code: 'Space', windowsVirtualKeyCode: 32, text: ' '});
+await send('Input.dispatchKeyEvent', {type: 'keyUp', key: ' ', code: 'Space', windowsVirtualKeyCode: 32});
+await waitFor(`document.querySelector('[data-review-current="true"] .artifact-content')?.textContent.includes('Browser architecture fixture')`, 'on-demand artifact content');
+assert.equal(await evaluate(`document.querySelector('[data-review-current="true"] .reviewer-card > h3') !== null`), true);
+assert.equal(await evaluate(`document.querySelector('[data-review-current="true"] .finding-card > h4') !== null`), true);
+assert.equal(await evaluate(`parseFloat(getComputedStyle(document.querySelector('[data-review-current="true"] .reviewer-card > h3')).marginBlockStart)`), 0);
+assert.equal(await evaluate(`parseFloat(getComputedStyle(document.querySelector('[data-review-current="true"] .finding-card > h4')).marginBlockStart)`), 0);
+assert.equal(await evaluate(`document.querySelectorAll('[data-review-current="true"] .artifact-details img, [data-review-current="true"] .artifact-details a').length`), 0);
+assert.match(await evaluate(`document.querySelector('[data-review-current="true"] .artifact-content').textContent`), /<img src=x onerror=alert\(1\)>/);
+assert.match(await evaluate(`document.querySelector('[data-review-current="true"] .artifact-content').textContent`), /<a href="https:\/\/example.invalid">literal links<\/a>/);
+assert.equal(await evaluate(`document.querySelector('[data-review-current="true"] .artifact-status').getAttribute('role')`), 'status');
+assert.equal(await evaluate(`document.querySelector('[data-review-current="true"] .artifact-status').getAttribute('aria-live')`), 'polite');
+assert.equal(await evaluate(`document.querySelector('[data-review-current="true"] .artifact-status').getAttribute('aria-atomic')`), 'true');
+await send('Emulation.setDeviceMetricsOverride', {width: 375, height: 812, deviceScaleFactor: 1, mobile: true});
+assert.equal(await evaluate(`document.documentElement.scrollWidth <= window.innerWidth`), true);
+await send('Emulation.clearDeviceMetricsOverride');
+await evaluate(`document.querySelector('[data-review-current="false"] .artifact-details').open = true`);
+await waitFor(`document.querySelector('[data-review-current="false"] .artifact-status')?.textContent.includes('stale')`, 'stale artifact error');
+await sleep(3800);
+assert.equal(await evaluate(`document.querySelector('[data-review-current="true"] .artifact-details').open`), true);
+assert.match(await evaluate(`document.querySelector('[data-review-current="true"] .artifact-content').textContent`), /Browser architecture fixture/);
+console.log('PASS artifact inspection and stable review polling');
+
 await evaluate(`(async () => {
   const { renderReviews } = await import('/review.js');
   renderReviews({schema: 1, errors: [], reviews: [{
@@ -234,6 +280,32 @@ await evaluate(`(async () => {
     resolution: {approver: 'human-owner', decision: 'changes-required', rationale: 'Resolve storage ownership before implementation', resolvedAt: '2026-12-05T12:20:00Z'},
   }]});
 })()`);
+await evaluate(`(() => {
+  window.artifactOriginalFetch = window.fetch;
+  window.artifactCalls = 0;
+  window.artifactResponses = [
+    '{bad',
+    '{}',
+    JSON.stringify({artifact: 'docs/architecture/current.md', artifactHash: '0'.repeat(64), content: 'wrong identity'}),
+    JSON.stringify({artifact: 'docs/architecture/current.md', artifactHash: 'b'.repeat(64), content: 'Recovered exact artifact'}),
+  ];
+  window.fetch = (input, options) => String(input).includes('/api/review-artifact')
+    ? Promise.resolve(new Response(window.artifactResponses[window.artifactCalls++], {status: 200, headers: {'Content-Type': 'application/json'}}))
+    : window.artifactOriginalFetch(input, options);
+  document.querySelector('#review-list .artifact-details').open = true;
+})()`);
+for (const expected of ['unavailable', 'unavailable', 'unavailable', 'Recovered exact artifact']) {
+  await sleep(150);
+  const status = await evaluate(`document.querySelector('#review-list .artifact-status').textContent`);
+  assert.doesNotMatch(status, /SHA-256 undefined/);
+  if (expected === 'unavailable') assert.match(status, /unavailable/);
+  else assert.match(await evaluate(`document.querySelector('#review-list .artifact-content').textContent`), /Recovered exact artifact/);
+  await evaluate(`document.querySelector('#review-list .artifact-details').open = false`);
+  await evaluate(`document.querySelector('#review-list .artifact-details').open = true`);
+}
+assert.equal(await evaluate('window.artifactCalls'), 4);
+await evaluate(`window.fetch = window.artifactOriginalFetch`);
+console.log('PASS malformed artifact responses fail closed and retry');
 state = await evaluate(`document.getElementById('review-list').textContent`);
 assert.match(state, /Claude minority position/);
 assert.match(state, /Codex majority position/);
@@ -241,7 +313,55 @@ assert.match(state, /Material storage disagreement/);
 assert.match(state, /human-owner/);
 assert.match(state, /changes-required/);
 assert.match(state, /Resolve storage ownership/);
+state = await evaluate(`document.querySelector('#review-list .review-card summary').textContent`);
+assert.match(state, /2\/2 reviewers complete/);
+assert.match(state, /2 findings/);
+assert.match(state, /synthesis complete/);
+assert.match(state, /changes-required/);
 console.log('PASS architecture review view');
+
+await evaluate(`(async () => {
+  const { renderReviews } = await import('/review.js');
+  window.reviewA = {
+    schema: 1, reviewId: 'a'.repeat(64), artifact: 'docs/architecture/current.md',
+    artifactHash: 'b'.repeat(64), round: 2, current: true,
+    createdAt: '2026-12-05T12:00:00Z', updatedAt: '2026-12-05T12:10:00Z',
+    reviewers: [
+      {provider: 'claude_code', runId: 'c'.repeat(64), status: 'complete', findings: [{id: 'shared', severity: 'high', evidence: 'Claude minority position', location: 'docs/architecture/current.md:3'}]},
+      {provider: 'codex', runId: 'd'.repeat(64), status: 'complete', findings: [{id: 'other', severity: 'medium', evidence: 'Codex majority position', location: 'docs/architecture/current.md:3'}]},
+    ],
+    synthesis: {provider: 'kimi_cli', runId: 'e'.repeat(64), status: 'complete', agreement: [], disagreement: [], unresolved: []},
+    escalation: {required: false, reason: '', status: 'none'}, resolution: null,
+  };
+  window.reviewB = {
+    ...window.reviewA,
+    reviewId: 'f'.repeat(64), artifact: 'docs/architecture/other.md',
+    createdAt: '2026-12-04T12:00:00Z', updatedAt: '2026-12-04T12:10:00Z',
+  };
+  renderReviews({schema: 1, errors: [], reviews: [window.reviewA, window.reviewB]});
+  const card = document.querySelector('[data-review-id="${'a'.repeat(64)}"]');
+  window.reviewReorderedBody = card.querySelector(':scope > div');
+  const range = document.createRange();
+  range.selectNodeContents(card.querySelector('.finding-evidence'));
+  const selection = window.getSelection();
+  selection.removeAllRanges();
+  selection.addRange(range);
+  window.reviewReorderedSelection = selection.toString();
+  card.querySelector(':scope > summary').focus();
+  window.reviewB = {...window.reviewB, updatedAt: '2026-12-06T12:10:00Z'};
+  renderReviews({schema: 1, errors: [], reviews: [window.reviewA, window.reviewB]});
+})()`);
+assert.equal(await evaluate(`document.querySelector('[data-review-id="${'a'.repeat(64)}"] > div') === window.reviewReorderedBody`), true);
+assert.equal(await evaluate(`document.querySelector('[data-review-id="${'a'.repeat(64)}"] > summary') === document.activeElement`), true);
+assert.equal(await evaluate(`window.getSelection().toString()`), await evaluate('window.reviewReorderedSelection'));
+await evaluate(`(async () => {
+  const { renderReviews } = await import('/review.js');
+  renderReviews({schema: 1, errors: [], reviews: [window.reviewA]});
+})()`);
+assert.equal(await evaluate(`document.querySelector('[data-review-id="${'a'.repeat(64)}"] > div') === window.reviewReorderedBody`), true);
+assert.equal(await evaluate(`document.querySelector('[data-review-id="${'a'.repeat(64)}"] > summary') === document.activeElement`), true);
+assert.equal(await evaluate(`window.getSelection().toString()`), await evaluate('window.reviewReorderedSelection'));
+console.log('PASS review reorder and removal preserve reading context');
 
 await evaluate(`(() => {
   window.reviewOriginalFetch = window.fetch;
@@ -312,9 +432,11 @@ assert.equal(await evaluate(`document.querySelector('#terminals .form-status').d
 assert.equal(await posts(), 2);
 console.log('PASS reconciliation gates retry until explicitly acknowledged');
 
-await waitFor(`document.getElementById('bootstrap-status')?.textContent.includes('synthesis')`, 'bootstrap status card');
-assert.match(await evaluate(`document.getElementById('bootstrap-status').textContent`), /running/);
+await waitFor(`document.getElementById('bootstrap-status')?.textContent.includes('awaiting-approval')`, 'bootstrap status card');
+assert.match(await evaluate(`document.getElementById('bootstrap-status').textContent`), /waiting-approval/);
 assert.doesNotMatch(await evaluate(`document.getElementById('bootstrap-card').textContent`), /Hidden product description/);
+assert.equal(await evaluate(`document.getElementById('bootstrap-review-link').hidden`), false);
+assert.equal(await evaluate(`document.getElementById('bootstrap-review-link').href.endsWith('#review')`), true);
 await send('Emulation.setDeviceMetricsOverride', {width: 375, height: 812, deviceScaleFactor: 1, mobile: true});
 assert.equal(await evaluate(`document.documentElement.scrollWidth <= window.innerWidth`), true);
 await send('Emulation.clearDeviceMetricsOverride');
@@ -662,7 +784,7 @@ await evaluate(`(() => {
 await waitFor(`document.getElementById('bootstrap-status').textContent.includes('unavailable')`, 'bootstrap outage');
 assert.match(await evaluate(`document.getElementById('agents-status').textContent`), /current/);
 await evaluate(`window.fetch = window.bootstrapOriginalFetch`);
-await waitFor(`document.getElementById('bootstrap-status').textContent.includes('synthesis')`, 'bootstrap recovery');
+await waitFor(`document.getElementById('bootstrap-status').textContent.includes('awaiting-approval')`, 'bootstrap recovery');
 console.log('PASS bootstrap polling isolation');
 
 await navigate('#history');

@@ -161,6 +161,20 @@ class BootstrapStateTests(unittest.TestCase):
         self.assertEqual(str(captured.exception), 'Provider reported a failed result')
         self.assertNotIn('untrusted', str(captured.exception))
 
+    def test_host_forwards_reconcile_through_fixed_compose_execution(self):
+        completed = subprocess.CompletedProcess([], 0, stdout='{"status": "uncertain"}\n', stderr='')
+        with mock.patch.object(self.model.subprocess, 'run', return_value=completed) as run:
+            result = self.model.host_bootstrap(self.root, ['resume', '--reconcile'])
+        self.assertEqual(result, {'status': 'uncertain'})
+        command = run.call_args.args[0]
+        self.assertEqual(command[:3], ['docker', 'compose', '--project-name'])
+        self.assertRegex(command[3], r'^aicouncil-[a-f0-9]{12}$')
+        self.assertIn(
+            'python3 tools/council_bootstrap.py --root /workspace resume --reconcile',
+            command[-1],
+        )
+        self.assertNotIn('--yolo', command[-1])
+
     def test_container_uncertainty_preserves_status_and_exact_session(self):
         state = self.model.new_state('Uncertain Resume', 'Preserve exact recovery identity')
         state['sessions']['synthesis'] = 'cao-bootstrap-synthesis'
@@ -257,6 +271,252 @@ class BootstrapStateTests(unittest.TestCase):
             }]}))
             council_review.record_reviewer(self.root, review['reviewId'], provider, f'.ai/council/runtime/review-input/{provider}.json')
         return review
+
+    def prepare_stale_synthesis(self):
+        review = self.prepare_existing_review()
+        state = self.model.new_state('Stale Synthesis', 'Recover a vanished provider session')
+        state['stage'] = 'synthesis'
+        state['status'] = 'uncertain'
+        state['reviewId'] = review['reviewId']
+        state['artifacts'][review['artifact']] = review['artifactHash']
+        state['baseline'] = subprocess.check_output(
+            ['git', '-C', str(self.root), 'rev-parse', 'HEAD'], text=True,
+        ).strip()
+        state['sessions']['synthesis'] = 'cao-bootstrap-synthesis'
+        self.model.write_state(self.root, state)
+        return review
+
+    def test_active_session_list_is_structured_validated_and_bounded(self):
+        calls = []
+        def runner(arguments):
+            calls.append(arguments)
+            return json.dumps([{
+                'session': 'cao-bootstrap-synthesis', 'conductor': None, 'terminal_count': 0,
+            }])
+        lister = getattr(self.model, 'list_active_sessions', None)
+        self.assertIsNotNone(lister)
+        self.assertEqual(lister(runner), {'cao-bootstrap-synthesis'})
+        self.assertEqual(calls, [['cao', 'session', 'list', '--json']])
+        invalid = [
+            'not json', '{}', '[{}]',
+            json.dumps([{'session': 'Not Valid', 'conductor': None, 'terminal_count': 0}]),
+            json.dumps([{'session': f'cao-{index}', 'conductor': None, 'terminal_count': 0} for index in range(201)]),
+        ]
+        for payload in invalid:
+            with self.subTest(payload=payload[:80]):
+                with self.assertRaises(self.model.BootstrapError):
+                    lister(lambda arguments: payload)
+        with self.assertRaises(self.model.BootstrapError):
+            lister(lambda arguments: (_ for _ in ()).throw(OSError('unavailable')))
+
+    def test_reconcile_refuses_live_invalid_or_already_written_synthesis(self):
+        review = self.prepare_stale_synthesis()
+        calls = []
+        def assert_refused(active_sessions):
+            with self.assertRaises(self.model.BootstrapError):
+                try:
+                    self.model.complete_synthesis(
+                        self.root, review['reviewId'], runner=lambda arguments: calls.append(arguments),
+                        reconcile=True, active_session_lister=lambda: active_sessions,
+                        recovery_session='bootstrap-synthesis-recovery-test',
+                    )
+                except TypeError as error:
+                    self.fail(f'reconciliation interface is missing: {error}')
+        assert_refused({'cao-bootstrap-synthesis'})
+        self.assertEqual(calls, [])
+        state = self.model.load_state(self.root)
+        state['status'] = 'running'
+        self.model.write_state(self.root, state)
+        assert_refused(set())
+        self.assertEqual(calls, [])
+        state['status'] = 'uncertain'
+        self.model.write_state(self.root, state)
+        output = self.root / '.ai/council/runtime/review-input/synthesis.json'
+        output.write_text('{}\n')
+        assert_refused(set())
+        self.assertEqual(calls, [])
+        self.assertEqual(output.read_text(), '{}\n')
+
+    def test_run_inception_reconcile_never_falls_through_for_ineligible_reviews(self):
+        review = self.prepare_stale_synthesis()
+        current = council_review.load_review(self.root, review['reviewId'])
+        resolved = json.loads(json.dumps(current))
+        resolved['resolution'] = {'decision': 'changes-required'}
+        incomplete = json.loads(json.dumps(current))
+        incomplete['reviewers'][0]['status'] = 'pending'
+        for label, variant in (('resolved', resolved), ('incomplete', incomplete)):
+            with self.subTest(review=label):
+                before = self.model.bootstrap_path(self.root).read_bytes()
+                calls = []
+                with mock.patch.object(self.model, 'load_review', return_value=variant), \
+                        mock.patch.object(self.model, 'generate_artifact', side_effect=AssertionError('provider fallthrough')):
+                    try:
+                        self.model.run_inception(
+                            self.root, runner=lambda arguments: calls.append(arguments), reconcile=True,
+                        )
+                    except self.model.BootstrapError:
+                        pass
+                    except AssertionError as error:
+                        self.fail(str(error))
+                    except TypeError as error:
+                        self.fail(f'reconciliation interface is missing: {error}')
+                self.assertEqual(calls, [])
+                self.assertEqual(self.model.bootstrap_path(self.root).read_bytes(), before)
+
+    def test_run_inception_reconcile_fails_closed_when_active_sessions_are_unknown(self):
+        review = self.prepare_stale_synthesis()
+        calls = []
+        def runner(arguments):
+            calls.append(arguments)
+            return 'not json'
+        with self.assertRaises(self.model.BootstrapError):
+            self.model.run_inception(self.root, runner=runner, reconcile=True)
+        self.assertEqual(calls, [['cao', 'session', 'list', '--json']])
+
+    def test_reconcile_launches_one_replacement_and_preserves_review_evidence(self):
+        self.environment = mock.patch.dict(os.environ, {'CAO_AUTH_LOCAL_TOKEN': 'test-token'})
+        self.environment.start()
+        self.addCleanup(self.environment.stop)
+        review = self.prepare_stale_synthesis()
+        review_path = self.root / '.ai/council/runtime/reviews' / f"{review['reviewId']}.json"
+        reviewers_before = council_review.load_review(self.root, review['reviewId'])['reviewers']
+        run_paths = sorted((self.root / '.ai/council/runtime/runs').glob('*.json'))
+        runs_before = {path.name: path.read_bytes() for path in run_paths}
+        calls = []
+        recovery_session = 'bootstrap-synthesis-recovery-test'
+        expected_session = f'cao-{recovery_session}'
+        worktree = self.root / '.cao/worktrees/synthesis'
+        current = {
+            'id': 'cafe1234', 'session_name': expected_session,
+            'session_incarnation_id': 'inc-recovery', 'provider': 'kimi_cli',
+            'status': 'completed', 'worktree': str(worktree),
+        }
+        def runner(arguments):
+            calls.append(arguments)
+            state = self.model.load_state(self.root)
+            self.assertEqual(state['sessions']['synthesis'], expected_session)
+            path = self.root / '.ai/council/runtime/review-input/synthesis.json'
+            path.write_text(json.dumps({
+                'status': 'complete', 'agreement': [
+                    {'summary': 'Claude concern', 'references': [{'provider': 'claude_code', 'findingId': 'claude-finding'}]},
+                    {'summary': 'Codex concern', 'references': [{'provider': 'codex', 'findingId': 'codex-finding'}]},
+                ], 'disagreement': [], 'unresolved': [],
+            }))
+        try:
+            state = self.model.complete_synthesis(
+                self.root, review['reviewId'], runner=runner,
+                terminal_lister=lambda session: [{'id': 'cafe1234'}] if session == expected_session else [],
+                terminal_reader=lambda terminal_id: current,
+                result_reader=lambda terminal_id: {'success': True, 'output': ''},
+                reconcile=True, active_session_lister=lambda: set(), recovery_session=recovery_session,
+            )
+        except TypeError as error:
+            self.fail(f'reconciliation interface is missing: {error}')
+        self.assertEqual(state['stage'], 'awaiting-approval')
+        self.assertEqual(state['status'], 'waiting-approval')
+        self.assertEqual(state['sessions']['synthesis'], expected_session)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][:2], ['cao', 'launch'])
+        self.assertEqual(calls[0][calls[0].index('--session-name') + 1], recovery_session)
+        self.assertNotIn('--yolo', calls[0])
+        stored = council_review.load_review(self.root, review['reviewId'])
+        self.assertEqual(stored['reviewers'], reviewers_before)
+        self.assertEqual(stored['synthesis']['status'], 'complete')
+        for name, content in runs_before.items():
+            self.assertEqual((self.root / '.ai/council/runtime/runs' / name).read_bytes(), content)
+        self.model.complete_synthesis(
+            self.root, review['reviewId'], runner=runner, reconcile=True,
+            active_session_lister=lambda: self.fail('completed synthesis must not inspect sessions'),
+        )
+        self.assertEqual(len(calls), 1)
+
+    def test_uncertain_replacement_launch_reuses_the_persisted_new_session(self):
+        self.environment = mock.patch.dict(os.environ, {'CAO_AUTH_LOCAL_TOKEN': 'test-token'})
+        self.environment.start()
+        self.addCleanup(self.environment.stop)
+        review = self.prepare_stale_synthesis()
+        recovery_session = 'bootstrap-synthesis-recovery-test'
+        expected_session = f'cao-{recovery_session}'
+        with self.assertRaises(self.model.BootstrapUncertain) as captured:
+            try:
+                self.model.complete_synthesis(
+                    self.root, review['reviewId'], runner=lambda arguments: (_ for _ in ()).throw(OSError('lost launch')),
+                    reconcile=True, active_session_lister=lambda: set(), recovery_session=recovery_session,
+                )
+            except TypeError as error:
+                self.fail(f'reconciliation interface is missing: {error}')
+        self.assertEqual(captured.exception.session, expected_session)
+        state = self.model.load_state(self.root)
+        self.assertEqual(state['sessions']['synthesis'], expected_session)
+        state['status'] = 'uncertain'
+        self.model.write_state(self.root, state)
+        worktree = self.root / '.cao/worktrees/synthesis'
+        states = iter(['completed', 'processing', 'completed'])
+        current = {
+            'id': 'cafe1234', 'session_name': expected_session,
+            'session_incarnation_id': 'inc-recovery', 'provider': 'kimi_cli',
+            'worktree': str(worktree), 'output_generation': 4,
+        }
+        calls = []
+        def runner(arguments):
+            calls.append(arguments)
+            (self.root / '.ai/council/runtime/review-input/synthesis.json').write_text(json.dumps({
+                'status': 'complete', 'agreement': [
+                    {'summary': 'Claude concern', 'references': [{'provider': 'claude_code', 'findingId': 'claude-finding'}]},
+                    {'summary': 'Codex concern', 'references': [{'provider': 'codex', 'findingId': 'codex-finding'}]},
+                ], 'disagreement': [], 'unresolved': [],
+            }))
+        state = self.model.complete_synthesis(
+            self.root, review['reviewId'], runner=runner,
+            terminal_lister=lambda session: [{'id': 'cafe1234'}],
+            terminal_reader=lambda terminal_id: dict(current, status=next(states), output_generation=5),
+            result_reader=lambda terminal_id: {'success': True, 'output': ''},
+        )
+        self.assertEqual(state['status'], 'waiting-approval')
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][:5], ['cao', 'session', 'send', expected_session, '--terminal'])
+        self.assertEqual(state['sessions']['synthesis'], expected_session)
+
+    def test_late_recovery_output_is_recorded_without_resending_the_prompt(self):
+        self.environment = mock.patch.dict(os.environ, {'CAO_AUTH_LOCAL_TOKEN': 'test-token'})
+        self.environment.start()
+        self.addCleanup(self.environment.stop)
+        review = self.prepare_stale_synthesis()
+        session = 'cao-bootstrap-synthesis-recovery-test'
+        state = self.model.load_state(self.root)
+        state['sessions']['synthesis'] = session
+        state['status'] = 'failed'
+        state['error'] = 'Provider returned no valid JSON object'
+        self.model.write_state(self.root, state)
+        output = self.root / '.ai/council/runtime/review-input/synthesis.json'
+        output.write_text(json.dumps({
+            'status': 'complete', 'agreement': [
+                {'summary': 'Claude concern', 'references': [{'provider': 'claude_code', 'findingId': 'claude-finding'}]},
+                {'summary': 'Codex concern', 'references': [{'provider': 'codex', 'findingId': 'codex-finding'}]},
+            ], 'disagreement': [], 'unresolved': [],
+        }))
+        before = output.read_bytes()
+        worktree = self.root / '.cao/worktrees/synthesis'
+        current = {
+            'id': 'cafe1234', 'session_name': session,
+            'session_incarnation_id': 'inc-recovery', 'provider': 'kimi_cli',
+            'status': 'completed',
+        }
+        calls = []
+        try:
+            state = self.model.complete_synthesis(
+                self.root, review['reviewId'],
+                runner=lambda arguments: (_ for _ in ()).throw(OSError('must not resend')),
+                terminal_lister=lambda name: [{'id': 'cafe1234'}],
+                terminal_reader=lambda terminal_id: current,
+            )
+        except self.model.BootstrapUncertain:
+            self.fail('late output was not adopted from the exact completed recovery session')
+        self.assertEqual(state['status'], 'waiting-approval')
+        self.assertEqual(calls, [])
+        self.assertEqual(output.read_bytes(), before)
+        stored = council_review.load_review(self.root, review['reviewId'])
+        self.assertEqual(stored['synthesis']['status'], 'complete')
 
     def test_existing_awaiting_synthesis_is_completed_automatically_and_not_repeated(self):
         self.environment = mock.patch.dict(os.environ, {'CAO_AUTH_LOCAL_TOKEN': 'test-token'})
