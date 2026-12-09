@@ -4,6 +4,7 @@
 
 - [x] 1.1 Add failing tests for bounded bootstrap state, fixed provider/profile/session mappings, headless polling, file/structured results, malformed outputs, timeouts, and uncertain exact-session recovery; run them before implementation.
 - [x] 1.2 Implement the locked resumable state model and provider adapter; verify focused tests without persisting prompts, credentials, or raw replies.
+- [x] 1.3 Add failing stale-processing/no-active-session recovery tests; implement explicit fail-closed `resume --reconcile` replacement sessions and verify refusal, launch, and crash-resume behavior.
 
 ## 2. Automated inception and council evidence
 
@@ -19,7 +20,7 @@
 
 - [x] 4.1 Propagate only managed bootstrap/launcher/UI/test files; verify artifacts, reviews, plans, credentials, runtime state, and dirty worktrees survive update.
 - [x] 4.2 Run the full quality gate, strict OpenSpec validation, and independent review; fix verified findings and update usage/current-implementation/roadmap documentation.
-- [ ] 4.3 Validate against the real Post-it Wall awaiting-synthesis state with authenticated providers, record honest outcomes, and verify resume avoids duplicate completed work.
+- [x] 4.3 Validate against the real Post-it Wall awaiting-synthesis state with authenticated providers, record honest outcomes, and verify resume avoids duplicate completed work.
 
 ## 5. Integration
 

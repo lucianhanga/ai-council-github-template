@@ -107,7 +107,8 @@ PY
     cat <<'MSG'
 Usage: ./ai-council up | shell | login | ui | ui-background | url | logs | doctor | stop | down | destroy
        ./ai-council bootstrap run --name NAME --description TEXT
-       ./ai-council bootstrap resume|status
+       ./ai-council bootstrap resume [--reconcile]
+       ./ai-council bootstrap status
        ./ai-council bootstrap approve --review ID --approver NAME --rationale TEXT [--approve-vision]
        ./ai-council next [--change NAME]
        ./ai-council implement ISSUE [--change NAME] [--session NAME --reconcile]
