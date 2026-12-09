@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import hashlib
 import hmac
 import http.client
 import json
@@ -6,6 +7,7 @@ import mimetypes
 import os
 import pathlib
 import re
+import stat
 import sys
 import threading
 import urllib.parse
@@ -68,6 +70,35 @@ def normalize_terminals(payload):
     return [normalized for item in payload if (normalized := normalize_terminal(item))]
 
 
+def read_artifact_bytes(root, path):
+    root = pathlib.Path(root).resolve()
+    path = pathlib.Path(path)
+    directory = os.open(root, os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0))
+    root_descriptor = directory
+    try:
+        parts = path.relative_to(root).parts
+        for part in parts[:-1]:
+            next_directory = os.open(
+                part,
+                os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_DIRECTORY', 0),
+                dir_fd=directory,
+            )
+            if directory != root_descriptor:
+                os.close(directory)
+            directory = next_directory
+        descriptor = os.open(
+            parts[-1],
+            os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0),
+            dir_fd=directory,
+        )
+        with os.fdopen(descriptor, 'rb', closefd=True) as source:
+            if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+                raise OSError('Review artifact is not a regular file')
+            return source.read(MAX_UPSTREAM_BODY + 1)
+    finally:
+        os.close(directory)
+
+
 class DashboardServer:
     def __init__(self, host, port, upstream_url, dashboard_token, static_dir, project_root=None, action_token=None):
         self.cao_token = dashboard_token
@@ -105,6 +136,8 @@ class DashboardServer:
                     dashboard._serve_runs(self)
                 elif self.path == '/api/reviews':
                     dashboard._serve_reviews(self)
+                elif self.path.split('?', 1)[0] == '/api/review-artifact':
+                    dashboard._serve_review_artifact(self)
                 elif self.path == '/api/plan':
                     dashboard._serve_plan(self)
                 elif self.path == '/api/plan/preview':
@@ -396,6 +429,47 @@ class DashboardServer:
             self._send_json(handler, 200, model)
         except (OSError, ValueError) as error:
             self._send_json(handler, 200, {'schema': 1, 'reviews': [], 'errors': [str(error)[:200]]})
+
+    def _serve_review_artifact(self, handler):
+        parsed = urllib.parse.urlsplit(handler.path)
+        try:
+            query = urllib.parse.parse_qs(parsed.query, keep_blank_values=True, max_num_fields=8)
+        except ValueError:
+            self._send_json(handler, 400, {'error': 'invalid review artifact query'})
+            return
+        values = query.get('review', [])
+        if set(query) != {'review'} or len(values) != 1 or not re.fullmatch(r'[a-f0-9]{64}', values[0]):
+            self._send_json(handler, 400, {'error': 'exactly one valid review ID is required'})
+            return
+        root = self._active_bootstrap_root()
+        try:
+            reviews = load_reviews(root)['reviews']
+            review = next(item for item in reviews if item['reviewId'] == values[0])
+            path = safe_path(root, review['artifact'])
+            if path.is_symlink() or not path.is_file():
+                self._send_json(handler, 404, {'error': 'review artifact is unavailable'})
+                return
+            body = read_artifact_bytes(root, path)
+        except StopIteration:
+            self._send_json(handler, 404, {'error': 'review not found'})
+            return
+        except (OSError, ValueError):
+            self._send_json(handler, 404, {'error': 'review artifact is unavailable'})
+            return
+        if len(body) > MAX_UPSTREAM_BODY:
+            self._send_json(handler, 413, {'error': 'review artifact exceeds 1 MiB'})
+            return
+        try:
+            content = body.decode('utf-8')
+        except UnicodeDecodeError:
+            self._send_json(handler, 422, {'error': 'review artifact is not valid UTF-8'})
+            return
+        if hashlib.sha256(body).hexdigest() != review['artifactHash']:
+            self._send_json(handler, 409, {'error': 'review artifact content is stale'})
+            return
+        self._send_json(handler, 200, {
+            'artifact': review['artifact'], 'artifactHash': review['artifactHash'], 'content': content,
+        })
 
     def _serve_delivery(self, handler):
         try:
