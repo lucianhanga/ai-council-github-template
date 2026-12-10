@@ -4,6 +4,7 @@ import { renderReviews } from '/review.js';
 import { renderPlan } from '/planning.js';
 import { renderHistory } from '/history.js';
 import { renderStatistics } from '/statistics.js';
+import { initLifecycle, renderLifecycleJobs, renderNext, renderNextError, renderHostControls } from '/lifecycle.js';
 
 const state = {
   actionToken: '',
@@ -40,6 +41,8 @@ const state = {
   bootstrapModel: null,
   bootstrapTimer: null,
   bootstrapRequest: null,
+  lifecycleTimer: null,
+  lifecycleRequest: null,
 };
 
 const byId = (id) => document.getElementById(id);
@@ -525,6 +528,7 @@ function notePlanMutation() {
 function applyPlanModel(model) {
   state.planModel = model;
   renderPlan(model, state.actionToken, applyPlanModel, notePlanMutation);
+  renderHostControls(model);
 }
 
 async function refreshPlan() {
@@ -610,6 +614,11 @@ function renderBootstrap(model) {
   const current = typeof model?.status === 'string' ? model.status : 'unknown';
   status.textContent = `${name}: ${stage} · ${current}`;
   byId('bootstrap-review-link').hidden = current !== 'waiting-approval';
+  byId('bootstrap-run-form').hidden = stage !== 'not-started';
+  byId('bootstrap-resume-actions').hidden = stage === 'not-started' || stage === 'awaiting-approval' || stage === 'complete';
+  const approveForm = byId('bootstrap-approve-form');
+  approveForm.hidden = current !== 'waiting-approval' || typeof model?.reviewId !== 'string';
+  if (!approveForm.hidden) approveForm.dataset.reviewId = model.reviewId;
   const information = [];
   if (typeof model?.reviewId === 'string') information.push(`Review ${model.reviewId.slice(0, 12)}`);
   if (current === 'waiting-approval') information.push('Human architecture approval required before planning.');
@@ -636,6 +645,27 @@ async function refreshBootstrap() {
   }
 }
 
+async function refreshLifecycle() {
+  if (state.lifecycleRequest) return;
+  state.lifecycleRequest = new AbortController();
+  try {
+    try {
+      const nextModel = await fetchJSON('/api/lifecycle/next', {signal: state.lifecycleRequest.signal});
+      renderNext(nextModel);
+    } catch (error) {
+      if (error.name === 'AbortError') throw error;
+      renderNextError(error.message);
+    }
+    const jobsModel = await fetchJSON('/api/lifecycle/jobs', {signal: state.lifecycleRequest.signal});
+    renderLifecycleJobs(jobsModel);
+  } catch (error) {
+    if (error.name === 'AbortError') return;
+    byId('lifecycle-action-status').textContent = `Lifecycle jobs unavailable: ${error.message}`;
+  } finally {
+    state.lifecycleRequest = null;
+  }
+}
+
 function syncView() {
   const requested = window.location.hash.slice(1).split('?')[0];
   if (['workflow', 'plan', 'progress', 'history', 'backlog', 'agents', 'review', 'statistics'].includes(requested)) state.view = requested;
@@ -643,7 +673,10 @@ function syncView() {
   if (state.deliveryModel) renderDelivery(state.deliveryModel);
   if (state.runsModel) renderAgents(state.runsModel, [...state.currentTerminals.values()], state.caoFresh);
   if (state.reviewsModel) renderReviews(state.reviewsModel);
-  if (state.planModel) renderPlan(state.planModel, state.actionToken, applyPlanModel, notePlanMutation);
+  if (state.planModel) {
+    renderPlan(state.planModel, state.actionToken, applyPlanModel, notePlanMutation);
+    renderHostControls(state.planModel);
+  }
   if (state.historyModel) applyHistoryModel(state.historyModel);
   if (state.statisticsModel) renderStatistics(state.statisticsModel);
   if (state.bootstrapModel) renderBootstrap(state.bootstrapModel);
@@ -654,7 +687,8 @@ async function start() {
   window.addEventListener('hashchange', syncView);
   const config = await fetchJSON('/api/dashboard/config');
   state.actionToken = config.actionToken;
-  await Promise.all([refresh(), refreshDelivery(), refreshAgents(), refreshReviews(), refreshPlan(), refreshHistory(), refreshStatistics(), refreshBootstrap()]);
+  initLifecycle(() => state.actionToken);
+  await Promise.all([refresh(), refreshDelivery(), refreshAgents(), refreshReviews(), refreshPlan(), refreshHistory(), refreshStatistics(), refreshBootstrap(), refreshLifecycle()]);
   state.timer = window.setInterval(refresh, 3000);
   state.deliveryTimer = window.setInterval(refreshDelivery, 3000);
   state.runsTimer = window.setInterval(refreshAgents, 3000);
@@ -663,6 +697,7 @@ async function start() {
   state.historyTimer = window.setInterval(refreshHistory, 3000);
   state.statisticsTimer = window.setInterval(refreshStatistics, 3000);
   state.bootstrapTimer = window.setInterval(refreshBootstrap, 3000);
+  state.lifecycleTimer = window.setInterval(refreshLifecycle, 3000);
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
       window.clearInterval(state.timer);
@@ -673,6 +708,7 @@ async function start() {
       window.clearInterval(state.historyTimer);
       window.clearInterval(state.statisticsTimer);
       window.clearInterval(state.bootstrapTimer);
+      window.clearInterval(state.lifecycleTimer);
       state.timer = null;
       state.deliveryTimer = null;
       state.runsTimer = null;
@@ -681,6 +717,7 @@ async function start() {
       state.historyTimer = null;
       state.statisticsTimer = null;
       state.bootstrapTimer = null;
+      state.lifecycleTimer = null;
       state.request?.abort();
       state.deliveryRequest?.abort();
       state.runsRequest?.abort();
@@ -689,6 +726,7 @@ async function start() {
       state.historyRequest?.abort();
       state.statisticsRequest?.abort();
       state.bootstrapRequest?.abort();
+      state.lifecycleRequest?.abort();
     } else {
       refresh();
       refreshDelivery();
@@ -698,6 +736,7 @@ async function start() {
       refreshHistory();
       refreshStatistics();
       refreshBootstrap();
+      refreshLifecycle();
       state.timer = window.setInterval(refresh, 3000);
       state.deliveryTimer = window.setInterval(refreshDelivery, 3000);
       state.runsTimer = window.setInterval(refreshAgents, 3000);
@@ -706,6 +745,7 @@ async function start() {
       state.historyTimer = window.setInterval(refreshHistory, 3000);
       state.statisticsTimer = window.setInterval(refreshStatistics, 3000);
   state.bootstrapTimer = window.setInterval(refreshBootstrap, 3000);
+      state.lifecycleTimer = window.setInterval(refreshLifecycle, 3000);
     }
   });
 }

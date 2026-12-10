@@ -14,10 +14,8 @@ services:
     volumes:
       - ../..:/workspace
       - council_home:/home/council
-    # The dashboard binds to the container interface and is published to a random host-loopback port.
-    # Random localhost-only host port prevents collisions across cloned projects.
-    ports:
-      - "127.0.0.1::4322"
+    expose:
+      - "9889"
     environment:
       HOME: /home/council
       CAO_MEMORY_ENABLED: "false"
@@ -31,5 +29,34 @@ services:
     pids_limit: 512
     mem_limit: 8g
     command: sleep infinity
+  dashboard:
+    build:
+      context: ../..
+      dockerfile: infra/ai-council/Dockerfile
+    working_dir: /workspace
+    init: true
+    stdin_open: true
+    tty: true
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=512m
+    volumes:
+      - ../..:/workspace
+      - dashboard_home:/home/council
+    ports:
+      - "127.0.0.1::4322"
+    environment:
+      HOME: /home/council
+      DO_NOT_TRACK: "1"
+      DASHBOARD_HOST: "0.0.0.0"
+      DASHBOARD_PORT: "4322"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 512
+    mem_limit: 8g
+    command: sleep infinity
 volumes:
   council_home:
+  dashboard_home:

@@ -390,6 +390,185 @@ class DashboardTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('COUNCIL_ACTION_TOKEN is required', result.stderr)
 
+    def test_lifecycle_job_routes_start_background_work_and_list_jobs(self):
+        from tools import council_jobs
+        path = council_jobs.jobs_path(self.workflow_root)
+        if path.exists():
+            path.unlink()
+        calls = []
+        def submit(root, action, payload, key):
+            calls.append((root, action, payload, key))
+            return council_jobs.submit_job(root, f'bootstrap-{action}', payload, key)
+        with unittest.mock.patch('tools.council_dashboard.submit_bootstrap', side_effect=submit):
+            status, created = self.plan_request('POST', '/api/lifecycle/jobs', {
+                'action': 'run', 'idempotencyKey': 'run-0001',
+                'payload': {'name': 'Post-it Wall', 'description': 'Local notes'},
+            })
+            self.assertEqual(status, 202)
+            self.assertEqual(created['status'], 'accepted')
+            status, model = self.plan_request('GET', '/api/lifecycle/jobs')
+        self.assertEqual(status, 200)
+        self.assertEqual(len(model['jobs']), 1)
+        self.assertEqual(calls[0][1], 'run')
+        self.assertEqual(calls[0][2], {'name': 'Post-it Wall', 'description': 'Local notes'})
+        self.assertEqual(calls[0][3], 'run-0001')
+        self.assertNotIn('token', json.dumps(model).lower())
+
+    def test_lifecycle_job_routes_reject_invalid_input_and_credentials(self):
+        status, _ = self.plan_request('POST', '/api/lifecycle/jobs', {
+            'action': 'run', 'idempotencyKey': 'run-0001', 'payload': {'name': 'App'},
+        }, {'X-Council-Token': 'wrong'})
+        self.assertEqual(status, 403)
+        for payload in (
+            {'action': 'unknown', 'idempotencyKey': 'run-0001', 'payload': {}},
+            {'action': 'run', 'idempotencyKey': 'short', 'payload': {'name': 'App', 'description': 'notes'}},
+            {'action': 'run', 'idempotencyKey': 'run-0001', 'payload': {'name': 'App'}},
+            {'action': 'run', 'idempotencyKey': 'run-0001', 'payload': {'name': 'App', 'description': 'notes', 'token': 'secret'}},
+        ):
+            with self.subTest(payload=payload):
+                self.assertEqual(self.plan_request('POST', '/api/lifecycle/jobs', payload)[0], 400)
+        status, _ = self.plan_request('POST', '/api/lifecycle/jobs', {
+            'action': 'run', 'idempotencyKey': 'run-0001',
+            'payload': {'name': 'x' * 5000, 'description': 'notes'},
+        })
+        self.assertEqual(status, 413)
+
+    def test_lifecycle_automation_routes_expose_next_and_launch_roles(self):
+        from tools import council_jobs
+        path = council_jobs.jobs_path(self.workflow_root)
+        if path.exists():
+            path.unlink()
+        selected = {'issue': 'owner/repo#42', 'key': 'DOC-001', 'change': 'add-feature', 'revision': 'abc', 'title': 'Feature'}
+        calls = []
+        def submit(root, command, payload, key):
+            calls.append((command, payload, key))
+            record = council_jobs.submit_job(root, command, payload, key)
+            council_jobs.transition_job(root, record['jobId'], 'running', 'launching', lease=record.worker_lease)
+            return council_jobs.transition_job(root, record['jobId'], 'completed', 'launched', lease=record.worker_lease)
+        with unittest.mock.patch('tools.council_dashboard.select_next', return_value=selected), \
+                unittest.mock.patch('tools.council_dashboard.submit_automation', side_effect=submit):
+            status, next_item = self.plan_request('GET', '/api/lifecycle/next')
+            self.assertEqual(status, 200)
+            self.assertEqual(next_item['issue'], 'owner/repo#42')
+            status, implemented = self.plan_request('POST', '/api/lifecycle/automation', {
+                'action': 'implement', 'issue': 'owner/repo#42', 'change': 'add-feature', 'idempotencyKey': 'implement-0001',
+            })
+            self.assertEqual(status, 202)
+            status, reviewed = self.plan_request('POST', '/api/lifecycle/automation', {
+                'action': 'review', 'issue': 'owner/repo#42', 'change': 'add-feature', 'idempotencyKey': 'review-0001',
+            })
+            self.assertEqual(status, 202)
+        self.assertEqual([call[0] for call in calls], ['implement', 'review'])
+        self.assertEqual(calls[0][1]['change'], 'add-feature')
+        self.assertEqual(calls[1][1]['change'], 'add-feature')
+
+    def test_lifecycle_next_requires_exact_implementer_run_for_review(self):
+        selected = {'issue': 'owner/repo#42', 'key': 'DOC-001', 'change': 'add-feature', 'revision': 'abc', 'title': 'Feature'}
+        with unittest.mock.patch('tools.council_dashboard.select_next', return_value=selected):
+            status, unavailable = self.plan_request('GET', '/api/lifecycle/next')
+            self.assertEqual(status, 200)
+            self.assertFalse(unavailable['reviewEligible'])
+            self.assertIsNone(unavailable['implementationRunId'])
+            run_id = exact_run_id('council-implementer', 'incarnation-1')
+            worktree = self.workflow_root / '.cao/worktrees/42-add-feature-implementer'
+            worktree.mkdir(parents=True)
+            write_record(self.workflow_root, {
+                'schema': 1, 'runId': run_id, 'repository': str(self.workflow_root.resolve()),
+                'issue': 'owner/repo#42', 'change': 'add-feature', 'terminalId': 'abc12345',
+                'sessionName': 'council-implementer', 'incarnation': 'incarnation-1', 'role': 'implementer',
+                'provider': 'kimi_cli', 'model': 'kimi-code/k3.1-pro', 'worktree': str(worktree),
+                'firstSeenAt': '2026-12-09T12:00:00Z', 'lastSeenAt': '2026-12-09T12:05:00Z',
+            })
+            status, eligible = self.plan_request('GET', '/api/lifecycle/next')
+        self.assertEqual(status, 200)
+        self.assertTrue(eligible['reviewEligible'])
+        self.assertEqual(eligible['implementationRunId'], run_id)
+
+    def test_lifecycle_automation_routes_reject_bad_authority_and_input(self):
+        status, _ = self.plan_request('POST', '/api/lifecycle/automation', {
+            'action': 'implement', 'issue': 'owner/repo#42', 'idempotencyKey': 'implement-0001',
+        }, {'X-Council-Token': 'wrong'})
+        self.assertEqual(status, 403)
+        status, _ = self.plan_request('POST', '/api/lifecycle/automation', {
+            'action': 'delete', 'issue': 'owner/repo#42', 'idempotencyKey': 'delete-0001',
+        })
+        self.assertEqual(status, 400)
+        status, _ = self.plan_request('POST', '/api/lifecycle/automation', {
+            'action': 'implement', 'issue': 'owner/repo#42', 'idempotencyKey': 'implement-0001', 'token': 'secret',
+        })
+        self.assertEqual(status, 400)
+        from tools.council_automation import AutomationError
+        with unittest.mock.patch('tools.council_dashboard.select_next', side_effect=AutomationError('Exactly one active change is required')):
+            status, _ = self.plan_request('GET', '/api/lifecycle/next')
+            self.assertEqual(status, 409)
+
+    def test_host_job_proxy_uses_host_worker_without_exposing_credentials(self):
+        from tools.council_host_jobs import HostJobServer, metadata_path, write_private
+        worker = HostJobServer(self.workflow_root)
+        self.addCleanup(worker.close)
+        write_private(metadata_path(self.workflow_root), json.dumps({'pid': 12345, 'port': worker.server_port}, separators=(',', ':')))
+        published = threading.Event()
+        def publish(*args, **kwargs):
+            published.set()
+            return {'status': 'complete'}
+        with unittest.mock.patch.dict(os.environ, {
+            'HOST_JOB_HOST': '127.0.0.1', 'HOST_JOB_PORT': str(worker.server_port), 'HOST_JOB_TOKEN': worker.token,
+            'AI_COUNCIL_HOST_CONFIG_HOME': str(self.workflow_root.parent / 'host-config'),
+        }), \
+                unittest.mock.patch('tools.council_host_jobs.publish_plan', side_effect=publish):
+            status, result = self.plan_request('POST', '/api/lifecycle/host', {
+                'action': 'publish', 'revision': 'a' * 64, 'idempotencyKey': 'publish-0001',
+            })
+            self.assertTrue(published.wait(2), 'publication did not execute')
+            from tools import council_jobs
+            for _ in range(100):
+                if council_jobs.get_job(self.workflow_root, result['jobId'])['status'] == 'completed':
+                    break
+                threading.Event().wait(0.01)
+            self.assertEqual(council_jobs.get_job(self.workflow_root, result['jobId'])['status'], 'completed')
+        self.assertEqual(status, 202)
+        self.assertEqual(result['status'], 'accepted')
+        self.assertNotIn(worker.token, json.dumps(result))
+        self.assertNotIn('host-jobs-token', json.dumps(result))
+        status, _ = self.plan_request('POST', '/api/lifecycle/host', {
+            'action': 'publish', 'revision': 'a' * 64,
+        }, {'X-Council-Token': 'wrong'})
+        self.assertEqual(status, 403)
+        status, _ = self.plan_request('POST', '/api/lifecycle/host', {'action': 'unknown'})
+        self.assertEqual(status, 400)
+
+    def test_host_publication_uses_active_bootstrap_worktree(self):
+        from tools import council_bootstrap
+        from tools.council_host_jobs import HostJobServer, metadata_path, write_private
+        task = self.workflow_root / '.cao/task'
+        task.mkdir(parents=True, exist_ok=True)
+        state = council_bootstrap.new_state('Task App', 'Hidden')
+        state['worktree'] = '.cao/task'
+        council_bootstrap.write_state(self.workflow_root, state)
+        worker = HostJobServer(self.workflow_root)
+        self.addCleanup(worker.close)
+        write_private(metadata_path(self.workflow_root), json.dumps({'pid': 12345, 'port': worker.server_port}, separators=(',', ':')))
+        published = threading.Event()
+        roots = []
+        def publish(root, **kwargs):
+            roots.append(root)
+            published.set()
+            return {'status': 'complete'}
+        with unittest.mock.patch.dict(os.environ, {
+            'HOST_JOB_HOST': '127.0.0.1', 'HOST_JOB_PORT': str(worker.server_port), 'HOST_JOB_TOKEN': worker.token,
+            'AI_COUNCIL_HOST_CONFIG_HOME': str(self.workflow_root.parent / 'host-config'),
+        }), \
+                unittest.mock.patch('tools.council_host_jobs.publish_plan', side_effect=publish):
+            status, result = self.plan_request('POST', '/api/lifecycle/host', {
+                'action': 'publish', 'revision': 'a' * 64, 'idempotencyKey': 'publish-worktree-0001',
+            })
+            self.assertEqual(status, 202, result)
+            status, jobs = self.plan_request('GET', '/api/lifecycle/jobs')
+            self.assertEqual(status, 200)
+            self.assertIn(result['jobId'], [job['jobId'] for job in jobs['jobs']])
+            self.assertTrue(published.wait(2), 'publication did not execute')
+        self.assertEqual(roots, [task.resolve()])
+
     def test_followup_requires_origin_and_action_token(self):
         path = '/api/terminals/abc12345/messages'
         self.assertEqual(self.request(path)[0], 405)
@@ -1165,13 +1344,26 @@ class DashboardTests(unittest.TestCase):
                 self.assertEqual(status, 400)
                 self.assertEqual(UpstreamHandler.get_paths, [])
 
+    def test_duplicate_dashboard_start_does_not_recover_live_jobs(self):
+        from tools import council_jobs
+        record = council_jobs.submit_job(self.workflow_root, 'bootstrap-run', {'name': 'Live'}, 'live-dashboard-0001')
+        with self.assertRaises(OSError):
+            DashboardServer(
+                host='127.0.0.1', port=0, upstream_url=self.base,
+                dashboard_token='secret', static_dir=pathlib.Path(__file__).resolve().parents[1] / 'tools' / 'dashboard',
+                project_root=self.workflow_root, action_token='action-secret',
+            )
+        self.assertEqual(council_jobs.get_job(self.workflow_root, record['jobId'])['status'], 'accepted')
+        council_jobs.transition_job(self.workflow_root, record['jobId'], 'running', 'cleanup', lease=record.worker_lease)
+        council_jobs.transition_job(self.workflow_root, record['jobId'], 'completed', 'cleanup', lease=record.worker_lease)
+
     def test_host_header_is_required(self):
         status, _ = self.request('/api/health', {'Host': 'example.com'})
         self.assertEqual(status, 403)
 
     @unittest.skipUnless(shutil.which('node'), 'Node.js is required for JavaScript syntax validation')
     def test_javascript_is_syntactically_valid(self):
-        for name in ('app.js', 'delivery.js', 'agents.js', 'review.js', 'planning.js', 'history.js', 'statistics.js'):
+        for name in ('app.js', 'delivery.js', 'agents.js', 'review.js', 'planning.js', 'history.js', 'statistics.js', 'lifecycle.js'):
             with self.subTest(script=name):
                 script = pathlib.Path(__file__).resolve().parents[1] / 'tools' / 'dashboard' / name
                 result = subprocess.run(['node', '--check', str(script)], capture_output=True, text=True)

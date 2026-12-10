@@ -13,12 +13,13 @@ import shlex
 import subprocess
 import sys
 import time
+import urllib.parse
 import uuid
 
 if __package__ in (None, ''):
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
-from tools.council_automation import read_session_terminals
+from tools.council_automation import cao_request, launch_arguments, read_session_terminals
 from tools.council_planning import (
     items_revision, load_plan, planning_lock, validate_plan, write_plan,
 )
@@ -146,10 +147,20 @@ def public_state(state):
 
 def cao_runner(arguments):
     try:
-        result = subprocess.run(arguments, check=True, capture_output=True, text=True, timeout=90)
-    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+        if arguments[:2] == ['cao', 'launch']:
+            path, payload = launch_arguments(arguments)
+            return json.dumps(cao_request('POST', path, payload), separators=(',', ':'))
+        if arguments[:3] == ['cao', 'session', 'list']:
+            return json.dumps(cao_request('GET', '/sessions'), separators=(',', ':'))
+        if arguments[:3] == ['cao', 'session', 'send']:
+            session = arguments[3]
+            terminal = arguments[arguments.index('--terminal') + 1]
+            prompt = arguments[arguments.index('--terminal') + 2]
+            query = urllib.parse.urlencode({'message': prompt, 'sender_id': 'dashboard'})
+            return json.dumps(cao_request('POST', f'/terminals/{urllib.parse.quote(terminal, safe="")}/input?{query}'), separators=(',', ':'))
+        raise ValueError('Unsupported CAO command')
+    except (OSError, ValueError) as error:
         raise OSError('CAO launch failed') from error
-    return result.stdout[-16000:]
 
 
 def list_active_sessions(runner=None):
@@ -173,16 +184,12 @@ def list_active_sessions(runner=None):
 
 def default_result_reader(terminal_id):
     try:
-        result = subprocess.run(
-            ['cao', 'agent', 'result', terminal_id, '--json'],
-            check=True, capture_output=True, text=True, timeout=30,
-        )
-        payload = json.loads(result.stdout)
-    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired, json.JSONDecodeError) as error:
+        payload = cao_request('GET', f'/terminals/{urllib.parse.quote(terminal_id, safe="")}/output?mode=full')
+    except (OSError, ValueError) as error:
         raise BootstrapError('Provider result is unavailable') from error
-    if not isinstance(payload, dict):
+    if not isinstance(payload, dict) or not isinstance(payload.get('output'), str):
         raise BootstrapError('Provider result is malformed')
-    return payload
+    return {'success': True, 'output': payload['output']}
 
 
 def run_provider(root, role, session, worktree, prompt, runner=None, terminal_lister=None,
@@ -197,7 +204,7 @@ def run_provider(root, role, session, worktree, prompt, runner=None, terminal_li
     terminal_lister = terminal_lister or read_session_terminals
     if terminal_reader is None:
         def terminal_reader(terminal_id):
-            current = read_current_terminal(terminal_id, http_terminal_transport)
+            current = read_current_terminal(terminal_id, http_terminal_transport, cao_url=os.environ.get('CAO_API_URL', 'http://127.0.0.1:9889'))
             current['worktree'] = current.get('worktree') or current.get('working_directory') or worktree
             return current
     if role in ('claude', 'codex'):
@@ -379,7 +386,7 @@ def complete_synthesis(root, review_id, runner=None, terminal_lister=None, termi
         terminal_id = terminals[0].get('id')
         if not isinstance(terminal_id, str):
             raise BootstrapError('Recovery terminal identity is invalid')
-        reader = terminal_reader or (lambda identity: read_current_terminal(identity, http_terminal_transport))
+        reader = terminal_reader or (lambda identity: read_current_terminal(identity, http_terminal_transport, cao_url=os.environ.get('CAO_API_URL', 'http://127.0.0.1:9889')))
         current = dict(reader(terminal_id))
         current['worktree'] = current.get('worktree') or current.get('working_directory') or str(worktree)
         if (current.get('id') != terminal_id

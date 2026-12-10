@@ -10,6 +10,105 @@ PY
 )"
 COMPOSE="$ROOT/infra/ai-council/compose.yaml"
 dc() { docker compose --project-name "$PROJECT" --file "$COMPOSE" "$@"; }
+HOST_CONFIG="$HOME/.config/ai-council"
+HOST_METADATA="$HOST_CONFIG/broker-${PROJECT#aicouncil-}.json"
+HOST_TOKEN_FILE="$HOST_CONFIG/broker-${PROJECT#aicouncil-}-token"
+HOST_LOG="$HOST_CONFIG/broker-${PROJECT#aicouncil-}.log"
+host_job_pid() {
+  python3 - "$HOST_METADATA" <<'PY'
+import json, pathlib, sys
+try:
+    value = json.loads(pathlib.Path(sys.argv[1]).read_text())
+    pid = value.get('pid')
+    if type(pid) is int and pid > 0:
+        print(pid)
+except (OSError, ValueError, AttributeError):
+    pass
+PY
+}
+host_jobs_running() {
+  local pid command
+  pid="$(host_job_pid)"
+  [[ "$pid" =~ ^[0-9]+$ ]] || return 1
+  kill -0 "$pid" 2>/dev/null || return 1
+  command="$(ps -p "$pid" -o command= 2>/dev/null)"
+  [[ "$command" == *"tools/council_host_jobs.py"* && "$command" == *"--root $ROOT"* ]]
+}
+start_host_jobs() {
+  local attempt
+  if ! host_jobs_running; then
+    mkdir -p "$HOST_CONFIG"
+    chmod 700 "$HOST_CONFIG"
+    : > "$HOST_LOG"
+    chmod 600 "$HOST_LOG"
+    (cd "$ROOT" && exec nohup python3 "$ROOT/tools/council_host_jobs.py" --root "$ROOT" >> "$HOST_LOG" 2>&1 < /dev/null) &
+    for attempt in {1..50}; do
+      [[ -s "$HOST_METADATA" && -s "$HOST_TOKEN_FILE" ]] && break
+      sleep 0.1
+    done
+  fi
+  host_jobs_running || { echo 'Host job broker failed to start; inspect ./ai-council logs' >&2; return 1; }
+  HOST_JOB_TOKEN="$(python3 - "$HOST_TOKEN_FILE" <<'PY'
+import pathlib, sys
+print(pathlib.Path(sys.argv[1]).read_text().strip())
+PY
+)"
+  export HOST_JOB_TOKEN
+  HOST_JOB_PORT="$(python3 - "$HOST_METADATA" <<'PY'
+import json, pathlib, sys
+value = json.loads(pathlib.Path(sys.argv[1]).read_text())
+port = value.get('port')
+if type(port) is not int or not 1 <= port <= 65535:
+    raise SystemExit(1)
+print(port)
+PY
+)"
+  export HOST_JOB_PORT
+}
+dashboard_healthy() {
+  local port
+  port="$(dc port dashboard 4322 2>/dev/null | tail -n 1)"
+  [[ -n "$port" ]] || return 1
+  curl --fail --silent --max-time 2 "http://127.0.0.1:${port##*:}/api/bootstrap" > /dev/null
+}
+cao_healthy() {
+  dc exec council bash -lc 'curl --fail --silent --max-time 2 --header "Authorization: Bearer $(cat "$HOME/.cao-token")" http://127.0.0.1:9889/health > /dev/null' > /dev/null 2>&1
+}
+dashboard_broker_current() {
+  local port
+  port="$(dc port dashboard 4322 2>/dev/null | tail -n 1)"
+  [[ -n "$port" ]] || return 1
+  curl --fail --silent --max-time 2 "http://127.0.0.1:${port##*:}/api/dashboard/health" | python3 -c 'import json, os, sys; payload = json.load(sys.stdin); sys.exit(str(payload.get("hostJobPort")) != os.environ["HOST_JOB_PORT"])'
+}
+stop_dashboard_process() {
+  dc exec dashboard bash -lc 'if [ -f "$HOME/dashboard-launcher.pid" ]; then pid="$(cat "$HOME/dashboard-launcher.pid")"; command="$(ps -p "$pid" -o args= 2>/dev/null)"; if [[ "$command" == *"python3 -m tools.council_dashboard"* ]]; then kill "$pid"; fi; fi'
+}
+start_dashboard() {
+  start_host_jobs
+  if dashboard_healthy && cao_healthy && dashboard_broker_current; then
+    return 0
+  fi
+  if ! cao_healthy; then
+    dc exec -d council bash -lc 'cd /workspace && export CAO_MEMORY_ENABLED=false && exec bash tools/start_council.sh'
+  fi
+  CAO_AUTH_LOCAL_TOKEN="$(dc exec council bash -lc 'for attempt in {1..50}; do if [ -f "$HOME/.cao-token" ]; then cat "$HOME/.cao-token"; exit 0; fi; sleep 0.1; done; exit 1')"
+  export CAO_AUTH_LOCAL_TOKEN
+  if ! dashboard_healthy || ! dashboard_broker_current; then
+    stop_dashboard_process
+    dc exec --env CAO_AUTH_LOCAL_TOKEN --env HOST_JOB_TOKEN --env HOST_JOB_PORT "$@" dashboard bash -lc 'cd /workspace && export CAO_API_URL=http://council:9889 && exec bash tools/start_dashboard.sh'
+  fi
+}
+stop_host_jobs() {
+  local pid command
+  pid="$(host_job_pid)"
+  if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
+    command="$(ps -p "$pid" -o command= 2>/dev/null)"
+    if [[ "$command" == *"tools/council_host_jobs.py"* && "$command" == *"--root $ROOT"* ]]; then
+      kill "$pid"
+    fi
+  fi
+  rm -f "$HOST_METADATA"
+}
 update_usage() { echo 'Usage: ./ai-council update [TEMPLATE_PATH] [--apply]' >&2; }
 command="${1:-help}"
 case "$command" in
@@ -27,25 +126,28 @@ MSG
   ui)
     echo "Starting the repo's CAO workflow dashboard (this will keep your terminal open)."
     echo "Use './ai-council url' in a second terminal to see the URL."
-    dc exec council bash -lc 'cd /workspace && export CAO_MEMORY_ENABLED=false && exec bash tools/start_council.sh' ;;
+    start_dashboard ;;
   ui-background)
     # Detached command; CAO attaches to the current project only (no other repo mounts).
-    dc exec -d council bash -lc 'cd /workspace && export CAO_MEMORY_ENABLED=false && exec bash tools/start_council.sh'
+    start_dashboard -d
     sleep 2
     "$0" url ;;
   url)
-    port="$(dc port council 4322 | tail -n 1)" || { echo 'Start with ./ai-council up' >&2; exit 2; }
+    port="$(dc port dashboard 4322 | tail -n 1)" || { echo 'Start with ./ai-council up' >&2; exit 2; }
     [ -n "$port" ] || { echo 'Start with ./ai-council up' >&2; exit 2; }
     echo "http://127.0.0.1:${port##*:}" ;;
-  logs) dc exec council bash -lc 'tail -n 100 "$HOME/cao.log" "$HOME/council-dashboard.log"' ;;
+  logs)
+    dc exec council bash -lc 'tail -n 100 "$HOME/cao.log"'
+    dc exec dashboard bash -lc 'tail -n 100 "$HOME/council-dashboard.log"'
+    [[ ! -f "$HOST_LOG" ]] || tail -n 100 "$HOST_LOG" ;;
   doctor)
     echo "Compose project: $PROJECT"
     docker compose version
     dc config --quiet
     dc ps
     echo "Repo: $ROOT" ;;
-  stop) dc stop ;;
-  down) dc down ;;
+  stop) stop_host_jobs; dc stop ;;
+  down) stop_host_jobs; dc down ;;
   next|implement|review) exec python3 "$ROOT/tools/council_automation.py" --root "$ROOT" "$@" ;;
   bootstrap) shift; exec python3 "$ROOT/tools/council_bootstrap.py" --root "$ROOT" host "$@" ;;
   update)
@@ -102,6 +204,7 @@ PY
     echo "Type DELETE to proceed:"
     read -r answer
     [ "$answer" = DELETE ] || exit 1
+    stop_host_jobs
     dc down --volumes ;;
   *)
     cat <<'MSG'

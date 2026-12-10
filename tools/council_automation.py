@@ -246,35 +246,59 @@ class AutomationUncertain(AutomationError):
         self.session = session
 
 
+def cao_request(method, path, payload=None):
+    parsed = urllib.parse.urlparse(os.environ.get('CAO_API_URL', 'http://127.0.0.1:9889'))
+    if parsed.scheme != 'http' or parsed.hostname not in ('127.0.0.1', 'localhost', 'council') or not parsed.port:
+        raise AutomationError('CAO API endpoint is invalid')
+    connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=90)
+    try:
+        headers = {'Authorization': f'Bearer {read_cao_token()}', 'Accept': 'application/json', 'Content-Type': 'application/json'}
+        if parsed.hostname == 'council':
+            headers['Host'] = '127.0.0.1:9889'
+        body = json.dumps(payload, separators=(',', ':'), ensure_ascii=True).encode() if payload is not None else None
+        if body is not None and len(body) > 64 * 1024:
+            raise AutomationError('CAO request is too large')
+        connection.request(method, path, body=body, headers=headers)
+        response = connection.getresponse()
+        content = response.read(1024 * 1024 + 1)
+        if response.status not in range(200, 300):
+            raise AutomationError('CAO API request failed')
+        if len(content) > 1024 * 1024:
+            raise AutomationError('CAO response is too large')
+        if not content:
+            return None
+        return json.loads(content)
+    except (OSError, http.client.HTTPException, UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise AutomationError('CAO API response is unavailable') from error
+    finally:
+        connection.close()
+
+
+def launch_arguments(arguments):
+    session = arguments[arguments.index('--session-name') + 1]
+    profile = arguments[arguments.index('--agents') + 1]
+    provider = arguments[arguments.index('--provider') + 1]
+    worktree = arguments[arguments.index('--working-directory') + 1]
+    query = urllib.parse.urlencode({
+        'session_name': session, 'agent_profile': profile, 'provider': provider,
+        'working_directory': worktree, 'idempotency_key': session,
+    })
+    path = f'/sessions?{query}'
+    return path, {'initial_message': arguments[-1]}
+
+
 def cao_runner(arguments):
     try:
-        subprocess.run(arguments, check=True, capture_output=True, text=True, timeout=60)
-    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+        path, payload = launch_arguments(arguments)
+        cao_request('POST', path, payload)
+    except (AutomationError, OSError, ValueError) as error:
         raise AutomationUncertain('CAO launch outcome is uncertain; reconcile the exact session before retrying') from error
 
 
 def read_session_terminals(session):
     if not isinstance(session, str) or not re.fullmatch(r'[a-z0-9-]{1,128}', session):
         raise AutomationError('CAO session identity is invalid')
-    connection = http.client.HTTPConnection('127.0.0.1', 9889, timeout=15)
-    try:
-        connection.request('GET', f'/sessions/{urllib.parse.quote(session, safe="")}/terminals', headers={
-            'Authorization': f'Bearer {read_cao_token()}', 'Accept': 'application/json', 'User-Agent': 'ai-council/1.0',
-        })
-        response = connection.getresponse()
-        if response.status != 200:
-            raise AutomationError('CAO session terminals are unavailable')
-        body = response.read(1024 * 1024 + 1)
-    except (OSError, http.client.HTTPException) as error:
-        raise AutomationError('CAO session terminals are unavailable') from error
-    finally:
-        connection.close()
-    if len(body) > 1024 * 1024:
-        raise AutomationError('CAO terminal list is too large')
-    try:
-        payload = json.loads(body)
-    except (UnicodeDecodeError, json.JSONDecodeError) as error:
-        raise AutomationError('CAO terminal list is malformed') from error
+    payload = cao_request('GET', f'/sessions/{urllib.parse.quote(session, safe="")}/terminals')
     if not isinstance(payload, list) or len(payload) > 200:
         raise AutomationError('CAO terminal list is invalid')
     return payload
@@ -310,7 +334,9 @@ def _launch_internal_unlocked(root, prepared, runner=None, terminal_lister=None,
     root = pathlib.Path(root).resolve()
     runner = runner or cao_runner
     terminal_lister = terminal_lister or read_session_terminals
-    terminal_reader = terminal_reader or (lambda terminal_id: read_current_terminal(terminal_id, http_terminal_transport))
+    terminal_reader = terminal_reader or (lambda terminal_id: read_current_terminal(
+        terminal_id, http_terminal_transport, cao_url=os.environ.get('CAO_API_URL', 'http://127.0.0.1:9889'),
+    ))
     if prepared.get('state') == 'already-launched':
         existing = matching_runs(root, prepared, prepared.get('role'), pathlib.Path(prepared['worktree']))
         if not existing or existing[0]['runId'] != prepared.get('runId'):

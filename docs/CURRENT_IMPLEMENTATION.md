@@ -46,7 +46,7 @@ The ruleset currently requires zero approving reviews to support solo developmen
 | GitHub PRs | Review, CI, and human merge decisions |
 | OpenSpec | Durable requirements, design decisions, and tasks |
 | CAO | Provider execution, tmux sessions, worktrees, live output, and input |
-| Thin dashboard | Read-only Workflow/Progress/Backlog/Agents/Review visualization plus authenticated follow-up messages |
+| Thin dashboard | Workflow/Progress/Backlog/Agents/Review visualization, authenticated follow-up messages, local planning, and guarded lifecycle controls |
 | Docker | Repository isolation and persistent home state |
 | Native AI CLIs | Model-specific reasoning, implementation, and review |
 
@@ -96,19 +96,20 @@ Each checkout receives independent:
 
 - Container.
 - Network.
-- Named `council_home` volume.
-- Provider CLI login state.
-- CAO bearer token and independent dashboard action credential.
+- Separate CAO and dashboard services, networks, and named `council_home`/`dashboard_home` volumes.
+- Provider CLI login state only in `council_home`.
+- CAO bearer token and independent dashboard action credential; host-broker capabilities only in the dashboard service.
 
 Container mounts and paths:
 
 | Path | Purpose |
 |---|---|
 | `/workspace` | Current repository bind mount |
-| `/home/council` | Persistent home volume |
-| `/home/council/.cao-token` | Owner-only generated local API token |
-| `/home/council/cao.log` | CAO server log |
-| `/home/council/council-dashboard.log` | Dashboard log |
+| `/home/council` | Service-specific persistent home volume; provider logins exist only in the CAO service |
+| `/home/council/.cao-token` | Owner-only generated local API token in the CAO service, copied to the dashboard only for CAO API calls |
+| `/home/council/cao.log` | CAO server log in `council_home` |
+| `/home/council/council-dashboard.log` | Dashboard log in `dashboard_home` |
+| `~/.config/ai-council/broker-<repository>*` | Host-only per-repository broker token, discovery metadata, and log; never mounted into either container |
 | `/workspace/.cao/worktrees/<terminal-id>` | CAO-created worktree |
 | `/workspace/openspec/` | Project-owned OpenSpec artifacts |
 | `/workspace/.ai/council/runtime/github/` | Project-owned delivery snapshot and last-attempt metadata; ignored, modes 0700/0600 |
@@ -116,7 +117,7 @@ Container mounts and paths:
 
 Security properties:
 
-- Container runs as non-root UID 1000.
+- Both services run as non-root UID 1000; the dashboard has no provider processes or provider login volume.
 - Root filesystem is read-only.
 - `/tmp` is a bounded 512 MiB tmpfs and is non-executable in the observed runtime.
 - All Linux capabilities are dropped.
@@ -154,17 +155,9 @@ The public launcher is `./ai-council`.
 
 The dashboard URL changes when Docker recreates the container. Always use `./ai-council url` instead of bookmarking a permanent port.
 
-`tools/start_council.sh` performs the actual startup:
+`tools/start_council.sh` starts only CAO in the `council` service: it sets `CAO_MEMORY_ENABLED=false` and umask `077`, secures token/log paths, creates `/home/council/.cao-token` if absent, and starts `tools.cao_private_server` on the service-only `0.0.0.0:9889` listener without publishing that port to the host. The launcher never forwards the host-broker capability to this service.
 
-1. Sets `CAO_MEMORY_ENABLED=false` and umask `077`.
-2. Refuses symlink/non-regular token and dashboard log paths.
-3. Creates `/home/council/.cao-token` if absent, with mode `0600`, and exports `CAO_AUTH_LOCAL_TOKEN` only for server-side CAO use.
-4. Generates an independent 256-bit `COUNCIL_ACTION_TOKEN` for dashboard startup without logging it.
-5. Starts CAO through `tools.cao_private_server` on container `127.0.0.1:9889`, adding follow-up/credential redaction to Uvicorn request logs.
-6. Restricts controlled CAO logs under `${CAO_HOME_DIR:-$HOME/.aws/cli-agent-orchestrator}/logs` and dashboard logs to `0600`.
-7. Starts the dashboard on container `0.0.0.0:4322` and writes logs into the persistent home volume.
-
-Only the dashboard is published to the host, on a random `127.0.0.1` port. CAO's API remains on container loopback.
+`tools/start_dashboard.sh` runs only in the separate `dashboard` service. It requires the CAO token, per-repository host-broker token, and broker port through its process environment, generates an independent 256-bit `COUNCIL_ACTION_TOKEN`, and starts the dashboard on `0.0.0.0:4322` with logs in `dashboard_home`. CAO API calls use the fixed internal `council:9889` destination while preserving the expected loopback Host header. Only the dashboard is published to the host, on a random `127.0.0.1` port. The real two-service smoke verified bootstrap/statistics APIs, empty CAO error state, credential-presence boundaries, and 403 refusal of an unauthenticated lifecycle mutation.
 
 ## 7. Template update propagation
 
@@ -339,11 +332,11 @@ M2 adds `tools/council_review.py` and project-owned records under `.ai/council/r
 
 The M3 preview increment adds `tools/council_planning.py` and a visible **Plan** view. Operators can create, edit, reset, and confirm-delete stable keyed epics/features/tasks with titles, descriptions, priorities, parent links, blocked-by keys, and optional planned milestones. Missing references, duplicates, self-links, cycles, invalid milestone dates, and deletion of assigned milestones are refused without changing the previous plan. Complete item and milestone content determines an exact revision; all mutations require that base revision and hold a shared lock through atomic 0600 writes. Human approval binds the current revision and becomes stale after edits. Plans written before milestones are read with an empty milestone collection and unassigned items without changing disk; their new normalized content hash makes previous approval stale for explicit human reapproval.
 
-The guarded API uses the existing loopback Host/Origin and independent action-token checks, exact JSON fields, body/collection limits, and 409 conflict responses for both `/api/plan/items` and `/api/plan/milestones`. The native Plan workspace includes labeled milestone create/edit/delete forms and milestone assignment selects. Dirty item and milestone editor cards retain input during polling and external changes, including remote deletion and newer edits made during in-flight saves/creates; mutation sequencing prevents older reads from replacing newer responses. The publication preview returns milestone operations followed by dependency-ordered issue/parent/blocked-by operations with `publication: not-attempted`; it never calls GitHub and no browser publish endpoint exists. Backlog filters are scoped to their own form so delivery polling cannot mutate Plan controls. Real-Chrome coverage exercises milestone CRUD, assignment, preview, dirty polling, keyboard navigation, and mobile layout.
+The guarded API uses the existing loopback Host/Origin and independent action-token checks, exact JSON fields, body/collection limits, and 409 conflict responses for both `/api/plan/items` and `/api/plan/milestones`. The native Plan workspace includes labeled milestone create/edit/delete forms and milestone assignment selects. Dirty item and milestone editor cards retain input during polling and external changes, including remote deletion and newer edits made during in-flight saves/creates; mutation sequencing prevents older reads from replacing newer responses. The publication preview returns milestone operations followed by dependency-ordered issue/parent/blocked-by operations with `publication: not-attempted`; preview itself never calls GitHub. Actual publication is a separate protected lifecycle action described below. Backlog filters are scoped to their own form so delivery polling cannot mutate Plan controls. Real-Chrome coverage exercises milestone CRUD, assignment, preview, dirty polling, keyboard navigation, and mobile layout.
 
 ### Approved host publication
 
-`tools/council_publish.py` completes the local-plan preview path with a dry-run default and explicit `--apply --revision <hash>`. Apply requires exact current human approval, configured repository identity, and distinct owner-only read/write credential files. Fixed bounded GitHub requests reconcile stable-key markers on milestones and issues, accept exact open matches for retry, and refuse edited/closed remote records. All remote records are reconciled before mutation; milestones are created or safely updated first, then issues with verified integer milestone assignments, native parent/sub-issue and blocked-by relationships, and optional project insertion. Schema-2 locked atomic journals record each accepted result and assignment; schema-1 history is normalized without losing prior content hashes. Interruptions remain uncertain and retry reconciles without duplicate creation. Later approved revisions archive the previous journal and update only content and assignments matching the previous accepted identity. Local milestone deletion never deletes/closes a remote milestone. Remote content is checked immediately before updates, but GitHub issue/milestone PATCH has no documented atomic compare-and-swap, so a concurrent remote edit remains a disclosed race. The Plan view shows only the host command; no browser publish endpoint or write credential exists. Fake-transport tests cover authority, fixed routes, ordering, conflicts, assignments, project insertion, interruption, legacy history, and concurrent runs; no live-write success is claimed without a separately provisioned token.
+`tools/council_publish.py` completes the local-plan preview path with a dry-run default and explicit `--apply --revision <hash>`. Apply requires exact current human approval, configured repository identity, and distinct owner-only read/write credential files. Fixed bounded GitHub requests reconcile stable-key markers on milestones and issues, accept exact open matches for retry, and refuse edited/closed remote records. All remote records are reconciled before mutation; milestones are created or safely updated first, then issues with verified integer milestone assignments, native parent/sub-issue and blocked-by relationships, and optional project insertion. Schema-2 locked atomic journals record each accepted result and assignment; schema-1 history is normalized without losing prior content hashes. Interruptions remain uncertain and retry reconciles without duplicate creation. Later approved revisions archive the previous journal and update only content and assignments matching the previous accepted identity. Local milestone deletion never deletes/closes a remote milestone. Remote content is checked immediately before updates, but GitHub issue/milestone PATCH has no documented atomic compare-and-swap, so a concurrent remote edit remains a disclosed race. The Plan view retains the host command and also offers the separately protected dashboard publication action; write credentials remain host-only and never enter browser code. Fake-transport tests cover authority, fixed routes, ordering, conflicts, assignments, project insertion, interruption, legacy history, and concurrent runs; no live-write success is claimed without a separately provisioned token.
 
 ### M4 document walking skeleton
 
@@ -359,11 +352,17 @@ Synthesis pauses for identified-human exact vision/architecture approval. Approv
 
 For a failed or uncertain synthesis whose recorded provider session has disappeared, `bootstrap resume --reconcile` requires proof from `cao session list --json` that the old session is absent and no synthesis output already exists. It then persists a unique replacement identity before using the existing bounded Kimi launch, polling, exact-run link, and synthesis validation. Active or unprovable sessions fail closed without a launch; timeouts and output-extraction failures alone never authorize replacement. A replacement that fails with no valid JSON can have late file output adopted by ordinary resume only after its exact terminal identity, provider, worktree, incarnation, and completed/idle status match; no second prompt is sent. The real Post-it Wall exercise first exposed rejected stored Kimi credentials and then stale `processing` metadata with no active CAO session or synthesis file. Guarded reconciliation launched one replacement; CAO then exposed completion before the file appeared. Ordinary resume adopted the late output after exact completed-terminal validation without a second prompt. The live run reached `awaiting-approval` with all 22 reviewer findings referenced exactly once, preserved the blueprint and historical evidence, left the plan empty, and still requires human architecture approval.
 
+### Dashboard lifecycle controls
+
+`tools/council_jobs.py` stores bounded, locked, atomic lifecycle jobs with one executing job per repository, immutable sanitized request evidence, idempotent submissions, and hashed worker leases. Only atomic creation or exact original-job recovery leases a worker; replayed requests never launch duplicates. Nonblocking singleton locks precede dashboard and broker recovery; repeated healthy UI starts reuse existing services. Dashboard and broker startup recover only their own worker class, transitions require the current lease, and uncertain automation recovery reuses the generated session with reconciliation. `tools/council_lifecycle.py` runs bootstrap and implementation/review work in background threads using existing validators, with provider launch/send/read operations delegated through CAO's authenticated operator session API rather than local provider CLIs. Fixed protected routes expose job state, next eligible issue, bootstrap actions, and implementation/review actions with action-token and loopback Host/Origin checks.
+
+`tools/council_host_jobs.py` provides the host-only publication/PR broker with a per-repository owner-only token and host-only discovery metadata. The UI launcher starts and stops it with the dashboard and forwards its capability only to the separate dashboard service. Publication and PR work execute in the server-selected active bootstrap worktree while their locked job records stay in the primary repository. Plan publication uses the exact approved revision and maps real journals to scalar outcome evidence. PR actions require exact implementer-run branch/base/head evidence and configured repository identity on every numbered read. Creation adopts an exact existing open PR, merge adopts an exact already-merged result, and otherwise an open PR with freshly verified required checks is mandatory. PR creation/check/merge responses are durable accepted jobs, and the browser polls their terminal evidence rather than treating acceptance as success. No provider prompt, transcript, token, or token path enters job state, and no automatic approval, direct push, admin bypass, or terminal/session deletion is added.
+
 ### M5 thin launcher automation
 
 `./ai-council next` performs read-only selection from a complete fresh CR1 snapshot, exact current human plan approval, a complete matching M3 journal, and one focused OpenSpec change. Closed, blocked, parent, excluded, stale, or unmapped work is refused. `./ai-council implement owner/repository#N` prepares an isolated Kimi branch/worktree; `review` requires the exact implementation run and prepares a distinct Codex worktree at that implementation revision. `--change` resolves active-change ambiguity.
 
-The host computes the same path-scoped Compose project and delegates fixed arguments without shell interpolation. Internal CAO launch uses explicit provider/profile/session/worktree with bounded prompts and no auto-approve/yolo flags. A second exact terminal read precedes the existing CR2 write. Interprocess locking and exact-run reconciliation prevent duplicate concurrent/repeat launches. Dirty worktrees and provider failures remain recoverable without success records; explicit `--session ... --reconcile` rereads a known session before retry. No command commits, publishes, merges, schedules work, or adds browser write authority. Deterministic tests cover selection, real Git, provider/identity failures, concurrency, recovery, dispatcher behavior, and updater preservation. A newly spawned repository exercised real `next`, CAO launch failure with a stable exact recovery session, terminal reconciliation without a success record, dirty-worktree preservation across update, container/dashboard restart, and review refusal without an implementation run. Live provider success is not claimed without authenticated evidence.
+The host computes the same path-scoped Compose project and delegates fixed arguments without shell interpolation. Internal CAO launch uses explicit provider/profile/session/worktree with bounded prompts and no auto-approve/yolo flags. A second exact terminal read precedes the existing CR2 write. Interprocess locking and exact-run reconciliation prevent duplicate concurrent/repeat launches. Dirty worktrees and provider failures remain recoverable without success records; explicit `--session ... --reconcile` rereads a known session before retry. No command commits, publishes, merges, schedules work, or adds unrestricted browser authority; the bounded UI lifecycle controls are described above. Deterministic tests cover selection, real Git, provider/identity failures, concurrency, recovery, dispatcher behavior, and updater preservation. A newly spawned repository exercised real `next`, CAO launch failure with a stable exact recovery session, terminal reconciliation without a success record, dirty-worktree preservation across update, container/dashboard restart, and review refusal without an implementation run. Live provider success is not claimed without authenticated evidence.
 
 ### Delivery read model
 

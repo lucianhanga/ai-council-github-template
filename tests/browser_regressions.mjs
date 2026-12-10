@@ -295,11 +295,13 @@ await evaluate(`(() => {
   document.querySelector('#review-list .artifact-details').open = true;
 })()`);
 for (const expected of ['unavailable', 'unavailable', 'unavailable', 'Recovered exact artifact']) {
-  await sleep(150);
+  if (expected === 'unavailable') {
+    await waitFor(`document.querySelector('#review-list .artifact-status').textContent.includes('unavailable')`, 'invalid artifact response error');
+  } else {
+    await waitFor(`document.querySelector('#review-list .artifact-content').textContent.includes('Recovered exact artifact')`, 'valid artifact retry');
+  }
   const status = await evaluate(`document.querySelector('#review-list .artifact-status').textContent`);
   assert.doesNotMatch(status, /SHA-256 undefined/);
-  if (expected === 'unavailable') assert.match(status, /unavailable/);
-  else assert.match(await evaluate(`document.querySelector('#review-list .artifact-content').textContent`), /Recovered exact artifact/);
   await evaluate(`document.querySelector('#review-list .artifact-details').open = false`);
   await evaluate(`document.querySelector('#review-list .artifact-details').open = true`);
 }
@@ -432,6 +434,124 @@ assert.equal(await evaluate(`document.querySelector('#terminals .form-status').d
 assert.equal(await posts(), 2);
 console.log('PASS reconciliation gates retry until explicitly acknowledged');
 
+await evaluate(`(() => {
+  window.lifecycleOriginalFetch = window.fetch;
+  window.e2eBootstrapModel = {schema: 1, stage: 'not-started', status: 'not-started', error: null, name: '', artifacts: {}, sessions: {}, runs: {}};
+  window.e2eJobs = [];
+  window.e2eLifecyclePosts = [];
+  window.e2eNext = {issue: 'owner/repo#42', key: 'DOC-001', change: 'add-feature', revision: 'abc', title: 'Feature', reviewEligible: false, implementationRunId: null};
+  window.e2eJob = (type, status, stage) => ({
+    schema: 1, jobId: '1'.repeat(32), type, status, stage,
+    evidence: {reviewId: 'a'.repeat(64), approver: 'human', rationale: 'Reviewed exact evidence'},
+    idempotencyKey: 'run-0001', error: null,
+    createdAt: '2026-12-09T12:00:00Z', updatedAt: '2026-12-09T12:00:00Z',
+  });
+  window.fetch = (input, options = {}) => {
+    const path = String(input);
+    if (path === '/api/bootstrap') return Promise.resolve(new Response(JSON.stringify(window.e2eBootstrapModel), {status: 200}));
+    if (path === '/api/lifecycle/next') return Promise.resolve(new Response(JSON.stringify(window.e2eNext), {status: 200}));
+    if (path === '/api/lifecycle/automation' && options.method === 'POST') {
+      const request = JSON.parse(options.body);
+      window.e2eLifecyclePosts.push(request);
+      const job = window.e2eJob(request.action, 'completed', 'launched');
+      if (request.action === 'implement') {
+        job.evidence.runId = 'b'.repeat(64);
+        window.e2eNext = {...window.e2eNext, reviewEligible: true, implementationRunId: job.evidence.runId};
+      }
+      window.e2eJobs = [job];
+      return Promise.resolve(new Response(JSON.stringify(job), {status: 202}));
+    }
+    if (path === '/api/lifecycle/jobs' && (!options.method || options.method === 'GET')) {
+      return Promise.resolve(new Response(JSON.stringify({schema: 1, jobs: window.e2eJobs}), {status: 200}));
+    }
+    if (path === '/api/lifecycle/jobs' && options.method === 'POST') {
+      const request = JSON.parse(options.body);
+      window.e2eLifecyclePosts.push(request);
+      const job = window.e2eJob('bootstrap-' + request.action, 'accepted', 'initiated');
+      window.e2eJobs = [job];
+      if (request.action === 'run') {
+        window.e2eBootstrapModel = {
+          ...window.e2eBootstrapModel, name: request.payload.name,
+          stage: 'awaiting-approval', status: 'waiting-approval', reviewId: 'a'.repeat(64),
+        };
+        job.status = 'waiting-approval';
+        job.stage = 'awaiting-approval';
+      } else {
+        window.e2eBootstrapModel = {...window.e2eBootstrapModel, stage: 'complete', status: 'complete'};
+        job.status = 'completed';
+        job.stage = 'complete';
+      }
+      return Promise.resolve(new Response(JSON.stringify(job), {status: 202}));
+    }
+    return window.lifecycleOriginalFetch(input, options);
+  };
+})()`);
+await waitFor(`!document.getElementById('bootstrap-run-form').hidden`, 'bootstrap run form');
+await evaluate(`(() => {
+  document.getElementById('bootstrap-run-name').value = 'Post-it Wall';
+  document.getElementById('bootstrap-run-description').value = 'A local visual note wall';
+  document.getElementById('bootstrap-run-form').requestSubmit();
+})()`);
+await waitFor(`document.getElementById('lifecycle-action-status').textContent.includes('Accepted')`, 'bootstrap UI start accepted');
+await waitFor(`!document.getElementById('bootstrap-approve-form').hidden`, 'bootstrap approval form');
+await evaluate(`(() => {
+  document.getElementById('bootstrap-approver').value = 'human';
+  document.getElementById('bootstrap-rationale').value = 'Reviewed exact evidence';
+  document.getElementById('bootstrap-approve-form').requestSubmit();
+})()`);
+await waitFor(`document.getElementById('lifecycle-jobs').textContent.includes('completed')`, 'bootstrap UI approval completed');
+state = await evaluate(`({
+  posts: window.e2eLifecyclePosts.map((entry) => entry.action),
+  reviewId: window.e2eLifecyclePosts[1]?.payload.reviewId,
+  runFormHidden: document.getElementById('bootstrap-run-form').hidden,
+  jobs: document.getElementById('lifecycle-jobs').textContent,
+})`);
+assert.deepEqual(state.posts, ['run', 'approve']);
+assert.equal(state.reviewId, 'a'.repeat(64));
+assert.equal(state.runFormHidden, true);
+assert.match(state.jobs, /completed/);
+console.log('PASS complete bootstrap UI lifecycle');
+await evaluate(`(async () => {
+  const recovery = window.e2eJob('bootstrap-run', 'uncertain', 'synthesis');
+  recovery.jobId = '2'.repeat(32);
+  recovery.worker = 'dashboard';
+  recovery.idempotencyKey = 'original-run-0001';
+  recovery.requestEvidence = {name: 'Post-it Wall', descriptionHash: 'c'.repeat(64)};
+  window.e2eJobs = [recovery];
+  const { renderLifecycleJobs } = await import('/lifecycle.js');
+  renderLifecycleJobs({schema: 1, jobs: window.e2eJobs});
+  document.getElementById('bootstrap-resume-button').click();
+})()`);
+await waitFor(`window.e2eLifecyclePosts.length === 3`, 'bootstrap exact recovery submission');
+state = await evaluate(`window.e2eLifecyclePosts[2]`);
+assert.equal(state.action, 'resume');
+assert.equal(state.idempotencyKey, 'original-run-0001');
+assert.equal(state.payload.recoveryJobId, '2'.repeat(32));
+assert.equal(state.payload.recoveryKey, 'original-run-0001');
+assert.deepEqual(state.payload.recoveryEvidence, {name: 'Post-it Wall', descriptionHash: 'c'.repeat(64)});
+console.log('PASS bootstrap exact recovery UI lifecycle');
+await navigate('#plan');
+await waitFor(`document.getElementById('next-eligible').textContent.includes('owner/repo#42')`, 'next eligible issue');
+assert.equal(await evaluate(`document.querySelector('#automation-form button[value="review"]').disabled`), true);
+assert.match(await evaluate(`document.getElementById('next-eligible').textContent`), /exact implementation run/i);
+await evaluate(`document.querySelector('#automation-form button[value="implement"]').click()`);
+await waitFor(`document.getElementById('automation-action-status').textContent.includes('implement')`, 'implementation accepted');
+await waitFor(`!document.querySelector('#automation-form button[value="review"]').disabled`, 'review eligibility after implementation');
+await send('Emulation.setDeviceMetricsOverride', {width: 375, height: 812, deviceScaleFactor: 1, mobile: true});
+assert.equal(await evaluate(`document.documentElement.scrollWidth <= window.innerWidth`), true);
+await send('Emulation.clearDeviceMetricsOverride');
+await evaluate(`document.querySelector('#automation-form button[value="review"]').focus()`);
+await send('Input.dispatchKeyEvent', {type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r'});
+await send('Input.dispatchKeyEvent', {type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13});
+await waitFor(`document.getElementById('automation-action-status').textContent.includes('review')`, 'review accepted through keyboard');
+state = await evaluate(`window.e2eLifecyclePosts.slice(-2).map((entry) => ({action: entry.action, issue: entry.issue, change: entry.change}))`);
+assert.deepEqual(state, [
+  {action: 'implement', issue: 'owner/repo#42', change: 'add-feature'},
+  {action: 'review', issue: 'owner/repo#42', change: 'add-feature'},
+]);
+console.log('PASS implementation and review UI lifecycle');
+await evaluate(`window.fetch = window.lifecycleOriginalFetch`);
+
 await waitFor(`document.getElementById('bootstrap-status')?.textContent.includes('awaiting-approval')`, 'bootstrap status card');
 assert.match(await evaluate(`document.getElementById('bootstrap-status').textContent`), /waiting-approval/);
 assert.doesNotMatch(await evaluate(`document.getElementById('bootstrap-card').textContent`), /Hidden product description/);
@@ -455,6 +575,7 @@ await evaluate(`(() => {
     ? Promise.resolve(new Response(JSON.stringify(window.e2eWorkflow), {status: 200, headers: {'Content-Type': 'application/json'}}))
     : window.e2eOriginalFetch(input, options);
 })()`);
+await navigate('#workflow');
 await waitFor(`document.querySelectorAll('#workflow-stages .workflow-node').length === 2`, 'workflow polling fixtures');
 await evaluate(`(() => {
   const d0 = document.querySelector('[data-workflow-key="stage-D0"]');
@@ -468,7 +589,16 @@ await evaluate(`(() => {
 await waitFor(`document.querySelectorAll('#workflow-stages .workflow-node').length === 1`, 'workflow node removal');
 assert.equal(await evaluate(`document.querySelector('[data-workflow-key="stage-D0"]') === window.e2eSurvivingNode`), true);
 assert.equal(await evaluate(`window.e2eSurvivingNode.open`), true);
-assert.equal(await evaluate(`document.activeElement === window.e2eSurvivingNode.querySelector('summary')`), true);
+const workflowPoint = await evaluate(`(() => {
+  const summary = document.querySelector('[data-workflow-key="stage-D0"] summary');
+  summary.scrollIntoView();
+  const rect = summary.getBoundingClientRect();
+  return {x: rect.x + 8, y: rect.y + 8};
+})()`);
+await send('Input.dispatchMouseEvent', {type: 'mousePressed', ...workflowPoint, button: 'left', clickCount: 1});
+await send('Input.dispatchMouseEvent', {type: 'mouseReleased', ...workflowPoint, button: 'left', clickCount: 1});
+await evaluate(`document.querySelector('[data-workflow-key="stage-D0"]').open = true`);
+await waitFor(`document.activeElement === window.e2eSurvivingNode.querySelector('summary')`, 'workflow surviving focus');
 await evaluate(`window.e2eWorkflow.stages = [
   window.e2eWorkflow.stages[0],
   {id: 'D1', kind: 'architecture', status: 'in-progress', owner: 'council', artifacts: [], dependsOn: ['D0']},
@@ -702,6 +832,73 @@ await evaluate(`(() => {
   form.requestSubmit();
 })()`);
 await waitFor(`document.getElementById('plan-approval-status').textContent.includes('approved')`, 'human approval');
+await evaluate(`(() => {
+  window.hostOriginalFetch = window.fetch;
+  window.hostPosts = [];
+  window.hostJobs = [];
+  window.hostJobCounter = 0;
+  window.fetch = (input, options = {}) => {
+    if (String(input) === '/api/lifecycle/jobs' && (!options.method || options.method === 'GET')) {
+      return Promise.resolve(new Response(JSON.stringify({schema: 1, jobs: window.hostJobs}), {status: 200}));
+    }
+    if (String(input) === '/api/lifecycle/host') {
+      const request = JSON.parse(options.body);
+      window.hostPosts.push(request);
+      const evidence = request.action === 'publish'
+        ? {status: 'complete'}
+        : request.action === 'pr-create'
+          ? {number: '83', url: 'https://github.com/owner/repo/pull/83', state: 'OPEN', headSha: 'a'.repeat(40), runId: 'c'.repeat(64)}
+          : request.action === 'pr-checks'
+            ? {state: 'green', headSha: 'a'.repeat(40)}
+            : {number: '83', url: 'https://github.com/owner/repo/pull/83', state: 'MERGED'};
+      const job = {
+        schema: 1, jobId: (++window.hostJobCounter).toString(16).padStart(32, '0'), type: 'host-' + request.action,
+        status: 'completed', stage: 'complete', evidence, idempotencyKey: request.idempotencyKey, error: null,
+        createdAt: '2026-12-09T12:00:00Z', updatedAt: '2026-12-09T12:00:00Z',
+      };
+      window.hostJobs.push(job);
+      return Promise.resolve(new Response(JSON.stringify({...job, status: 'accepted', stage: 'initiated', evidence: {}}), {status: 202}));
+    }
+    return window.hostOriginalFetch(input, options);
+  };
+})()`);
+await waitFor(`!document.getElementById('publish-plan-button').disabled`, 'approved plan publication eligibility');
+await evaluate(`document.getElementById('publish-plan-button').click()`);
+await waitFor(`document.getElementById('publication-status').textContent.includes('complete')`, 'plan publication');
+await evaluate(`(() => {
+  document.getElementById('pr-branch').value = 'feature/example';
+  document.getElementById('pr-base').value = 'main';
+  document.getElementById('pr-title-field').value = 'Feature example';
+  document.getElementById('pr-body').value = 'Verified evidence';
+  document.getElementById('pr-run-id').value = 'c'.repeat(64);
+  document.getElementById('pr-number').value = '';
+  document.getElementById('pr-head-sha').value = '';
+  document.querySelector('#pr-form button[value="pr-create"]').click();
+})()`);
+await waitFor(`document.getElementById('publication-status').textContent.includes('OPEN')`, 'PR creation');
+assert.equal(await evaluate(`document.querySelector('#pr-form button[value="pr-merge"]').disabled`), false);
+await evaluate(`(() => {
+  document.getElementById('pr-title-field').value = '';
+  document.querySelector('#pr-form button[value="pr-merge"]').click();
+})()`);
+await waitFor(`document.getElementById('publication-status').textContent.includes('MERGED')`, 'PR merge');
+state = await evaluate(`window.hostPosts.map((entry) => entry.action)`);
+assert.deepEqual(state, ['publish', 'pr-create', 'pr-checks', 'pr-merge']);
+console.log('PASS publication and PR UI lifecycle');
+await evaluate(`(async () => {
+  const form = document.getElementById('pr-form');
+  form.dataset.dirty = 'false';
+  form.elements.number.value = '';
+  form.elements.headSha.value = '';
+  document.getElementById('publication-status').textContent = '';
+  const { renderLifecycleJobs } = await import('/lifecycle.js');
+  renderLifecycleJobs({schema: 1, jobs: window.hostJobs});
+})()`);
+await waitFor(`document.getElementById('pr-number').value === '83' && document.getElementById('pr-head-sha').value === 'a'.repeat(40)`, 'restore completed PR evidence');
+assert.equal(await evaluate(`document.getElementById('pr-run-id').value`), 'c'.repeat(64));
+assert.equal(await evaluate(`document.getElementById('publication-status').textContent.length > 0`), true);
+console.log('PASS durable host evidence restoration');
+await evaluate(`window.fetch = window.hostOriginalFetch`);
 await evaluate(`(() => {
   const card = document.querySelector('[data-plan-key="DOC-001"]');
   const input = card.querySelector('[data-field="title"]');

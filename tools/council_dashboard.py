@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import fcntl
 import hashlib
 import hmac
 import http.client
@@ -21,6 +22,7 @@ from tools.council_delivery import derive_delivery, load_delivery_config
 from tools.council_github import read_runtime_json
 from tools.council_runs import load_records
 from tools.council_review import load_reviews
+from tools.council_host_jobs import HostJobError, read_host_token
 from tools.council_history import load_history
 from tools.council_statistics import derive_statistics, load_parallelism, read_current_terminals
 from tools.council_planning import (
@@ -29,6 +31,9 @@ from tools.council_planning import (
     preview_plan, update_item, update_milestone,
 )
 from tools.council_bootstrap import BootstrapError, load_state as load_bootstrap_state, public_state as public_bootstrap_state
+from tools.council_automation import AutomationError, matching_runs, select_next
+from tools.council_lifecycle import submit_automation, submit_bootstrap
+from tools.council_jobs import JobError, load_jobs, recover_jobs
 from tools.council_workflow import ManifestTooLargeError, load_manifest, safe_path, validate_manifest
 
 
@@ -105,6 +110,16 @@ class DashboardServer:
         self.action_token = action_token or ''
         self.static_dir = pathlib.Path(static_dir).resolve()
         self.project_root = pathlib.Path(project_root or pathlib.Path.cwd()).resolve()
+        lock_path = safe_path(self.project_root, '.ai/council/runtime/dashboard.lock')
+        lock_path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+        lock_path.parent.chmod(0o700)
+        self._singleton_lock = os.open(lock_path, os.O_RDWR | os.O_CREAT | getattr(os, 'O_NOFOLLOW', 0), 0o600)
+        try:
+            fcntl.flock(self._singleton_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            os.close(self._singleton_lock)
+            raise OSError('Dashboard is already running for this repository')
+        recover_jobs(self.project_root)
         parsed = urllib.parse.urlparse(upstream_url)
         if parsed.scheme != 'http' or not parsed.hostname or not parsed.port:
             raise ValueError('Dashboard upstream must be an http URL with an explicit port')
@@ -124,7 +139,7 @@ class DashboardServer:
             def do_GET(self):
                 if not dashboard._valid_host(self):
                     return
-                if self.path in ('/', '/index.html', '/style.css', '/app.js', '/delivery.js', '/agents.js', '/review.js', '/planning.js', '/history.js', '/statistics.js'):
+                if self.path in ('/', '/index.html', '/style.css', '/app.js', '/delivery.js', '/agents.js', '/review.js', '/planning.js', '/history.js', '/statistics.js', '/lifecycle.js'):
                     dashboard._serve_static(self)
                 elif self.path == '/api/workflow':
                     dashboard._serve_workflow(self)
@@ -134,6 +149,10 @@ class DashboardServer:
                     dashboard._serve_delivery(self)
                 elif self.path == '/api/runs':
                     dashboard._serve_runs(self)
+                elif self.path == '/api/lifecycle/next':
+                    dashboard._serve_lifecycle_next(self)
+                elif self.path == '/api/lifecycle/jobs':
+                    dashboard._serve_lifecycle_jobs(self)
                 elif self.path == '/api/reviews':
                     dashboard._serve_reviews(self)
                 elif self.path.split('?', 1)[0] == '/api/review-artifact':
@@ -146,6 +165,10 @@ class DashboardServer:
                     dashboard._serve_history(self)
                 elif self.path == '/api/statistics':
                     dashboard._serve_statistics(self)
+                elif self.path == '/api/dashboard/health':
+                    dashboard._send_json(self, 200, {
+                        'schema': 1, 'status': 'ok', 'hostJobPort': int(os.environ.get('HOST_JOB_PORT', '0')) or None,
+                    })
                 elif self.path == '/api/dashboard/config':
                     dashboard._send_json(self, 200, {
                         'actionToken': dashboard.action_token,
@@ -168,6 +191,15 @@ class DashboardServer:
 
             def do_POST(self):
                 if not dashboard._valid_host(self):
+                    return
+                if self.path == '/api/lifecycle/host':
+                    dashboard._proxy_host_job(self)
+                    return
+                if self.path == '/api/lifecycle/automation':
+                    dashboard._mutate_automation_job(self)
+                    return
+                if self.path == '/api/lifecycle/jobs':
+                    dashboard._mutate_lifecycle_job(self)
                     return
                 if self.path == '/api/plan/items':
                     dashboard._mutate_plan(self, 'create')
@@ -420,6 +452,131 @@ class DashboardServer:
                 'details': ['Re-read the current plan and reconcile before retrying'],
             })
 
+    def _serve_lifecycle_next(self, handler):
+        try:
+            selected = select_next(self.project_root)
+            implementer = matching_runs(self.project_root, selected, 'implementer')
+            self._send_json(handler, 200, dict(
+                selected,
+                reviewEligible=bool(implementer),
+                implementationRunId=implementer[0]['runId'] if implementer else None,
+            ))
+        except AutomationError as error:
+            self._send_json(handler, 409, {'error': str(error)[:500]})
+
+    def _serve_lifecycle_jobs(self, handler):
+        try:
+            records = load_jobs(self.project_root)
+            payload = {'schema': 1, 'jobs': records}
+            if len(json.dumps(payload).encode()) > MAX_UPSTREAM_BODY:
+                self._send_json(handler, 413, {'error': 'lifecycle response too large'})
+                return
+            self._send_json(handler, 200, payload)
+        except JobError as error:
+            self._send_json(handler, 503, {'error': str(error)[:200]})
+
+    def _proxy_host_job(self, handler):
+        if not self._valid_action(handler):
+            return
+        try:
+            length = int(handler.headers.get('Content-Length', '0'))
+            if length < 1 or length > MAX_PLAN_BODY:
+                self._send_json(handler, 413, {'error': 'invalid host payload size'})
+                return
+            payload = json.loads(handler.rfile.read(length).decode('utf-8'))
+            if not isinstance(payload, dict) or payload.get('action') not in ('publish', 'pr-create', 'pr-merge', 'pr-checks'):
+                self._send_json(handler, 400, {'error': 'invalid host action'})
+                return
+            if set(payload) - {'action', 'revision', 'runId', 'branch', 'base', 'title', 'body', 'number', 'head', 'headSha', 'idempotencyKey', 'recoveryJobId', 'recoveryKey'}:
+                self._send_json(handler, 400, {'error': 'host payload contains unknown fields'})
+                return
+            if not payload.get('idempotencyKey'):
+                self._send_json(handler, 400, {'error': 'idempotencyKey is required'})
+                return
+            port = int(os.environ.get('HOST_JOB_PORT', ''))
+            if not 1 <= port <= 65535:
+                raise ValueError('Host job broker port is invalid')
+            token = read_host_token(self.project_root)
+            connection = http.client.HTTPConnection(os.environ.get('HOST_JOB_HOST', 'host.docker.internal'), port, timeout=15)
+            try:
+                active_root = self._active_bootstrap_root()
+                worktree = active_root.relative_to(self.project_root).as_posix()
+                connection.request('POST', '/jobs', body=json.dumps(payload, separators=(',', ':')).encode(), headers={
+                    'Authorization': f'Bearer {token}', 'Content-Type': 'application/json',
+                    'X-Council-Worktree': worktree,
+                })
+                response = connection.getresponse()
+                body = response.read(MAX_UPSTREAM_BODY + 1)
+            finally:
+                connection.close()
+            if len(body) > MAX_UPSTREAM_BODY:
+                self._send_json(handler, 413, {'error': 'host response too large'})
+                return
+            result = json.loads(body)
+            if not isinstance(result, dict):
+                self._send_json(handler, 503, {'error': 'host response is invalid'})
+                return
+            self._send_json(handler, response.status, result)
+        except (OSError, ValueError, UnicodeDecodeError, json.JSONDecodeError, HostJobError) as error:
+            self._send_json(handler, 503, {'error': str(error)[:200]})
+
+    def _mutate_automation_job(self, handler):
+        if not self._valid_action(handler):
+            return
+        try:
+            length = int(handler.headers.get('Content-Length', '0'))
+            if length < 1 or length > MAX_PLAN_BODY:
+                self._send_json(handler, 413, {'error': 'invalid automation payload size'})
+                return
+            payload = json.loads(handler.rfile.read(length).decode('utf-8'))
+            if not isinstance(payload, dict) or not payload.get('action') or not payload.get('issue') or not payload.get('idempotencyKey'):
+                self._send_json(handler, 400, {'error': 'action, issue, and idempotencyKey are required'})
+                return
+            allowed = {'action', 'issue', 'change', 'session', 'reconcile', 'idempotencyKey', 'recoveryJobId', 'recoveryKey'}
+            if set(payload) - allowed:
+                self._send_json(handler, 400, {'error': 'automation payload contains unknown fields'})
+                return
+            command = payload.pop('action')
+            idempotency_key = payload.pop('idempotencyKey')
+            record = submit_automation(self.project_root, command, payload, idempotency_key)
+            self._send_json(handler, 202, record)
+        except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as error:
+            self._send_json(handler, 400, {'error': str(error)[:200]})
+        except (JobError, AutomationError) as error:
+            self._send_json(handler, 400, {'error': str(error)[:500]})
+
+    def _mutate_lifecycle_job(self, handler):
+        if not self._valid_action(handler):
+            return
+        try:
+            length = int(handler.headers.get('Content-Length', '0'))
+            if length < 1 or length > MAX_PLAN_BODY:
+                self._send_json(handler, 413, {'error': 'invalid lifecycle payload size'})
+                return
+            payload = json.loads(handler.rfile.read(length).decode('utf-8'))
+            if not isinstance(payload, dict) or set(payload) != {'action', 'payload', 'idempotencyKey'}:
+                self._send_json(handler, 400, {'error': 'lifecycle action, payload, and idempotencyKey are required'})
+                return
+            action = payload['action']
+            evidence = payload['payload']
+            if action not in ('run', 'resume', 'reconcile', 'approve') or not isinstance(evidence, dict):
+                self._send_json(handler, 400, {'error': 'invalid lifecycle action or payload'})
+                return
+            if action == 'run' and (
+                not isinstance(evidence.get('name'), str) or not isinstance(evidence.get('description'), str)
+            ):
+                self._send_json(handler, 400, {'error': 'application name and description must be strings'})
+                return
+            if action == 'run' and (len(evidence['name']) > 100 or len(evidence['description']) > 4000):
+                self._send_json(handler, 413, {'error': 'application name or description is too large'})
+                return
+            record = submit_bootstrap(self.project_root, action, evidence, payload['idempotencyKey'])
+            self._send_json(handler, 202, record)
+        except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as error:
+            self._send_json(handler, 400, {'error': str(error)[:200]})
+        except (JobError, BootstrapError) as error:
+            self._send_json(handler, 400, {'error': str(error)[:500]})
+
     def _serve_reviews(self, handler):
         try:
             model = load_reviews(self._active_bootstrap_root())
@@ -584,6 +741,7 @@ class DashboardServer:
             connection.request('GET', f'/terminals/{terminal_id}', headers={
                 'Authorization': f'Bearer {self.cao_token}',
                 'Content-Type': 'application/json',
+                **({'Host': '127.0.0.1:9889'} if self.upstream_host == 'council' else {}),
             })
             response = connection.getresponse()
             payload = response.read(MAX_UPSTREAM_BODY + 1)
@@ -641,6 +799,7 @@ class DashboardServer:
             connection.request(method, path, body=body, headers={
                 'Authorization': f'Bearer {self.cao_token}',
                 'Content-Type': 'application/json',
+                **({'Host': '127.0.0.1:9889'} if self.upstream_host == 'council' else {}),
             })
             response = connection.getresponse()
             payload = response.read(MAX_UPSTREAM_BODY + 1)
@@ -674,6 +833,9 @@ class DashboardServer:
     def shutdown(self):
         self.httpd.shutdown()
         self.httpd.server_close()
+        if self._singleton_lock is not None:
+            os.close(self._singleton_lock)
+            self._singleton_lock = None
 
 
 def main():

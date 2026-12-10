@@ -5,6 +5,7 @@ import pathlib
 import tempfile
 import threading
 import unittest
+from unittest import mock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from tools.council_runs import exact_run_id, write_record
@@ -122,6 +123,17 @@ class StatisticsTests(unittest.TestCase):
         self.assertEqual(len(model['gaps']), 1)
         self.assertEqual(model['series'][1]['processing'], 2)
         self.assertEqual(model['cutoff'], '2026-01-01T12:10:00Z')
+
+    def test_fixed_internal_cao_service_is_accepted(self):
+        response = mock.Mock(status=200)
+        response.read.return_value = b'[]'
+        connection = mock.Mock()
+        connection.getresponse.return_value = response
+        with mock.patch.object(self.statistics.http.client, 'HTTPConnection', return_value=connection) as factory:
+            terminals = self.statistics.read_current_terminals('council', 9889, 'secret')
+        self.assertEqual(terminals, [])
+        factory.assert_called_once_with('council', 9889, timeout=10)
+        self.assertEqual(connection.request.call_args.kwargs['headers']['Host'], '127.0.0.1:9889')
 
     def test_zero_samples_are_known_only_when_observed(self):
         empty = self.statistics.load_parallelism(self.root)
