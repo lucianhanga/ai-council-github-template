@@ -41,6 +41,7 @@ else
   printf 'startup\\n' > "$HOME/.aws/cli-agent-orchestrator/logs/cao_test.log"
   printf '%s' "${CAO_AUTH_LOCAL_TOKEN:-}" > "$HOME/cao-token-value"
   printf '%s' "${COUNCIL_ACTION_TOKEN:-}" > "$HOME/action-token-value"
+  printf '%s' "${HOST_JOB_TOKEN:-}" > "$HOME/host-token-value"
 fi
 ''')
     fake_python.chmod(0o755)
@@ -122,17 +123,28 @@ class CAOPrivacyTests(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual((root / 'cao-token-value').read_text(), 'fake-cao-token')
+            self.assertEqual((root / 'host-token-value').read_text(), '')
+            env.update({
+                'CAO_AUTH_LOCAL_TOKEN': 'fake-cao-token',
+                'HOST_JOB_TOKEN': 'fake-host-token',
+                'HOST_JOB_PORT': '45678',
+            })
+            result = subprocess.run(
+                ['bash', str(ROOT / 'tools/start_dashboard.sh')],
+                cwd=root, env=env, capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual((root / 'action-token-value').read_text(), 'fake-action-token')
+            self.assertEqual((root / 'host-token-value').read_text(), 'fake-host-token')
             for relative in (
                 'cao.log', 'council-dashboard.log',
                 '.aws/cli-agent-orchestrator/logs/cao_test.log',
             ):
                 self.assertEqual(stat.S_IMODE((root / relative).stat().st_mode), 0o600, relative)
 
-    def test_startup_reaps_cao_when_dashboard_exits(self):
+    def test_dashboard_requires_cao_and_host_credentials(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = pathlib.Path(temporary)
-            os.mkfifo(root / 'block')
             fake_python = write_fake_python(root)
             env = os.environ.copy()
             env.update({
@@ -140,27 +152,18 @@ class CAOPrivacyTests(unittest.TestCase):
                 'PATH': f'{fake_python.parent}:{env["PATH"]}',
                 'COUNCIL_WORKSPACE': str(root),
                 'CAO_PYTHON': str(fake_python),
-                'CAO_TEST_BLOCK_CAO': '1',
             })
+            env.pop('CAO_AUTH_LOCAL_TOKEN', None)
+            env.pop('HOST_JOB_TOKEN', None)
+            env.pop('HOST_JOB_PORT', None)
             result = subprocess.run(
-                ['bash', str(ROOT / 'tools/start_council.sh')],
+                ['bash', str(ROOT / 'tools/start_dashboard.sh')],
                 cwd=root, env=env, capture_output=True, text=True,
             )
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            pid = int((root / 'cao.pid').read_text())
-            running = False
-            try:
-                os.kill(pid, 0)
-                running = True
-            except ProcessLookupError:
-                pass
-            try:
-                self.assertFalse(running, 'CAO process is still running after the dashboard exits')
-            finally:
-                if running:
-                    os.kill(pid, 15)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse((root / 'dashboard.pid').exists())
 
-    def test_startup_forwards_sigterm_to_dashboard_and_reaps_both(self):
+    def test_cao_startup_forwards_sigterm_and_reaps_server(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = pathlib.Path(temporary)
             os.mkfifo(root / 'block')
@@ -181,13 +184,13 @@ class CAOPrivacyTests(unittest.TestCase):
             pids = []
             try:
                 for _ in range(500):
-                    if (root / 'cao.pid').exists() and (root / 'dashboard.pid').exists():
+                    if (root / 'cao.pid').exists():
                         break
                     if launcher.poll() is not None:
-                        self.fail('Launcher exited before both child processes started')
+                        self.fail('Launcher exited before the CAO process started')
                     time.sleep(0.02)
-                self.assertTrue((root / 'cao.pid').exists() and (root / 'dashboard.pid').exists())
-                pids = [int((root / name).read_text()) for name in ('cao.pid', 'dashboard.pid')]
+                self.assertTrue((root / 'cao.pid').exists())
+                pids = [int((root / 'cao.pid').read_text())]
                 launcher.terminate()
                 stdout, stderr = launcher.communicate(timeout=5)
                 self.assertEqual(launcher.returncode, 143, stdout + stderr)
@@ -205,7 +208,7 @@ class CAOPrivacyTests(unittest.TestCase):
                         pass
 
     def test_startup_refuses_symlink_token_and_log_paths(self):
-        for relative in ('.cao-token', 'cao.log', 'council-dashboard.log'):
+        for relative, script in (('.cao-token', 'start_council.sh'), ('cao.log', 'start_council.sh'), ('council-dashboard.log', 'start_dashboard.sh')):
             with self.subTest(relative=relative), tempfile.TemporaryDirectory() as temporary:
                 root = pathlib.Path(temporary)
                 fake_python = write_fake_python(root)
@@ -218,9 +221,12 @@ class CAOPrivacyTests(unittest.TestCase):
                     'PATH': f'{fake_python.parent}:{env["PATH"]}',
                     'COUNCIL_WORKSPACE': str(root),
                     'CAO_PYTHON': str(fake_python),
+                    'CAO_AUTH_LOCAL_TOKEN': 'fake-cao-token',
+                    'HOST_JOB_TOKEN': 'fake-host-token',
+                    'HOST_JOB_PORT': '45678',
                 })
                 result = subprocess.run(
-                    ['bash', str(ROOT / 'tools/start_council.sh')],
+                    ['bash', str(ROOT / 'tools' / script)],
                     cwd=root, env=env, capture_output=True, text=True,
                 )
                 self.assertNotEqual(result.returncode, 0)

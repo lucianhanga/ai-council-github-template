@@ -236,11 +236,13 @@ def capture_observation(root, terminals=None, now=None, host='127.0.0.1', port=9
 
 
 def read_current_terminals(host, port, token):
-    if host not in ('127.0.0.1', 'localhost'):
-        raise StatisticsError('CAO reads require loopback')
+    if host not in ('127.0.0.1', 'localhost', 'council'):
+        raise StatisticsError('CAO reads require loopback or the council service')
     connection = http.client.HTTPConnection(host, port, timeout=10)
     try:
         headers = {'Authorization': f'Bearer {token}', 'Accept': 'application/json'}
+        if host == 'council':
+            headers['Host'] = '127.0.0.1:9889'
         connection.request('GET', '/sessions', headers=headers)
         response = connection.getresponse()
         if response.status != 200:

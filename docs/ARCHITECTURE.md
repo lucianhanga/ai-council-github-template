@@ -2,7 +2,7 @@
 
 ## Purpose
 
-AI Council is a reusable GitHub repository template for isolated, multi-provider AI-assisted development. One cloned or adopted repository receives one independent Docker Compose project, coding-agent environment, persistent home volume, workflow read model, and loopback dashboard.
+AI Council is a reusable GitHub repository template for isolated, multi-provider AI-assisted development. One cloned or adopted repository receives one independent Docker Compose project with separate CAO and dashboard services, persistent service-specific home volumes, a workflow read model, and a loopback dashboard.
 
 ![Two isolated AI Council repository environments and their pull-request workflow](images/ai-council-architecture.svg)
 
@@ -13,16 +13,16 @@ AI Council is a reusable GitHub repository template for isolated, multi-provider
 | GitHub Issues/Projects/PRs | Work tracking, native dependencies, review, and human integration | GitHub |
 | OpenSpec | Proposal, requirements, design, tasks, approval revision, and archive | OpenSpec + Git |
 | CAO | Provider-specific agent terminals, worktrees, status, output, and follow-up transport | CAO |
-| Docker Compose | Repository-specific container, network, read-only root, and persistent home | Docker |
+| Docker Compose | Repository-specific CAO/dashboard services, network, read-only roots, and persistent service homes | Docker |
 | Workflow manifest | Visualization references for stages, handoffs, gates, and checks | `.ai/council/workflow.json` is a validated read model, not a second authority |
-| Dashboard | Accessible presentation and protected existing follow-up behavior | No issue-status or approval authority |
+| Dashboard | Accessible presentation, protected follow-up behavior, and guarded lifecycle initiation | Exact human approvals only; no provider/GitHub credential ownership or automatic approval |
 | Updater | Non-destructive propagation of template-managed files | `tools/adopt.py` and its ignored hash manifest |
 
 ## Repository isolation
 
-The `./ai-council` launcher derives a stable Compose project name from the absolute checkout path. Each project has its own container, network, persistent credential volume, and random loopback cockpit port. There is no common controller, shared home volume, mounted Docker socket, or mounted directory containing other projects.
+The `./ai-council` launcher derives a stable Compose project name from the absolute checkout path. Each project has its own CAO/dashboard services, network, service-specific home volumes, and random loopback cockpit port. There is no common controller, shared home volume, mounted Docker socket, or mounted directory containing other projects.
 
-Agents within one repository share its container and login volume. This is cross-repository isolation, not per-provider credential or process isolation. Worktrees preserve Git changes but are not a security boundary. Dirty and untracked work must never be deleted during launcher shutdown or template updates.
+Agents within one repository share the CAO service and its provider login volume. The separate dashboard service has no provider processes or provider login volume, and only it receives the per-repository host-broker capability. Broker tokens and discovery metadata remain in host-owned configuration outside the repository mount. This is cross-repository and provider/dashboard isolation, not per-provider credential isolation. Worktrees preserve Git changes but are not a security boundary. Dirty and untracked work must never be deleted during launcher shutdown or template updates.
 
 ## Inception and delivery flow
 
@@ -49,11 +49,11 @@ M3 adds a project-owned local planning preview at `.ai/council/runtime/planning.
 
 The bounded planning API provides `GET /api/plan`, `GET /api/plan/preview`, `POST /api/plan/items`, `PATCH`/`DELETE /api/plan/items/<key>`, and `POST /api/plan/approve`. Every mutation requires loopback Host/Origin checks, the independent dashboard action token, exact JSON fields, and the current base revision. Stale writes return 409; invalid content returns bounded 400/422 diagnostics; unknown routes and keys do not mutate state. GET and preview have no write, provider, or GitHub side effects.
 
-Approved M3 publication is host-only through `tools/council_publish.py --apply --revision <hash>`. It requires exact current human approval and distinct read/write credential files with restrictive permissions. Fixed bounded GitHub REST routes reconcile stable issue keys, create issues in dependency order, and add native parent/sub-issue and blocked-by relationships using integer IDs; optional project insertion uses a fixed GraphQL mutation. The browser receives only the command text, never a credential or publish mutation. A locked, atomic project-owned publication journal records accepted identities and operations for retry; edited/closed remote issues conflict and unknown outcomes remain uncertain.
+Approved M3 publication executes through `tools/council_publish.py --apply --revision <hash>` or the equivalent guarded dashboard action. Both require exact current human approval and host-only read/write credential files with restrictive permissions. Fixed bounded GitHub REST routes reconcile stable issue keys, create issues in dependency order, and add native parent/sub-issue and blocked-by relationships using integer IDs; optional project insertion uses a fixed GraphQL mutation. The browser can submit the protected action but never receives a credential or unrestricted mutation channel. A locked, atomic project-owned publication journal records accepted identities and operations for retry; edited/closed remote issues conflict and unknown outcomes remain uncertain.
 
 CR3 adds versioned observations under `.ai/council/runtime/history/`. Explicit host capture and successful sync retain only stable item IDs, status, iteration, numeric estimate, counts, and timestamps—never issue titles, links, prompts, output, or credentials. Capture is locked, atomic, idempotent, confined, and bounded to 500 records. `purge --before` explicitly removes expired records; age or failed collection never deletes automatically. The read model derives burndown/burn-up, unique throughput, provisional velocity, scope/reopen/estimate corrections, numeric coverage, baselines, cutoffs, and time gaps. `GET /api/history` is side-effect-free, and the History view supplies described SVG plus an equivalent table with independent polling.
 
-CR4 adds exact-run statistics and explicit observations under `.ai/council/runtime/run-observations/`. Current counts require terminal/session/incarnation/repository matches. Health separates processing, waiting, idle, completed, error, unknown, and unavailable. Durations disclose covered/censored counts and cutoff. Explicit samples retain only run ID, health status, repository, and timestamp; time-weighted processing uses covered intervals and marks gaps over 300 seconds rather than zero. Frozen delivery metrics reuse CR3. `GET /api/statistics` reads only CAO loopback and local records, without writes or GitHub. The accessible Statistics view provides cards/tables and described SVG/table output with independent failures.
+CR4 adds exact-run statistics and explicit observations under `.ai/council/runtime/run-observations/`. Current counts require terminal/session/incarnation/repository matches. Health separates processing, waiting, idle, completed, error, unknown, and unavailable. Durations disclose covered/censored counts and cutoff. Explicit samples retain only run ID, health status, repository, and timestamp; time-weighted processing uses covered intervals and marks gaps over 300 seconds rather than zero. Frozen delivery metrics reuse CR3. `GET /api/statistics` reads only the fixed internal CAO service and local records, without writes or GitHub. The accessible Statistics view provides cards/tables and described SVG/table output with independent failures.
 
 ## UI visual language
 

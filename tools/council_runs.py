@@ -134,7 +134,7 @@ def read_current_terminal(terminal_id, transport, cao_url='http://127.0.0.1:9889
     if not TERMINAL_ID.fullmatch(terminal_id):
         raise RunRecordError('Invalid terminal ID')
     parsed = urllib.parse.urlparse(cao_url)
-    if parsed.scheme != 'http' or parsed.hostname not in ('127.0.0.1', 'localhost'):
+    if parsed.scheme != 'http' or parsed.hostname not in ('127.0.0.1', 'localhost', 'council'):
         raise RunRecordError('CAO reads require a loopback HTTP endpoint')
     request = urllib.request.Request(
         f'{cao_url}/terminals/{terminal_id}',
@@ -145,14 +145,17 @@ def read_current_terminal(terminal_id, transport, cao_url='http://127.0.0.1:9889
 
 def http_terminal_transport(request, timeout, max_bytes):
     parsed = urllib.parse.urlparse(request.full_url)
-    if parsed.scheme != 'http' or parsed.hostname not in ('127.0.0.1', 'localhost'):
+    if parsed.scheme != 'http' or parsed.hostname not in ('127.0.0.1', 'localhost', 'council'):
         raise RunRecordError('CAO reads require a loopback HTTP endpoint')
     connection = http.client.HTTPConnection(parsed.hostname, parsed.port or 80, timeout=timeout)
     try:
         path = parsed.path or '/'
         if parsed.query:
             path += f'?{parsed.query}'
-        connection.request('GET', path, headers=dict(request.header_items()))
+        headers = dict(request.header_items())
+        if parsed.hostname == 'council':
+            headers['Host'] = '127.0.0.1:9889'
+        connection.request('GET', path, headers=headers)
         response = connection.getresponse()
         if 300 <= response.status < 400:
             raise RunRecordError('CAO redirects are refused')

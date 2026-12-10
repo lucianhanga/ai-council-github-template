@@ -37,6 +37,30 @@
         <p id="bootstrap-status" role="status" aria-live="polite">Bootstrap status: not started.</p>
         <p id="bootstrap-details" class="status-line"></p>
         <a id="bootstrap-review-link" href="#review" hidden>Open architecture review</a>
+        <section id="lifecycle-controls" class="lifecycle-controls" aria-labelledby="lifecycle-controls-title">
+          <h3 id="lifecycle-controls-title">Lifecycle actions</h3>
+          <form id="bootstrap-run-form" class="lifecycle-form">
+            <label for="bootstrap-run-name">Application name</label>
+            <input id="bootstrap-run-name" name="name" required maxlength="100" autocomplete="off">
+            <label for="bootstrap-run-description">Description</label>
+            <textarea id="bootstrap-run-description" name="description" rows="3" maxlength="4000" required></textarea>
+            <button type="submit">Start bootstrap</button>
+          </form>
+          <div id="bootstrap-resume-actions" class="plan-actions" hidden>
+            <button id="bootstrap-resume-button" type="button">Resume bootstrap</button>
+            <button id="bootstrap-reconcile-button" type="button" class="secondary-button">Reconcile missing session</button>
+          </div>
+          <form id="bootstrap-approve-form" class="lifecycle-form" hidden>
+            <label for="bootstrap-approver">Human approver</label>
+            <input id="bootstrap-approver" name="approver" required maxlength="200" autocomplete="name">
+            <label for="bootstrap-rationale">Approval rationale</label>
+            <textarea id="bootstrap-rationale" name="rationale" rows="3" maxlength="4000" required></textarea>
+            <label class="lifecycle-checkbox"><input id="bootstrap-approve-vision" name="approveVision" type="checkbox"> Also approve the exact vision</label>
+            <button type="submit">Approve architecture and generate plan</button>
+          </form>
+          <p id="lifecycle-action-status" class="plan-form-status" role="status" aria-live="polite"></p>
+          <div id="lifecycle-jobs" class="run-list" aria-label="Recent lifecycle jobs"></div>
+        </section>
       </section>
       <div id="workflow-stages" class="workflow-stages" hidden></div>
       <details class="stage informational">
@@ -126,6 +150,54 @@
           </form>
         </section>
       </div>
+      <section class="delivery-panel" aria-labelledby="automation-title">
+        <h3 id="automation-title">Implementation and independent review</h3>
+        <p id="next-eligible">Checking the next eligible published issue…</p>
+        <form id="automation-form" class="lifecycle-form">
+          <label for="automation-issue">Issue</label>
+          <input id="automation-issue" name="issue" required autocomplete="off" placeholder="owner/repository#42">
+          <label for="automation-change">OpenSpec change (required when ambiguous)</label>
+          <input id="automation-change" name="change" autocomplete="off" placeholder="add-focused-change">
+          <label for="automation-session">Exact session for recovery (optional)</label>
+          <input id="automation-session" name="session" autocomplete="off" placeholder="council-m5-42-implementer-…">
+          <label class="lifecycle-checkbox"><input id="automation-reconcile" name="reconcile" type="checkbox"> Reconcile this exact session</label>
+          <div class="plan-actions">
+            <button type="submit" name="action" value="implement">Implement eligible issue</button>
+            <button type="submit" name="action" value="review" class="secondary-button">Review implementation</button>
+          </div>
+        </form>
+        <p id="automation-action-status" class="plan-form-status" role="status" aria-live="polite"></p>
+      </section>
+      <section class="delivery-panel" aria-labelledby="publication-title">
+        <h3 id="publication-title">Publish approved plan</h3>
+        <p id="publication-revision">The current plan revision is not approved.</p>
+        <button id="publish-plan-button" type="button" disabled>Publish approved plan</button>
+        <p id="publication-status" class="plan-form-status" role="status" aria-live="polite"></p>
+      </section>
+      <section class="delivery-panel" aria-labelledby="pr-title">
+        <h3 id="pr-title">Pull request</h3>
+        <form id="pr-form" class="lifecycle-form">
+          <label for="pr-run-id">Exact implementation run ID</label>
+          <input id="pr-run-id" name="runId" required pattern="[a-f0-9]{64}" autocomplete="off" spellcheck="false" placeholder="64-character run ID">
+          <label for="pr-branch">Head branch</label>
+          <input id="pr-branch" name="branch" required autocomplete="off" placeholder="feature/example">
+          <label for="pr-base">Base branch</label>
+          <input id="pr-base" name="base" required autocomplete="off" value="main">
+          <label for="pr-title-field">Title</label>
+          <input id="pr-title-field" name="title" required maxlength="200" autocomplete="off">
+          <label for="pr-body">Description / verification evidence</label>
+          <textarea id="pr-body" name="body" rows="3" maxlength="4000"></textarea>
+          <label for="pr-number">PR number for merge</label>
+          <input id="pr-number" name="number" inputmode="numeric" pattern="[1-9][0-9]*" autocomplete="off" placeholder="83">
+          <label for="pr-head-sha">Exact head SHA for merge</label>
+          <input id="pr-head-sha" name="headSha" autocomplete="off" spellcheck="false" placeholder="40-character commit SHA (merge only)">
+          <p id="pr-check-status" class="plan-form-status" role="status" aria-live="polite">Merge requires exact head SHA and green required checks.</p>
+          <div class="plan-actions">
+            <button type="submit" name="action" value="pr-create">Create pull request</button>
+            <button type="submit" name="action" value="pr-merge" class="secondary-button" disabled>Merge PR when checks are green</button>
+          </div>
+        </form>
+      </section>
       <section aria-labelledby="plan-items-title">
         <h3 id="plan-items-title">Work items</h3>
         <div id="plan-items" class="plan-items"></div>

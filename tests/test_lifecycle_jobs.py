@@ -1,0 +1,139 @@
+import importlib
+import json
+import pathlib
+import tempfile
+import unittest
+
+
+class LifecycleJobTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = pathlib.Path(self.tmp.name)
+        self.assertIsNotNone(importlib.util.find_spec('tools.council_jobs'), 'lifecycle job module is missing')
+        self.model = importlib.import_module('tools.council_jobs')
+
+    def evidence(self):
+        return {'reviewId': 'a' * 64, 'approver': 'human', 'rationale': 'Exact approval'}
+
+    def test_submission_is_bounded_idempotent_and_secret_free(self):
+        with self.assertRaises(self.model.JobError):
+            self.model.submit_job(self.root, 'bootstrap-run', dict(self.evidence(), prompt='secret prompt'), 'idem-0001')
+        with self.assertRaises(self.model.JobError):
+            self.model.submit_job(self.root, 'bootstrap-run', self.evidence(), 'short')
+        with self.assertRaises(self.model.JobError):
+            self.model.submit_job(self.root, 'bootstrap-run', self.evidence(), 'x' * 129)
+        record = self.model.submit_job(self.root, 'bootstrap-run', self.evidence(), 'idem-0001')
+        self.assertEqual(record['status'], 'accepted')
+        self.assertEqual(record['stage'], 'initiated')
+        self.assertEqual(record['evidence']['reviewId'], 'a' * 64)
+        self.assertNotIn('prompt', json.dumps(record))
+        self.assertNotIn('secret', json.dumps(record))
+        repeated = self.model.submit_job(self.root, 'bootstrap-run', self.evidence(), 'idem-0001')
+        self.assertEqual(repeated['jobId'], record['jobId'])
+        self.assertEqual(len(self.model.load_jobs(self.root)), 1)
+        path = self.model.jobs_path(self.root)
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(path.parent.stat().st_mode & 0o777, 0o700)
+
+    def test_active_job_and_idempotency_conflicts_fail_closed(self):
+        record = self.model.submit_job(self.root, 'bootstrap-run', self.evidence(), 'idem-0001')
+        with self.assertRaises(self.model.JobError):
+            self.model.submit_job(self.root, 'bootstrap-resume', self.evidence(), 'idem-0002')
+        with self.assertRaises(self.model.JobError):
+            self.model.submit_job(self.root, 'bootstrap-run', {'reviewId': 'b' * 64}, 'idem-0001')
+        self.assertEqual(self.model.get_job(self.root, record['jobId'])['status'], 'accepted')
+
+    def test_transitions_and_terminal_states_are_validated(self):
+        record = self.model.submit_job(self.root, 'bootstrap-run', self.evidence(), 'idem-0001')
+        running = self.model.transition_job(self.root, record['jobId'], 'running', 'discovery', lease=record.worker_lease)
+        self.assertEqual(running['stage'], 'discovery')
+        waiting = self.model.transition_job(self.root, record['jobId'], 'waiting-approval', 'awaiting-approval', lease=record.worker_lease)
+        self.assertEqual(waiting['status'], 'waiting-approval')
+        complete = self.model.transition_job(self.root, record['jobId'], 'completed', 'complete', lease=record.worker_lease)
+        self.assertEqual(complete['status'], 'completed')
+        with self.assertRaises(self.model.JobError):
+            self.model.transition_job(self.root, record['jobId'], 'running', 'discovery', lease=record.worker_lease)
+        with self.assertRaises(self.model.JobError):
+            self.model.transition_job(self.root, '0' * 32, 'failed', 'synthesis', error='failure')
+        with self.assertRaises(self.model.JobError):
+            self.model.transition_job(self.root, record['jobId'], 'failed', 'synthesis', error='x' * 501)
+
+    def test_restart_marks_only_active_jobs_uncertain_without_launching(self):
+        complete = self.model.submit_job(self.root, 'publish', {'revision': 'abc'}, 'idem-0002')
+        self.model.transition_job(self.root, complete['jobId'], 'running', 'publication', lease=complete.worker_lease)
+        self.model.transition_job(self.root, complete['jobId'], 'completed', 'complete', lease=complete.worker_lease)
+        active = self.model.submit_job(self.root, 'bootstrap-run', self.evidence(), 'idem-0001')
+        recovered = self.model.recover_jobs(self.root)
+        self.assertEqual(len(recovered), 2)
+        self.assertEqual(self.model.get_job(self.root, active['jobId'])['status'], 'uncertain')
+        self.assertEqual(self.model.get_job(self.root, complete['jobId'])['status'], 'completed')
+        recovered = self.model.submit_job(
+            self.root, 'bootstrap-run', self.evidence(), 'idem-0001', recover_job_id=active['jobId'],
+        )
+        self.assertEqual(recovered['status'], 'accepted')
+        self.model.transition_job(self.root, recovered['jobId'], 'running', 'synthesis', lease=recovered.worker_lease)
+        self.model.transition_job(self.root, recovered['jobId'], 'waiting-approval', 'awaiting-approval', lease=recovered.worker_lease)
+        waiting = self.model.submit_job(self.root, 'bootstrap-approve', self.evidence(), 'idem-0004')
+        self.assertEqual(waiting['status'], 'accepted')
+
+    def test_recovery_requires_original_identity_and_worker_ownership(self):
+        original = self.model.submit_job(self.root, 'host-pr-merge', {'number': '83'}, 'old-recovery-0001', worker='host')
+        self.model.recover_jobs(self.root, worker='host')
+        with self.assertRaises(self.model.JobError):
+            self.model.submit_job(self.root, 'host-pr-merge', {'number': '99'}, 'new-recovery-0002', worker='host')
+        with self.assertRaises(self.model.JobError):
+            self.model.submit_job(self.root, 'host-pr-merge', {'number': '83'}, 'old-recovery-0001', worker='host')
+        recovered = self.model.submit_job(
+            self.root, 'host-pr-merge', {'number': '83'}, 'old-recovery-0001',
+            worker='host', recover_job_id=original['jobId'],
+        )
+        self.assertEqual(recovered['jobId'], original['jobId'])
+        self.assertIsNotNone(recovered.worker_lease)
+        replay = self.model.submit_job(
+            self.root, 'host-pr-merge', {'number': '83'}, 'old-recovery-0001',
+            worker='host', recover_job_id=original['jobId'],
+        )
+        self.assertIsNone(replay.worker_lease)
+
+    def test_dashboard_recovery_preserves_host_worker(self):
+        record = self.model.submit_job(self.root, 'host-publish', {'revision': 'abc'}, 'publish-0001', worker='host')
+        self.model.transition_job(self.root, record['jobId'], 'running', 'publication', worker='host', lease=record.worker_lease)
+        recovered = self.model.recover_jobs(self.root, worker='dashboard')
+        self.assertEqual(recovered[0]['status'], 'running')
+        recovered = self.model.recover_jobs(self.root, worker='host')
+        self.assertEqual(recovered[0]['status'], 'uncertain')
+
+    def test_hundredth_history_is_pruned_atomically(self):
+        for index in range(100):
+            record = self.model.submit_job(self.root, 'publish', {'revision': str(index)}, f'job-{index:04d}')
+            self.model.transition_job(self.root, record['jobId'], 'running', 'publication', lease=record.worker_lease)
+            self.model.transition_job(self.root, record['jobId'], 'completed', 'complete', lease=record.worker_lease)
+        latest = self.model.submit_job(self.root, 'publish', {'revision': 'latest'}, 'job-0100')
+        self.assertEqual(latest['status'], 'accepted')
+        records = self.model.load_jobs(self.root)
+        self.assertEqual(len(records), 100)
+        self.assertEqual(records[-1]['evidence']['revision'], 'latest')
+        self.assertEqual(self.model.recover_jobs(self.root)[-1]['status'], 'uncertain')
+
+    def test_restart_preserves_waiting_approval(self):
+        record = self.model.submit_job(self.root, 'bootstrap-run', self.evidence(), 'idem-0001')
+        self.model.transition_job(self.root, record['jobId'], 'running', 'synthesis', lease=record.worker_lease)
+        self.model.transition_job(self.root, record['jobId'], 'waiting-approval', 'awaiting-approval', lease=record.worker_lease)
+        self.model.recover_jobs(self.root)
+        self.assertEqual(self.model.get_job(self.root, record['jobId'])['status'], 'waiting-approval')
+
+    def test_malformed_store_fails_closed_without_overwriting(self):
+        path = self.model.jobs_path(self.root)
+        path.parent.mkdir(parents=True)
+        path.write_text('{invalid')
+        before = path.read_bytes()
+        with self.assertRaises(self.model.JobError):
+            self.model.load_jobs(self.root)
+        with self.assertRaises(self.model.JobError):
+            self.model.submit_job(self.root, 'bootstrap-run', self.evidence(), 'idem-0001')
+        self.assertEqual(path.read_bytes(), before)
+
+
+if __name__ == '__main__':
+    unittest.main()

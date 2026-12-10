@@ -221,6 +221,23 @@ class AutomationSelectionTests(unittest.TestCase):
         current.update(changes)
         return current
 
+    def test_cao_launch_uses_bounded_api_without_recursive_docker_or_tool_flags(self):
+        from tools import council_automation
+        with mock.patch.object(council_automation, 'cao_request', return_value={'id': 'abc12345'}) as request, \
+                mock.patch.object(council_automation.subprocess, 'run', side_effect=AssertionError('local CLI used')):
+            council_automation.cao_runner([
+                'cao', 'launch', '--agents', 'kimi', '--provider', 'kimi_cli',
+                '--session-name', 'council-m5-42-implementer-abcd1234', '--working-directory', '/workspace/.cao/worktrees/42',
+                '--headless', '--async', 'Implement the exact issue',
+            ])
+        method, path, payload = request.call_args.args
+        self.assertEqual(method, 'POST')
+        self.assertTrue(path.startswith('/sessions?'))
+        self.assertIn('session_name=council-m5-42-implementer-abcd1234', path)
+        self.assertIn('idempotency_key=council-m5-42-implementer-abcd1234', path)
+        self.assertEqual(payload, {'initial_message': 'Implement the exact issue'})
+        self.assertNotIn('allowed_tools', payload)
+
     def test_cao_launch_uses_fixed_safe_arguments_and_writes_exact_role_record(self):
         self.init_git()
         selected = self.automation.select_next(self.root, now=NOW)
