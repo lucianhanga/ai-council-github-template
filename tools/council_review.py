@@ -192,13 +192,17 @@ def validate_review(record, root=None):
     return record
 
 
-def read_json(path, maximum, label):
+def read_json(path, maximum, label, expected_digest=None):
+    if expected_digest is not None and (not isinstance(expected_digest, str) or not re.fullmatch(r'[a-f0-9]{64}', expected_digest)):
+        raise ReviewError(f'{label} expected digest is invalid')
     if path.is_symlink() or not path.is_file():
         raise ReviewError(f'{label} must be a regular non-symlink file')
     with path.open('rb') as source:
         body = source.read(maximum + 1)
     if len(body) > maximum:
         raise ReviewError(f'{label} exceeds its size limit')
+    if expected_digest is not None and hashlib.sha256(body).hexdigest() != expected_digest:
+        raise ReviewError(f'{label} content does not match staged evidence')
     try:
         return json.loads(body)
     except (UnicodeDecodeError, json.JSONDecodeError):
@@ -322,9 +326,9 @@ def review_lock(root, value):
 
 def synchronized_transition(function):
     @functools.wraps(function)
-    def wrapped(root, value, *args):
+    def wrapped(root, value, *args, **kwargs):
         with review_lock(root, value):
-            return function(root, value, *args)
+            return function(root, value, *args, **kwargs)
     return wrapped
 
 
@@ -376,9 +380,9 @@ def assign_reviewer(root, value, provider, run_id):
     return write_review(root, record)
 
 
-def read_findings(root, value, artifact):
+def read_findings(root, value, artifact, expected_digest=None):
     path = safe_path(root, value)
-    payload = read_json(path, MAX_INPUT_BYTES, 'Findings input')
+    payload = read_json(path, MAX_INPUT_BYTES, 'Findings input', expected_digest=expected_digest)
     require_fields(payload, {'status', 'findings'}, 'Findings input')
     if payload['status'] not in ('complete', 'failed', 'unavailable'):
         raise ReviewError('Findings status must be complete, failed, or unavailable')
@@ -392,7 +396,7 @@ def read_findings(root, value, artifact):
 
 
 @synchronized_transition
-def record_reviewer(root, value, provider, findings_path):
+def record_reviewer(root, value, provider, findings_path, expected_digest=None):
     root = pathlib.Path(root).resolve()
     record = load_review(root, value)
     require_current_artifact(root, record)
@@ -406,7 +410,7 @@ def record_reviewer(root, value, provider, findings_path):
         other_run = exact_run(root, other['runId'], other['provider'])
         if pathlib.Path(run['worktree']).resolve() == pathlib.Path(other_run['worktree']).resolve():
             raise ReviewError('Independent reviewers require separate worktrees')
-    payload = read_findings(root, findings_path, record['artifact'])
+    payload = read_findings(root, findings_path, record['artifact'], expected_digest=expected_digest)
     reviewer['status'] = payload['status']
     reviewer['findings'] = payload['findings']
     if payload['status'] != 'complete':

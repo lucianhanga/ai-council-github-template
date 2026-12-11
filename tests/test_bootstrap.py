@@ -28,6 +28,150 @@ class BootstrapStateTests(unittest.TestCase):
         self.assertIsNotNone(importlib.util.find_spec('tools.council_bootstrap'), 'bootstrap module is missing')
         self.model = importlib.import_module('tools.council_bootstrap')
 
+    def test_stable_artifact_bytes_preserves_bounded_content_and_rejects_unsafe_files(self):
+        reader = getattr(self.model, 'stable_artifact_bytes', None)
+        self.assertIsNotNone(reader, 'stable byte-and-hash artifact reads are missing')
+        artifact = self.root / 'findings.json'
+        base = json.dumps({
+            'status': 'complete', 'findings': [{
+                'id': 'unicode-finding', 'severity': 'medium', 'evidence': '',
+                'location': 'docs/architecture/blueprint.md:1',
+            }],
+        }, ensure_ascii=False, separators=(',', ':')).encode()
+        maximum = 64 * 1024
+        padded = json.dumps({
+            'status': 'complete', 'findings': [{
+                'id': 'unicode-finding', 'severity': 'medium', 'evidence': '🚀 café ' + 'x' * (maximum - len(base) - len('🚀 café '.encode())),
+                'location': 'docs/architecture/blueprint.md:1',
+            }],
+        }, ensure_ascii=False, separators=(',', ':')).encode()
+        self.assertEqual(len(padded), maximum)
+        cases = {
+            'maximum-json': padded,
+            'unicode': '🚀 {"status":"complete","findings":[]} café\n'.encode(),
+            'ansi': b'\x1b[31m{"status":"complete","findings":[]}\x1b[0m',
+            'wrapped': b'{"status":"complete",\n"findings":[\n]}',
+            'mixed': b'Result:\n{"status":"complete","findings":[]}',
+            'partial': b'{"status":"complete","findings":[',
+        }
+        for label, content in cases.items():
+            with self.subTest(label=label):
+                artifact.write_bytes(content)
+                observed, digest = reader(self.root, artifact, maximum=maximum)
+                self.assertEqual(observed, content)
+                self.assertEqual(digest, self.model.hashlib.sha256(content).hexdigest())
+        artifact.write_bytes(b'x' * (maximum + 1))
+        with self.assertRaises(self.model.BootstrapError):
+            reader(self.root, artifact, maximum=maximum)
+        target = self.root / 'target.json'
+        target.write_text('{}')
+        artifact.unlink()
+        artifact.symlink_to(target)
+        with self.assertRaises(self.model.BootstrapError):
+            reader(self.root, artifact, maximum=maximum)
+        artifact.unlink()
+        artifact.mkdir()
+        with self.assertRaises(self.model.BootstrapError):
+            reader(self.root, artifact, maximum=maximum)
+        artifact.rmdir()
+        artifact.write_text('{}')
+        original_stat = os.stat
+        changed = False
+        def replace_during_read(*args, **kwargs):
+            nonlocal changed
+            if not changed:
+                changed = True
+                artifact.write_text('{"changed":true}')
+            observed = original_stat(*args, **kwargs)
+            return observed
+        with mock.patch.object(self.model.os, 'stat', side_effect=replace_during_read):
+            with self.assertRaises(self.model.BootstrapError):
+                reader(self.root, artifact, maximum=maximum)
+        self.assertTrue(changed)
+
+    def test_reviewer_artifact_handoff_preserves_exact_bytes_and_invalid_input_has_no_state_effect(self):
+        stage = getattr(self.model, 'stage_reviewer_artifact', None)
+        self.assertIsNotNone(stage, 'review-specific canonical artifact handoff is missing')
+        existing = self.prepare_existing_review()
+        existing = council_review.load_review(self.root, existing['reviewId'])
+        run_ids = {item['provider']: item['runId'] for item in existing['reviewers']}
+        review = council_review.start_review(self.root, 'docs/architecture/blueprint.md', retry=True)
+        for provider, run_id in run_ids.items():
+            council_review.assign_reviewer(self.root, review['reviewId'], provider, run_id)
+        state = self.model.new_state('Native Review', 'Exact structured findings')
+        self.model.write_state(self.root, state)
+        state_before = self.model.bootstrap_path(self.root).read_bytes()
+        valid = json.dumps({
+            'status': 'complete', 'findings': [{
+                'id': 'unicode-finding', 'severity': 'medium', 'evidence': '🚀 café exact evidence',
+                'location': 'docs/architecture/blueprint.md:1',
+            }],
+        }, ensure_ascii=False, separators=(',', ':')).encode() + b'\n'
+        source = self.root / f".cao/worktrees/claude/.ai/council/runtime/review-provider-input/{review['reviewId']}/claude.json"
+        source.parent.mkdir(parents=True, exist_ok=True)
+        source.write_bytes(valid)
+        staged = stage(self.root, review['reviewId'], 'claude')
+        self.assertEqual(staged['digest'], self.model.hashlib.sha256(valid).hexdigest())
+        canonical = self.root / staged['input']
+        self.assertEqual(canonical.read_bytes(), valid)
+        replacement = json.dumps({
+            'status': 'complete', 'findings': [{
+                'id': 'replacement-finding', 'severity': 'critical', 'evidence': 'Different valid bytes',
+                'location': 'docs/architecture/blueprint.md:1',
+            }],
+        }, separators=(',', ':')).encode()
+        canonical.write_bytes(replacement)
+        with self.assertRaises((TypeError, ValueError)):
+            council_review.record_reviewer(
+                self.root, review['reviewId'], 'claude_code', staged['input'], expected_digest=staged['digest'],
+            )
+        canonical.write_bytes(valid)
+        recorded = council_review.record_reviewer(
+            self.root, review['reviewId'], 'claude_code', staged['input'], expected_digest=staged['digest'],
+        )
+        reviewer = next(item for item in recorded['reviewers'] if item['provider'] == 'claude_code')
+        self.assertEqual(reviewer['status'], 'complete')
+        self.assertEqual(reviewer['findings'][0]['evidence'], '🚀 café exact evidence')
+        invalid_cases = (
+            b'\x1b[31m{"status":"complete","findings":[]}\x1b[0m',
+            b'Result:\n{"status":"complete","findings":[]}',
+            b'{"status":"complete","findings":[',
+            b'{"status":"complete","findings":[]} trailing',
+        )
+        source = self.root / f".cao/worktrees/codex/.ai/council/runtime/review-provider-input/{review['reviewId']}/codex.json"
+        source.parent.mkdir(parents=True, exist_ok=True)
+        for content in invalid_cases:
+            with self.subTest(content=content):
+                source.write_bytes(content)
+                staged = stage(self.root, review['reviewId'], 'codex')
+                self.assertEqual((self.root / staged['input']).read_bytes(), content)
+                with self.assertRaises(ValueError):
+                    council_review.record_reviewer(self.root, review['reviewId'], 'codex', staged['input'])
+                current = council_review.load_review(self.root, review['reviewId'])
+                codex = next(item for item in current['reviewers'] if item['provider'] == 'codex')
+                self.assertEqual(codex['status'], 'running')
+                self.assertEqual(codex['findings'], [])
+                self.assertEqual(self.model.bootstrap_path(self.root).read_bytes(), state_before)
+
+    def test_reviewer_artifact_requires_exact_role_worktree(self):
+        review_id = 'a' * 64
+        content = b'{"status":"complete","findings":[]}'
+        wrong_locations = (
+            self.root / f'.ai/council/runtime/review-provider-input/{review_id}/claude.json',
+            self.root / f'.cao/worktrees/codex/.ai/council/runtime/review-provider-input/{review_id}/claude.json',
+        )
+        for path in wrong_locations:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content)
+            with self.assertRaises(self.model.BootstrapError):
+                self.model.stage_reviewer_artifact(self.root, review_id, 'claude')
+        correct = self.root / f'.cao/worktrees/claude/.ai/council/runtime/review-provider-input/{review_id}/claude.json'
+        correct.parent.mkdir(parents=True, exist_ok=True)
+        correct.write_bytes(content)
+        staged = self.model.stage_reviewer_artifact(self.root, review_id, 'claude')
+        self.assertEqual(staged['digest'], self.model.hashlib.sha256(content).hexdigest())
+        self.assertEqual((self.root / staged['input']).read_bytes(), content)
+
     def test_state_round_trip_is_bounded_and_excludes_provider_content(self):
         state = self.model.new_state('Post-it Wall', 'A local visual note wall')
         self.model.write_state(self.root, state)
@@ -360,6 +504,86 @@ class BootstrapStateTests(unittest.TestCase):
         self.assertEqual(arguments[5], 'abc12345')
         self.assertIn('--async', arguments)
         self.assertNotIn('--timeout', arguments)
+
+    def test_reviewer_processing_resume_precheck_polls_without_resending(self):
+        state = self.model.new_state('Processing Review', 'Poll original reviewer turn')
+        state['sessions']['claude'] = 'cao-bootstrap-claude'
+        state['providerRuns']['claude'] = {
+            'terminalId': 'abc12345', 'session': 'cao-bootstrap-claude', 'incarnation': 'inc-review',
+            'provider': 'claude_code', 'worktree': str(self.root.resolve()),
+        }
+        self.model.write_state(self.root, state)
+        processing = {
+            'id': 'abc12345', 'session_name': 'cao-bootstrap-claude', 'session_incarnation_id': 'inc-review',
+            'provider': 'claude_code', 'worktree': str(self.root.resolve()), 'status': 'processing',
+        }
+        options = {
+            'terminal_lister': lambda session: [{'id': 'abc12345'}], 'terminal_reader': lambda terminal_id: processing,
+            'working_directory_reader': lambda terminal_id: {'working_directory': str(self.root.resolve())},
+        }
+        _, current = self.model.reviewer_original_run(
+            self.root, state, 'claude', self.root, options, ('processing', 'completed', 'idle'),
+        )
+        self.assertEqual(current['status'], 'processing')
+        statuses = iter(['processing', 'completed'])
+        calls = []
+        result = self.model.run_provider(
+            self.root, 'claude', 'bootstrap-claude', str(self.root), 'Original review prompt', resume=True,
+            runner=lambda arguments: calls.append(arguments), terminal_lister=options['terminal_lister'],
+            terminal_reader=lambda terminal_id: dict(processing, status=next(statuses)),
+            read_result=False, poll_interval=0,
+        )
+        self.assertEqual(result['terminalId'], 'abc12345')
+        self.assertEqual(calls, [])
+        race = dict(processing, status='completed', output_generation=1)
+        with self.assertRaises(self.model.BootstrapError):
+            self.model.run_provider(
+                self.root, 'claude', 'bootstrap-claude', str(self.root), 'Original review prompt', resume=True,
+                runner=lambda arguments: calls.append(arguments), terminal_lister=options['terminal_lister'],
+                terminal_reader=lambda terminal_id: race, read_result=False, allow_resume_send=False, poll_interval=0,
+            )
+        self.assertEqual(calls, [])
+
+    def test_reviewer_recovery_rejects_mismatched_identity_without_mutation(self):
+        review_id = 'a' * 64
+        for case in ('terminal', 'session', 'incarnation', 'provider', 'working-directory', 'ambiguous'):
+            with self.subTest(case=case):
+                state = self.model.new_state('Reject Recovery', 'Exact original evidence only')
+                state['sessions']['claude'] = 'cao-bootstrap-claude'
+                state['providerRuns']['claude'] = {
+                    'terminalId': 'abc12345', 'session': 'cao-bootstrap-claude', 'incarnation': 'inc-original',
+                    'provider': 'claude_code', 'worktree': str(self.root.resolve()),
+                }
+                self.model.write_state(self.root, state)
+                before = self.model.bootstrap_path(self.root).read_bytes()
+                current = {
+                    'id': 'abc12345', 'session_name': 'cao-bootstrap-claude', 'session_incarnation_id': 'inc-original',
+                    'provider': 'claude_code', 'worktree': str(self.root.resolve()), 'status': 'completed',
+                }
+                working = str(self.root.resolve())
+                terminals = [{'id': 'abc12345'}]
+                if case == 'terminal':
+                    current['id'] = 'def67890'
+                elif case == 'session':
+                    current['session_name'] = 'cao-other'
+                elif case == 'incarnation':
+                    current['session_incarnation_id'] = 'inc-replacement'
+                elif case == 'provider':
+                    current['provider'] = 'codex'
+                elif case == 'working-directory':
+                    working = str(self.root.parent.resolve())
+                elif case == 'ambiguous':
+                    terminals.append({'id': 'def67890'})
+                options = {
+                    'terminal_lister': lambda session: terminals, 'terminal_reader': lambda terminal_id: current,
+                    'working_directory_reader': lambda terminal_id: {'working_directory': working},
+                }
+                with self.assertRaises(self.model.BootstrapError):
+                    self.model.reviewer_original_run(
+                        self.root, state, 'claude', self.root, options, ('completed', 'idle'),
+                    )
+                self.assertEqual(self.model.bootstrap_path(self.root).read_bytes(), before)
+                self.assertNotIn(review_id, json.dumps(state['artifacts']))
 
     def test_resume_reconciles_processing_turn_without_resending(self):
         states = iter(['processing', 'completed'])
@@ -923,11 +1147,13 @@ class BootstrapStateTests(unittest.TestCase):
             'cao-bootstrap-planning': ('aaaa0003', 'kimi_cli'),
         }
         calls = []
+        review_prompts = []
         review_barrier = threading.Barrier(2)
         def runner(arguments):
             session = arguments[arguments.index('--session-name') + 1]
             calls.append(session)
             if session in ('bootstrap-claude', 'bootstrap-codex'):
+                review_prompts.append(arguments[-1])
                 review_barrier.wait(timeout=2)
             if session == 'bootstrap-discovery':
                 path = self.root / 'docs/product/vision.md'
@@ -937,6 +1163,19 @@ class BootstrapStateTests(unittest.TestCase):
                 path = self.root / 'docs/architecture/blueprint.md'
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text('# Architecture\n\nStatic browser application.\n')
+            elif session in ('bootstrap-claude', 'bootstrap-codex'):
+                role = 'claude' if session == 'bootstrap-claude' else 'codex'
+                provider = 'claude_code' if role == 'claude' else 'codex'
+                review_id = self.model.load_state(self.root)['reviewId']
+                payload = {
+                    'status': 'complete', 'findings': [{
+                        'id': f'{role}-finding', 'severity': 'medium' if role == 'claude' else 'low',
+                        'evidence': f'{provider} evidence', 'location': 'docs/architecture/blueprint.md:1',
+                    }],
+                }
+                path = self.root / f'.cao/worktrees/{role}/.ai/council/runtime/review-provider-input/{review_id}/{role}.json'
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps(payload, separators=(',', ':')) + '\n')
             elif session == 'bootstrap-synthesis':
                 path = self.root / '.ai/council/runtime/review-input/synthesis.json'
                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -964,13 +1203,9 @@ class BootstrapStateTests(unittest.TestCase):
             else: worktree = self.root
             return {'id': terminal_id, 'session_name': session, 'session_incarnation_id': f'inc-{terminal_id}', 'provider': provider, 'worktree': str(worktree.resolve()), 'status': 'completed'}
         def results(terminal_id):
-            if terminal_id == 'abc12345':
-                payload = {'status': 'complete', 'findings': [{'id': 'claude-finding', 'severity': 'medium', 'evidence': 'Claude evidence', 'location': 'docs/architecture/blueprint.md:1'}]}
-            elif terminal_id == 'def67890':
-                payload = {'status': 'complete', 'findings': [{'id': 'codex-finding', 'severity': 'low', 'evidence': 'Codex evidence', 'location': 'docs/architecture/blueprint.md:1'}]}
-            else:
-                payload = {'status': 'complete'}
-            return {'success': True, 'output': json.dumps(payload)}
+            if terminal_id in ('abc12345', 'def67890'):
+                raise AssertionError('reviewer terminal result must not be read')
+            return {'success': True, 'output': json.dumps({'status': 'complete'})}
         state = self.model.run_inception(
             self.root, 'Test App', 'Small test application', runner=runner,
             terminal_lister=lister, terminal_reader=reader, result_reader=results,
@@ -981,6 +1216,20 @@ class BootstrapStateTests(unittest.TestCase):
         self.assertEqual(review['synthesis']['status'], 'complete')
         self.assertTrue(all(item['status'] == 'complete' for item in review['reviewers']))
         self.assertNotEqual(review['reviewers'][0]['runId'], review['reviewers'][1]['runId'])
+        stored_state = self.model.load_state(self.root)
+        for role, terminal_id in (('claude', 'abc12345'), ('codex', 'def67890')):
+            identity = stored_state['providerRuns'][role]
+            self.assertEqual(identity['terminalId'], terminal_id)
+            self.assertEqual(identity['incarnation'], f'inc-{terminal_id}')
+            relative = f".cao/worktrees/{role}/.ai/council/runtime/review-provider-input/{state['reviewId']}/{role}.json"
+            self.assertIn(relative, stored_state['artifacts'])
+            source = self.root / relative
+            canonical = self.root / f".ai/council/runtime/review-input/{state['reviewId']}/{role}.json"
+            self.assertEqual(canonical.read_bytes(), source.read_bytes())
+        self.assertEqual(len(review_prompts), 2)
+        for prompt in review_prompts:
+            self.assertIn(state['reviewId'], prompt)
+            self.assertIn('review-provider-input', prompt)
         self.assertTrue((self.root / 'docs/product/vision.md').is_file())
         self.assertTrue((self.root / 'docs/architecture/blueprint.md').is_file())
         repeated = self.model.run_inception(
@@ -1005,6 +1254,100 @@ class BootstrapStateTests(unittest.TestCase):
         self.assertEqual(plan['approvalStatus'], 'not-approved')
         self.assertTrue((self.root / 'openspec/changes/bootstrap-test-app/proposal.md').is_file())
         self.assertEqual(len(calls), 6)
+
+    def test_terminal_only_reviewer_json_never_completes_or_retries_reviews(self):
+        self.environment = mock.patch.dict(os.environ, {'CAO_AUTH_LOCAL_TOKEN': 'test-token'})
+        self.environment.start()
+        self.addCleanup(self.environment.stop)
+        (self.root / 'README.md').write_text('Test\n')
+        subprocess.run(['git', 'init', '-q', '-b', 'main', str(self.root)], check=True)
+        subprocess.run(['git', '-C', str(self.root), 'add', 'README.md'], check=True)
+        subprocess.run(['git', '-C', str(self.root), '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-q', '-m', 'Initial'], check=True)
+        sessions = {
+            'cao-bootstrap-discovery': ('aaaa0001', 'kimi_cli'),
+            'cao-bootstrap-architecture': ('aaaa0002', 'kimi_cli'),
+            'cao-bootstrap-claude': ('abc12345', 'claude_code'),
+            'cao-bootstrap-codex': ('def67890', 'codex'),
+        }
+        calls = []
+        def runner(arguments):
+            session = arguments[arguments.index('--session-name') + 1]
+            calls.append(session)
+            if session == 'bootstrap-discovery':
+                path = self.root / 'docs/product/vision.md'
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text('# Vision\n')
+            elif session == 'bootstrap-architecture':
+                path = self.root / 'docs/architecture/blueprint.md'
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text('# Architecture\n')
+        def lister(session):
+            return [{'id': sessions[session][0]}]
+        def reader(terminal_id):
+            session = next(name for name, values in sessions.items() if values[0] == terminal_id)
+            if terminal_id == 'abc12345':
+                worktree = self.root / '.cao/worktrees/claude'
+            elif terminal_id == 'def67890':
+                worktree = self.root / '.cao/worktrees/codex'
+            else:
+                worktree = self.root
+            return {
+                'id': terminal_id, 'session_name': session, 'session_incarnation_id': f'inc-{terminal_id}',
+                'provider': sessions[session][1], 'worktree': str(worktree.resolve()), 'status': 'completed',
+            }
+        terminal_payload = json.dumps({
+            'status': 'complete', 'findings': [{
+                'id': 'terminal-only', 'severity': 'high', 'evidence': 'Terminal text is not native evidence',
+                'location': 'docs/architecture/blueprint.md:1',
+            }],
+        })
+        with mock.patch.object(self.model, 'extract_json', side_effect=AssertionError('terminal fallback used')):
+            with self.assertRaises(self.model.BootstrapError):
+                self.model.run_inception(
+                    self.root, 'Terminal Only', 'Reject formatted terminal findings', runner=runner,
+                    terminal_lister=lister, terminal_reader=reader,
+                    result_reader=lambda terminal_id: {'success': True, 'output': terminal_payload},
+                )
+        self.assertEqual(calls.count('bootstrap-claude'), 1)
+        self.assertEqual(calls.count('bootstrap-codex'), 1)
+        self.assertNotIn('bootstrap-synthesis', calls)
+        state = self.model.load_state(self.root)
+        review = council_review.load_review(self.root, state['reviewId'])
+        for reviewer in review['reviewers']:
+            self.assertEqual(reviewer['status'], 'running')
+            self.assertEqual(reviewer['findings'], [])
+        self.assertFalse(any('review-provider-input' in key for key in state['artifacts']))
+        def unexpected_provider(arguments):
+            self.fail(f'provider was redispatched during reviewer recovery: {arguments}')
+        with self.assertRaises(self.model.BootstrapError):
+            self.model.run_inception(
+                self.root, runner=unexpected_provider, terminal_lister=lister, terminal_reader=reader,
+                working_directory_reader=lambda terminal_id: {'working_directory': reader(terminal_id)['worktree']},
+            )
+        self.assertFalse(any('review-provider-input' in key for key in self.model.load_state(self.root)['artifacts']))
+        for role in ('claude', 'codex'):
+            source = self.root / f".cao/worktrees/{role}/.ai/council/runtime/review-provider-input/{state['reviewId']}/{role}.json"
+            source.parent.mkdir(parents=True, exist_ok=True)
+            source.write_text(json.dumps({
+                'status': 'complete', 'findings': [{
+                    'id': f'{role}-late', 'severity': 'medium', 'evidence': 'Late native evidence',
+                    'location': 'docs/architecture/blueprint.md:1',
+                }],
+            }))
+        with mock.patch.object(self.model, 'complete_synthesis', return_value={'status': 'waiting-approval'}) as synthesis:
+            recovered = self.model.run_inception(
+                self.root, runner=unexpected_provider, terminal_lister=lister, terminal_reader=reader,
+                result_reader=lambda terminal_id: self.fail('terminal result read during late recovery'),
+                working_directory_reader=lambda terminal_id: {'working_directory': reader(terminal_id)['worktree']},
+            )
+        self.assertEqual(recovered['status'], 'waiting-approval')
+        synthesis.assert_called_once()
+        recovered_review = council_review.load_review(self.root, state['reviewId'])
+        self.assertTrue(all(item['status'] == 'complete' for item in recovered_review['reviewers']))
+        recovered_state = self.model.load_state(self.root)
+        for role in ('claude', 'codex'):
+            relative = f".cao/worktrees/{role}/.ai/council/runtime/review-provider-input/{state['reviewId']}/{role}.json"
+            self.assertIn(relative, recovered_state['artifacts'])
 
     def test_invalid_generated_plan_preserves_existing_plan_bytes(self):
         state = self.model.new_state('Invalid Plan', 'Test invalid generation')
@@ -1242,6 +1585,18 @@ class BootstrapStateTests(unittest.TestCase):
         def runner(arguments):
             session = arguments[arguments.index('--session-name') + 1] if '--session-name' in arguments else arguments[3]
             calls.append(session)
+            if session in ('bootstrap-claude', 'bootstrap-codex', 'cao-bootstrap-claude', 'cao-bootstrap-codex'):
+                role = 'claude' if session.endswith('claude') else 'codex'
+                review_id = self.model.load_state(self.root)['reviewId']
+                path = self.root / f'.cao/worktrees/{role}/.ai/council/runtime/review-provider-input/{review_id}/{role}.json'
+                path.parent.mkdir(parents=True, exist_ok=True)
+                if role == 'claude' and not claude_valid:
+                    path.write_text('not json')
+                else:
+                    path.write_text(json.dumps({'status': 'complete', 'findings': [{
+                        'id': f'{role}-finding', 'severity': 'medium', 'evidence': f'{role} evidence',
+                        'location': 'docs/architecture/blueprint.md:1',
+                    }]}))
         def lister(session):
             return [{'id': sessions[session]}]
         def reader(terminal_id):
@@ -1263,15 +1618,15 @@ class BootstrapStateTests(unittest.TestCase):
                 'worktree': str((self.root / '.cao/worktrees' / role).resolve()), 'status': status,
             }
         def results(terminal_id):
+            raise AssertionError('reviewer terminal result must not be read')
+        def working_directory(terminal_id):
             role = 'claude' if terminal_id == 'abc12345' else 'codex'
-            if role == 'claude' and not claude_valid:
-                return {'success': True, 'output': 'not json'}
-            return {'success': True, 'output': json.dumps({'status': 'complete', 'findings': [{
-                'id': f'{role}-finding', 'severity': 'medium', 'evidence': f'{role} evidence',
-                'location': 'docs/architecture/blueprint.md:1',
-            }]})}
-        options = {'runner': runner, 'terminal_lister': lister, 'terminal_reader': reader, 'result_reader': results}
-        with self.assertRaises(self.model.BootstrapError):
+            return {'working_directory': str((self.root / '.cao/worktrees' / role).resolve())}
+        options = {
+            'runner': runner, 'terminal_lister': lister, 'terminal_reader': reader, 'result_reader': results,
+            'working_directory_reader': working_directory,
+        }
+        with self.assertRaises((self.model.BootstrapError, ValueError)):
             self.model.run_inception(self.root, **options)
         state = self.model.load_state(self.root)
         review = council_review.load_review(self.root, state['reviewId'])
@@ -1281,10 +1636,15 @@ class BootstrapStateTests(unittest.TestCase):
         self.assertEqual(codex['status'], 'complete')
         self.assertIn('codex', state['runs'])
         claude_valid = True
+        late = self.root / f".cao/worktrees/claude/.ai/council/runtime/review-provider-input/{state['reviewId']}/claude.json"
+        late.write_text(json.dumps({'status': 'complete', 'findings': [{
+            'id': 'claude-finding', 'severity': 'medium', 'evidence': 'claude late evidence',
+            'location': 'docs/architecture/blueprint.md:1',
+        }]}))
         calls.clear()
         with mock.patch.object(self.model, 'complete_synthesis', return_value={'stage': 'awaiting-approval'}) as synthesis:
             self.model.run_inception(self.root, **options)
-        self.assertEqual(calls, ['cao-bootstrap-claude'])
+        self.assertEqual(calls, [])
         synthesis.assert_called_once()
         review = council_review.load_review(self.root, state['reviewId'])
         self.assertTrue(all(item['status'] == 'complete' for item in review['reviewers']))

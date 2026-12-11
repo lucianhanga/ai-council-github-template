@@ -14,7 +14,7 @@ See proposal.md and the `architecture-review` delta. `run_reviews` currently ask
 
 ### Review-specific native file contract
 
-For each current 64-hex review ID and fixed role, prompt the original Claude/Codex turn to write only `.ai/council/runtime/review-provider-input/<reviewId>/<role>.json`. The controller derives validated input `.ai/council/runtime/review-input/<reviewId>/<role>.json` for the existing M2 recording API. Provider output remains findings JSON, not prompts or transcripts. The existing 64 KiB input and 100-finding bounds apply, with review/count confinement inherited from M2.
+For each current 64-hex review ID and fixed role, prompt the original Claude/Codex turn to write only `.ai/council/runtime/review-provider-input/<reviewId>/<role>.json` inside its exact independent reviewer worktree. From the coordination root this is `.cao/worktrees/<role>/.ai/council/runtime/review-provider-input/<reviewId>/<role>.json`, not a shared primary-repository output directory. The controller derives validated input `.ai/council/runtime/review-input/<reviewId>/<role>.json` for the existing M2 recording API. Provider output remains findings JSON, not prompts or transcripts. The existing 64 KiB input and 100-finding bounds apply, with review/count confinement inherited from M2. Independent worktrees correlate the writer's working directory with its exact run; the repository's existing same-container trust boundary is not represented as malicious-agent isolation.
 
 The reviewer path does not require or read a terminal result. This differs from relying on `cao agent result --json`, which still exposes provider-rendered terminal text. The prompt permits only the one output file and forbids project/review modifications.
 
@@ -26,7 +26,7 @@ On recovery, match the recorded original identity and current review/run against
 
 ### Stable byte handoff and validation
 
-Open the provider file through confined descriptor-relative no-follow traversal, reject non-regular/oversized files, read bounded bytes once, and verify descriptor/path identity, size, and timestamps before and after reading. Atomically write those exact bytes to the review-specific canonical input, then call the unchanged M2 `record_reviewer`/`read_findings` validators. Only after successful recording persist the provider artifact hash and run evidence. Invalid content remains unrecorded and cannot block a later valid late write from the same original run.
+Open the provider file through confined descriptor-relative no-follow traversal, reject non-regular/oversized files, read bounded bytes once, and verify descriptor/path identity, size, and timestamps before and after reading. Atomically write those exact bytes to the review-specific canonical input, then call the M2 `record_reviewer`/`read_findings` validators with the staged digest as additional required evidence. Only after successful recording persist the provider artifact hash and run evidence. Invalid or digest-mismatched content remains unrecorded and cannot block a later valid late write from the same original run.
 
 Alternatives rejected: parsing an embedded object ignores trailing corruption; normalizing/re-serializing before validation loses exact byte provenance; recording the provider path directly leaves a read race between stability checks and M2 validation.
 
