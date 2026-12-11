@@ -7,6 +7,10 @@ import stat
 from urllib.parse import unquote
 
 
+class OutputRangeUnavailable(OSError):
+    pass
+
+
 SENSITIVE_QUERY_PARAMS = frozenset({'message', 'access_token', 'token', 'ticket'})
 QUERY_PAIR = re.compile(r'(?<![\w%.\-])([A-Za-z0-9_%.\-]+)=([^&\s\"\']+)')
 
@@ -54,18 +58,22 @@ def read_output_range_payload(log_dir, terminal_id, offset, length):
                 os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0),
                 dir_fd=directory,
             )
-        except FileNotFoundError:
-            return payload
+        except FileNotFoundError as error:
+            raise OutputRangeUnavailable('Terminal output is unavailable') from error
         with os.fdopen(descriptor, 'rb', closefd=True) as source:
             opened = os.fstat(descriptor)
             if not stat.S_ISREG(opened.st_mode):
                 raise OSError('Terminal output is not a regular file')
+            if offset > opened.st_size:
+                raise OutputRangeUnavailable('Terminal output is truncated or unavailable')
             source.seek(offset)
             data = source.read(length)
             current = os.stat(f'{terminal_id}.log', dir_fd=directory, follow_symlinks=False)
         if not stat.S_ISREG(current.st_mode) or (current.st_dev, current.st_ino) != (opened.st_dev, opened.st_ino):
             raise OSError('Terminal output changed identity during the read')
-        payload.update(bytesRead=len(data), dataBase64=base64.b64encode(data).decode('ascii'))
+        if current.st_size < offset + len(data):
+            raise OutputRangeUnavailable('Terminal output changed during the read')
+        payload.update(bytesRead=len(data), size=current.st_size, dataBase64=base64.b64encode(data).decode('ascii'))
         return payload
     finally:
         os.close(directory)
@@ -94,6 +102,8 @@ def install_byte_output_range():
             return await asyncio.to_thread(read_output_range_payload, TERMINAL_LOG_DIR, terminal_id, offset, length)
         except ValueError as error:
             raise HTTPException(status_code=400, detail='Invalid output byte range') from error
+        except OutputRangeUnavailable as error:
+            raise HTTPException(status_code=409, detail='Terminal output is unavailable or truncated') from error
         except OSError as error:
             raise HTTPException(status_code=500, detail='Failed to read byte-exact output range') from error
 

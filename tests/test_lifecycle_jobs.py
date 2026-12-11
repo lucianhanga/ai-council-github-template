@@ -160,6 +160,36 @@ class LifecycleJobTests(unittest.TestCase):
         with self.assertRaises(self.model.JobError):
             self.model.load_jobs(self.root)
 
+    def test_lifecycle_events_expose_bounded_public_evidence_references(self):
+        record = self.model.submit_job(self.root, 'bootstrap-run', {'name': 'Post-it'}, 'event-evidence-0001')
+        running = self.model.transition_job(
+            self.root, record['jobId'], 'running', 'implementation',
+            evidence_patch={'runId': 'b' * 64}, lease=record.worker_lease,
+        )
+        self.assertEqual(running['events'][-1]['evidenceRef'], f"runId:{'b' * 64}")
+        running['events'][-1]['evidenceRef'] = 'prompt:forbidden raw prompt'
+        with self.assertRaises(self.model.JobError):
+            self.model.validate_job(running)
+
+    def test_read_model_isolates_malformed_jobs_while_mutations_fail_closed(self):
+        first = self.model.submit_job(self.root, 'publish', {'revision': 'one'}, 'read-valid-0001')
+        self.model.transition_job(self.root, first['jobId'], 'running', 'publication', lease=first.worker_lease)
+        first = self.model.transition_job(self.root, first['jobId'], 'completed', 'complete', lease=first.worker_lease)
+        second = self.model.submit_job(self.root, 'publish', {'revision': 'two'}, 'read-invalid-0002')
+        path = self.model.jobs_path(self.root)
+        payload = json.loads(path.read_text())
+        payload[1]['events'] = [{'at': second['createdAt'], 'status': 'accepted', 'stage': 'initiated', 'kind': 'submission', 'prompt': 'forbidden'}]
+        path.write_text(json.dumps(payload))
+        before = path.read_bytes()
+        with self.assertRaises(self.model.JobError):
+            self.model.load_jobs(self.root)
+        records, errors = self.model.load_jobs_for_read(self.root)
+        self.assertEqual([record['jobId'] for record in records], [first['jobId']])
+        self.assertEqual(errors, [{'index': 1, 'error': 'Invalid lifecycle job record'}])
+        with self.assertRaises(self.model.JobError):
+            self.model.submit_job(self.root, 'publish', {'revision': 'three'}, 'read-mutation-0003')
+        self.assertEqual(path.read_bytes(), before)
+
     def test_malformed_store_fails_closed_without_overwriting(self):
         path = self.model.jobs_path(self.root)
         path.parent.mkdir(parents=True)

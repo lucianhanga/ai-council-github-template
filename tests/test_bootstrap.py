@@ -739,6 +739,82 @@ class BootstrapStateTests(unittest.TestCase):
         self.assertEqual(calls[0][:5], ['cao', 'session', 'send', expected_session, '--terminal'])
         self.assertEqual(state['sessions']['synthesis'], expected_session)
 
+    def test_late_synthesis_rejects_changed_original_incarnation_without_resending(self):
+        self.environment = mock.patch.dict(os.environ, {'CAO_AUTH_LOCAL_TOKEN': 'test-token'})
+        self.environment.start()
+        self.addCleanup(self.environment.stop)
+        review = self.prepare_stale_synthesis()
+        session = 'cao-bootstrap-synthesis-recovery-test'
+        worktree = self.root / '.cao/worktrees/synthesis'
+        state = self.model.load_state(self.root)
+        state['sessions']['synthesis'] = session
+        state['status'] = 'failed'
+        state['error'] = 'Provider returned no valid JSON object'
+        state['providerRuns']['synthesis'] = {
+            'terminalId': 'cafe1234', 'session': session, 'incarnation': 'inc-original',
+            'provider': 'kimi_cli', 'worktree': str(worktree.resolve()),
+        }
+        self.model.write_state(self.root, state)
+        output = self.root / '.ai/council/runtime/review-input/synthesis.json'
+        output.write_text(json.dumps({
+            'status': 'complete', 'agreement': [
+                {'summary': 'Claude concern', 'references': [{'provider': 'claude_code', 'findingId': 'claude-finding'}]},
+                {'summary': 'Codex concern', 'references': [{'provider': 'codex', 'findingId': 'codex-finding'}]},
+            ], 'disagreement': [], 'unresolved': [],
+        }))
+        current = {
+            'id': 'cafe1234', 'session_name': session, 'session_incarnation_id': 'inc-replacement',
+            'provider': 'kimi_cli', 'status': 'completed',
+        }
+        with mock.patch.object(self.model, 'run_provider') as provider:
+            with self.assertRaises(self.model.BootstrapError):
+                self.model.complete_synthesis(
+                    self.root, review['reviewId'], terminal_lister=lambda name: [{'id': 'cafe1234'}],
+                    terminal_reader=lambda terminal_id: current,
+                    working_directory_reader=lambda terminal_id: {'working_directory': str(worktree.resolve())},
+                )
+        provider.assert_not_called()
+        self.assertFalse(council_review.load_review(self.root, review['reviewId'])['synthesis']['runId'])
+
+    def test_late_synthesis_does_not_replace_adopted_hash_when_file_changes(self):
+        review = self.prepare_stale_synthesis()
+        session = 'cao-bootstrap-synthesis-recovery-test'
+        worktree = self.root / '.cao/worktrees/synthesis'
+        state = self.model.load_state(self.root)
+        state['sessions']['synthesis'] = session
+        state['status'] = 'failed'
+        state['providerRuns']['synthesis'] = {
+            'terminalId': 'cafe1234', 'session': session, 'incarnation': 'inc-recovery',
+            'provider': 'kimi_cli', 'worktree': str(worktree.resolve()),
+        }
+        self.model.write_state(self.root, state)
+        output = self.root / '.ai/council/runtime/review-input/synthesis.json'
+        output.write_text(json.dumps({
+            'status': 'complete', 'agreement': [
+                {'summary': 'Claude concern', 'references': [{'provider': 'claude_code', 'findingId': 'claude-finding'}]},
+                {'summary': 'Codex concern', 'references': [{'provider': 'codex', 'findingId': 'codex-finding'}]},
+            ], 'disagreement': [], 'unresolved': [],
+        }))
+        original_digest = self.model.artifact_digest(output)
+        current = {
+            'id': 'cafe1234', 'session_name': session, 'session_incarnation_id': 'inc-recovery',
+            'provider': 'kimi_cli', 'status': 'completed',
+        }
+        def change_output(*args, **kwargs):
+            output.write_text('changed after adoption')
+            return {'runId': 'c' * 64}
+        with mock.patch.object(self.model, 'link_run', side_effect=change_output), \
+                mock.patch.object(self.model, 'run_provider') as provider:
+            with self.assertRaises((self.model.BootstrapError, council_review.ReviewError)):
+                self.model.complete_synthesis(
+                    self.root, review['reviewId'], terminal_lister=lambda name: [{'id': 'cafe1234'}],
+                    terminal_reader=lambda terminal_id: current,
+                    working_directory_reader=lambda terminal_id: {'working_directory': str(worktree.resolve())},
+                )
+        provider.assert_not_called()
+        recovered = self.model.load_state(self.root)
+        self.assertEqual(recovered['artifacts']['.ai/council/runtime/review-input/synthesis.json'], original_digest)
+
     def test_late_recovery_output_is_recorded_without_resending_the_prompt(self):
         self.environment = mock.patch.dict(os.environ, {'CAO_AUTH_LOCAL_TOKEN': 'test-token'})
         self.environment.start()
@@ -749,6 +825,10 @@ class BootstrapStateTests(unittest.TestCase):
         state['sessions']['synthesis'] = session
         state['status'] = 'failed'
         state['error'] = 'Provider returned no valid JSON object'
+        state['providerRuns']['synthesis'] = {
+            'terminalId': 'cafe1234', 'session': session, 'incarnation': 'inc-recovery',
+            'provider': 'kimi_cli', 'worktree': str((self.root / '.cao/worktrees/synthesis').resolve()),
+        }
         self.model.write_state(self.root, state)
         output = self.root / '.ai/council/runtime/review-input/synthesis.json'
         output.write_text(json.dumps({
@@ -771,6 +851,7 @@ class BootstrapStateTests(unittest.TestCase):
                 runner=lambda arguments: (_ for _ in ()).throw(OSError('must not resend')),
                 terminal_lister=lambda name: [{'id': 'cafe1234'}],
                 terminal_reader=lambda terminal_id: current,
+                working_directory_reader=lambda terminal_id: {'working_directory': str(worktree.resolve())},
             )
         except self.model.BootstrapUncertain:
             self.fail('late output was not adopted from the exact completed recovery session')
@@ -956,6 +1037,57 @@ class BootstrapStateTests(unittest.TestCase):
             )
         self.assertEqual(council_planning.load_plan(self.root)['items'], original['items'])
         self.assertFalse(council_planning.planning_path(self.root).exists())
+
+    def test_late_planning_output_uses_exact_original_identity_without_redispatch(self):
+        for case in ('adopted', 'changed-incarnation'):
+            with self.subTest(case=case):
+                root = self.root / case
+                root.mkdir()
+                docs = root / 'docs/architecture'
+                docs.mkdir(parents=True)
+                (docs / 'blueprint.md').write_text('# Blueprint\n')
+                review = council_review.start_review(root, 'docs/architecture/blueprint.md')
+                review['synthesis']['status'] = 'complete'
+                review['synthesis']['runId'] = 'a' * 64
+                review['resolution'] = {'approver': 'human', 'decision': 'approved', 'rationale': 'Accepted', 'resolvedAt': '2026-12-06T12:00:00Z'}
+                council_review.write_review(root, review)
+                state = self.model.new_state('Late Plan', 'Recover exact planning output')
+                state['reviewId'] = review['reviewId']
+                state['stage'] = 'planning'
+                state['status'] = 'failed'
+                state['sessions']['planning'] = 'cao-bootstrap-planning'
+                state['providerRuns']['planning'] = {
+                    'terminalId': 'aaaa0003', 'session': 'cao-bootstrap-planning', 'incarnation': 'inc-plan',
+                    'provider': 'kimi_cli', 'worktree': str(root.resolve()),
+                }
+                self.model.write_state(root, state)
+                output = root / '.ai/council/runtime/bootstrap-plan.json'
+                output.parent.mkdir(parents=True, exist_ok=True)
+                output.write_text(json.dumps({'milestones': [], 'items': [{
+                    'key': 'EPIC-001', 'title': 'Epic', 'description': 'Scope', 'kind': 'epic',
+                    'priority': 'high', 'parent': '', 'dependsOn': [], 'milestone': '',
+                }]}))
+                current = {
+                    'id': 'aaaa0003', 'session_name': 'cao-bootstrap-planning',
+                    'session_incarnation_id': 'inc-other' if case == 'changed-incarnation' else 'inc-plan',
+                    'provider': 'kimi_cli', 'worktree': str(root.resolve()), 'status': 'completed',
+                }
+                with mock.patch.object(self.model, 'run_provider') as provider, mock.patch.object(self.model, 'set_workflow_stage'):
+                    if case == 'changed-incarnation':
+                        with self.assertRaises(self.model.BootstrapError):
+                            self.model.generate_plan(
+                                root, terminal_lister=lambda session: [{'id': 'aaaa0003'}], terminal_reader=lambda terminal_id: current,
+                                working_directory_reader=lambda terminal_id: {'working_directory': str(root.resolve())},
+                                openspec_validator=lambda change: None,
+                            )
+                    else:
+                        completed = self.model.generate_plan(
+                            root, terminal_lister=lambda session: [{'id': 'aaaa0003'}], terminal_reader=lambda terminal_id: current,
+                            working_directory_reader=lambda terminal_id: {'working_directory': str(root.resolve())},
+                            openspec_validator=lambda change: None,
+                        )
+                        self.assertEqual(completed['status'], 'complete')
+                provider.assert_not_called()
 
     def test_main_status_is_read_only_and_hides_description(self):
         state = self.model.new_state('Status App', 'Private product details')

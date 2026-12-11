@@ -418,6 +418,24 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(calls[0][3], 'run-0001')
         self.assertNotIn('token', json.dumps(model).lower())
 
+    def test_lifecycle_job_read_route_keeps_valid_jobs_visible_with_record_errors(self):
+        from tools import council_jobs
+        path = council_jobs.jobs_path(self.workflow_root)
+        if path.exists():
+            path.unlink()
+        record = council_jobs.submit_job(self.workflow_root, 'bootstrap-run', {'name': 'Valid'}, 'valid-read-0001')
+        payload = json.loads(path.read_text())
+        malformed = dict(payload[0])
+        malformed['jobId'] = 'f' * 32
+        malformed['idempotencyKey'] = 'invalid-read-0002'
+        malformed['events'] = [{'at': record['createdAt'], 'status': 'accepted', 'stage': 'initiated', 'kind': 'submission', 'prompt': 'forbidden'}]
+        payload.append(malformed)
+        path.write_text(json.dumps(payload))
+        status, model = self.plan_request('GET', '/api/lifecycle/jobs')
+        self.assertEqual(status, 200)
+        self.assertEqual([job['jobId'] for job in model['jobs']], [record['jobId']])
+        self.assertEqual(model['errors'], [{'index': 1, 'error': 'Invalid lifecycle job record'}])
+
     def test_lifecycle_job_routes_reject_invalid_input_and_credentials(self):
         status, _ = self.plan_request('POST', '/api/lifecycle/jobs', {
             'action': 'run', 'idempotencyKey': 'run-0001', 'payload': {'name': 'App'},

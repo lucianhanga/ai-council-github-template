@@ -33,7 +33,7 @@ from tools.council_planning import (
 from tools.council_bootstrap import BootstrapError, load_state as load_bootstrap_state, public_state as public_bootstrap_state
 from tools.council_automation import AutomationError, matching_runs, select_next
 from tools.council_lifecycle import submit_automation, submit_bootstrap
-from tools.council_jobs import JobError, load_jobs, recover_jobs
+from tools.council_jobs import JobError, load_jobs_for_read, recover_jobs
 from tools.council_workflow import ManifestTooLargeError, load_manifest, safe_path, validate_manifest
 
 
@@ -466,8 +466,8 @@ class DashboardServer:
 
     def _serve_lifecycle_jobs(self, handler):
         try:
-            records = load_jobs(self.project_root)
-            payload = {'schema': 1, 'jobs': records}
+            records, errors = load_jobs_for_read(self.project_root)
+            payload = {'schema': 1, 'jobs': records, 'errors': errors}
             if len(json.dumps(payload).encode()) > MAX_UPSTREAM_BODY:
                 self._send_json(handler, 413, {'error': 'lifecycle response too large'})
                 return

@@ -349,6 +349,9 @@ export function renderLifecycleJobs(model) {
   jobsSignature = signature;
   const jobs = [...currentModel.jobs].sort((left, right) => right.updatedAt.localeCompare(left.updatedAt)).slice(0, 5);
   const container = byId('lifecycle-jobs');
+  if (currentModel.errors?.length) {
+    byId('lifecycle-action-status').textContent = `${currentModel.errors.length} malformed lifecycle record(s) hidden; valid jobs remain available. Mutations require store reconciliation.`;
+  }
   const focused = document.activeElement;
   const restoreFocus = container.contains(focused);
   const cards = jobs.map((job) => {
@@ -380,7 +383,7 @@ export function renderLifecycleJobs(model) {
     list.replaceChildren();
     for (const event of job.events || []) {
       const item = document.createElement('li');
-      item.textContent = `${event.at} · ${event.kind} · ${event.status} · ${event.stage}`;
+      item.textContent = `${event.at} · ${event.kind} · ${event.status} · ${event.stage}${event.evidenceRef ? ` · ${event.evidenceRef}` : ''}`;
       list.append(item);
     }
     if (!job.events?.length) {

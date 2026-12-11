@@ -109,11 +109,17 @@ class CAOPrivacyTests(unittest.TestCase):
             first = reader(log_dir, 'abc12345', 0, 16384)
             self.assertEqual(first['offset'], 0)
             self.assertEqual(first['bytesRead'], 16384)
+            self.assertEqual(first['size'], len(content))
             self.assertEqual(base64.b64decode(first['dataBase64']), content[:16384])
             second = reader(log_dir, 'abc12345', first['bytesRead'], 16384)
             self.assertEqual(base64.b64decode(second['dataBase64']), content[16384:])
-            self.assertEqual(reader(log_dir, 'abc12345', len(content) + 100, 10)['bytesRead'], 0)
-            self.assertEqual(reader(log_dir, 'def67890', 0, 10)['bytesRead'], 0)
+            with self.assertRaises(OSError):
+                reader(log_dir, 'abc12345', len(content) + 100, 10)
+            with self.assertRaises(OSError):
+                reader(log_dir, 'def67890', 0, 10)
+            (log_dir / 'abc12345.log').write_bytes(content[:20])
+            with self.assertRaises(OSError):
+                reader(log_dir, 'abc12345', len(content), 10)
 
     def test_output_range_bytes_reject_symlinks_and_invalid_ranges(self):
         reader = getattr(__import__('tools.cao_private_server', fromlist=['read_output_range_payload']), 'read_output_range_payload', None)

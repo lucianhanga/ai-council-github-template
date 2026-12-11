@@ -355,7 +355,7 @@ def state_for_review(root, review):
 
 def complete_synthesis(root, review_id, runner=None, terminal_lister=None, terminal_reader=None,
                        result_reader=None, session='bootstrap-synthesis', reconcile=False,
-                       active_session_lister=None, recovery_session=None):
+                       active_session_lister=None, recovery_session=None, working_directory_reader=None):
     root = pathlib.Path(root).resolve()
     review = load_review(root, review_id)
     state = state_for_review(root, review)
@@ -400,40 +400,24 @@ def complete_synthesis(root, review_id, runner=None, terminal_lister=None, termi
     )
     if existing_session:
         session = existing_session
-    late_recovery_output = (
-        not reconcile and existing_session
-        and existing_session.startswith('cao-bootstrap-synthesis-recovery-')
-        and state['status'] == 'failed' and state['error'] in (
-            'Provider returned no valid JSON object',
-            'Late synthesis output does not match a completed exact recovery session',
-        )
-        and output_path.is_file() and not output_path.is_symlink()
-    )
+    relative_output = '.ai/council/runtime/review-input/synthesis.json'
+    provider_options = {
+        'terminal_lister': terminal_lister, 'terminal_reader': terminal_reader,
+        'working_directory_reader': working_directory_reader,
+    }
     result = None
-    if late_recovery_output:
-        lister = terminal_lister or read_session_terminals
-        terminals = lister(existing_session)
-        if not isinstance(terminals, list) or len(terminals) != 1 or not isinstance(terminals[0], dict):
-            raise BootstrapError('Exact completed recovery session is unavailable')
-        terminal_id = terminals[0].get('id')
-        if not isinstance(terminal_id, str):
-            raise BootstrapError('Recovery terminal identity is invalid')
-        reader = terminal_reader or (lambda identity: read_current_terminal(identity, http_terminal_transport, cao_url=os.environ.get('CAO_API_URL', 'http://127.0.0.1:9889')))
-        current = dict(reader(terminal_id))
-        current['worktree'] = current.get('worktree') or current.get('working_directory') or str(worktree)
-        if (current.get('id') != terminal_id
-                or (current.get('sessionName') or current.get('session_name')) != existing_session
-                or current.get('provider') != 'kimi_cli'
-                or not isinstance(current.get('worktree'), str)
-                or pathlib.Path(current['worktree']).resolve() != worktree.resolve()
-                or not isinstance(current.get('session_incarnation_id'), str)
-                or not current['session_incarnation_id'].strip()
-                or current.get('status') not in ('completed', 'idle')):
-            raise BootstrapError('Late synthesis output does not match a completed exact recovery session')
-        result = {
-            'terminalId': terminal_id, 'session': existing_session,
-            'incarnation': current['session_incarnation_id'], 'output': '',
-        }
+    expected_output = state['artifacts'].get(relative_output)
+    if expected_output is not None:
+        if stable_artifact_digest(root, output_path) != expected_output:
+            raise BootstrapError('Recorded synthesis output identity does not match current content')
+        result = recorded_provider_result(state, 'synthesis')
+    elif adopt_late_artifact(
+        root, state, 'synthesis', relative_output, output_path, provider_options,
+        allow_late=bool(existing_session) and state['status'] in ('failed', 'uncertain')
+        and (output_path.is_symlink() or output_path.exists()), worktree=worktree,
+    ):
+        result = recorded_provider_result(state, 'synthesis')
+
     state['sessions']['synthesis'] = session if session.startswith('cao-') else f'cao-{session}'
     state['stage'] = 'synthesis'
     state['status'] = 'running'
@@ -444,6 +428,7 @@ def complete_synthesis(root, review_id, runner=None, terminal_lister=None, termi
             root, 'synthesis', session, str(worktree), prompt, runner=runner,
             terminal_lister=terminal_lister, terminal_reader=terminal_reader,
             result_reader=result_reader, resume=bool(existing_session),
+            identity_recorder=provider_identity_recorder(root, state, 'synthesis'),
         )
     current = {
         'id': result['terminalId'], 'session_name': result['session'],
@@ -458,7 +443,13 @@ def complete_synthesis(root, review_id, runner=None, terminal_lister=None, termi
         payload = extract_json(result['output'])
         output_path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
         atomic_write(output_path, json.dumps(payload, separators=(',', ':')).encode() + b'\n')
-    synthesize_review(root, review_id, record['runId'], '.ai/council/runtime/review-input/synthesis.json')
+    observed_output = stable_artifact_digest(root, output_path)
+    recorded_output = state['artifacts'].get(relative_output)
+    if recorded_output is not None and observed_output != recorded_output:
+        raise BootstrapError('Synthesis output changed during exact recovery')
+    state['artifacts'][relative_output] = observed_output
+    write_state(root, state)
+    synthesize_review(root, review_id, record['runId'], relative_output)
     state['sessions']['synthesis'] = result['session']
     state['runs']['synthesis'] = record['runId']
     state['stage'] = 'awaiting-approval'
@@ -545,11 +536,12 @@ def stable_artifact_digest(root, path):
         os.close(directory)
 
 
-def adopt_late_artifact(root, state, role, relative, path, provider_options, allow_late):
+def adopt_late_artifact(root, state, role, relative, path, provider_options, allow_late, worktree=None):
     expected = state['artifacts'].get(relative)
     existing_session = state['sessions'].get(role)
     if not allow_late or expected is not None or not existing_session:
         return False
+    provider_worktree = pathlib.Path(worktree).resolve() if worktree is not None else pathlib.Path(root).resolve()
     if not path.exists():
         raise BootstrapError(f'{role} late artifact {relative} is missing')
     terminal_lister = provider_options.get('terminal_lister') or read_session_terminals
@@ -577,12 +569,12 @@ def adopt_late_artifact(root, state, role, relative, path, provider_options, all
         or session_name != existing_session
         or not isinstance(incarnation, str) or not incarnation.strip()
         or not isinstance(working, dict) or not isinstance(working.get('working_directory'), str)
-        or pathlib.Path(working['working_directory']).resolve() != pathlib.Path(root).resolve()
+        or pathlib.Path(working['working_directory']).resolve() != provider_worktree
         or recorded.get('terminalId') != terminal_id
         or recorded.get('session') != session_name
         or recorded.get('incarnation') != incarnation
         or recorded.get('provider') != current.get('provider')
-        or pathlib.Path(recorded.get('worktree', '')).resolve() != pathlib.Path(root).resolve()
+        or pathlib.Path(recorded.get('worktree', '')).resolve() != provider_worktree
     ):
         raise BootstrapError('Late artifact provider identity or working directory does not match')
     digest = stable_artifact_digest(root, path)
@@ -591,6 +583,16 @@ def adopt_late_artifact(root, state, role, relative, path, provider_options, all
     state['error'] = None
     write_state(root, state)
     return True
+
+
+def recorded_provider_result(state, role):
+    identity = state['providerRuns'].get(role)
+    if not isinstance(identity, dict):
+        raise BootstrapError('Recorded provider identity is unavailable')
+    return {
+        'terminalId': identity['terminalId'], 'session': identity['session'],
+        'incarnation': identity['incarnation'], 'output': '',
+    }
 
 
 def generate_artifact(root, state, role, session, relative, prompt, provider_options, allow_late=False):
@@ -856,7 +858,7 @@ def write_openspec_artifacts(root, state, payload):
     return change
 
 
-def generate_plan(root, runner=None, terminal_lister=None, terminal_reader=None, result_reader=None, openspec_validator=None):
+def generate_plan(root, runner=None, terminal_lister=None, terminal_reader=None, result_reader=None, openspec_validator=None, working_directory_reader=None):
     root = pathlib.Path(root).resolve()
     state = load_state(root)
     if state['stage'] == 'complete':
@@ -882,11 +884,28 @@ def generate_plan(root, runner=None, terminal_lister=None, terminal_reader=None,
     existing_session = state['sessions'].get('planning')
     state['sessions']['planning'] = existing_session or 'cao-bootstrap-planning'
     write_state(root, state)
-    run_provider(
-        root, 'planning', 'bootstrap-planning', str(root), prompt, runner=runner,
-        terminal_lister=terminal_lister, terminal_reader=terminal_reader,
-        result_reader=result_reader, resume=bool(existing_session),
-    )
+    relative_output = '.ai/council/runtime/bootstrap-plan.json'
+    expected_output = state['artifacts'].get(relative_output)
+    provider_options = {
+        'terminal_lister': terminal_lister, 'terminal_reader': terminal_reader,
+        'working_directory_reader': working_directory_reader,
+    }
+    if expected_output is not None:
+        if stable_artifact_digest(root, output) != expected_output:
+            raise BootstrapError('Recorded planning output identity does not match current content')
+    elif not adopt_late_artifact(
+        root, state, 'planning', relative_output, output, provider_options,
+        allow_late=bool(existing_session) and state['status'] in ('failed', 'uncertain')
+        and (output.is_symlink() or output.exists()),
+    ):
+        run_provider(
+            root, 'planning', 'bootstrap-planning', str(root), prompt, runner=runner,
+            terminal_lister=terminal_lister, terminal_reader=terminal_reader,
+            result_reader=result_reader, resume=bool(existing_session),
+            identity_recorder=provider_identity_recorder(root, state, 'planning'),
+        )
+        state['artifacts'][relative_output] = stable_artifact_digest(root, output)
+        write_state(root, state)
     try:
         with output.open('rb') as source:
             body = source.read(MAX_STATE_BYTES + 1)

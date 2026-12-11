@@ -3,6 +3,8 @@ const outputs = new Map();
 const nodes = new Map();
 const inFlight = new Set();
 const MAX_OUTPUT_CHARACTERS = 1000000;
+const MAX_ACTIVITY_IDENTITIES = 20;
+let retentionNotice = false;
 let timer = null;
 
 function byId(id) {
@@ -19,6 +21,14 @@ function identity(terminal) {
   ]);
 }
 
+function identityComplete(terminal) {
+  return [
+    terminal.id, terminal.sessionName || terminal.session_name,
+    terminal.session_incarnation_id, terminal.provider,
+    terminal.worktree || terminal.working_directory,
+  ].every((value) => typeof value === 'string' && value.length > 0);
+}
+
 function make(tag, text = '', className = '') {
   const node = document.createElement(tag);
   node.textContent = text;
@@ -32,13 +42,38 @@ function setText(node, text) {
 
 function outputFor(terminal) {
   const key = identity(terminal);
-  if (!outputs.has(key)) {
-    outputs.set(key, {
+  let output = outputs.get(key);
+  if (!output) {
+    output = {
       identity: key, offset: 0, text: '', paused: false, follow: true,
       error: '', truncated: false, decoder: new TextDecoder(),
-    });
+    };
   }
-  return outputs.get(key);
+  outputs.delete(key);
+  outputs.set(key, output);
+  return output;
+}
+
+function trimCaches() {
+  let characters = 0;
+  for (const output of outputs.values()) characters += output.text.length;
+  while (outputs.size > MAX_ACTIVITY_IDENTITIES || characters > MAX_OUTPUT_CHARACTERS) {
+    const [oldestKey, oldest] = outputs.entries().next().value;
+    outputs.delete(oldestKey);
+    characters -= oldest.text.length;
+    for (const [terminalId, details] of nodes) {
+      if (details.dataset.identity !== oldestKey) continue;
+      details.remove();
+      nodes.delete(terminalId);
+    }
+    retentionNotice = true;
+  }
+}
+
+export function activityCacheStats() {
+  let characters = 0;
+  for (const output of outputs.values()) characters += output.text.length;
+  return {identities: outputs.size, characters};
 }
 
 function cardOutput(details) {
@@ -64,6 +99,7 @@ function renderOutput(pane, text) {
 
 function updateCard(details, terminal) {
   const output = outputFor(terminal);
+  if (!identityComplete(terminal)) output.error = 'Incomplete terminal identity; output reads are refused.';
   details._terminal = terminal;
   details.dataset.identity = identity(terminal);
   setText(details.querySelector('summary'), `${terminal.provider || 'unknown'} · ${terminal.sessionName || terminal.session_name || 'unknown'} · ${terminal.status || 'unknown'}`);
@@ -119,7 +155,7 @@ async function poll(details) {
   const key = details.dataset.identity;
   const generation = details._generation;
   const initial = currentRequest(details, key, generation);
-  if (!initial || initial.output.paused || inFlight.has(key) || document.hidden || byId('activity-view').hidden || !details.open) return;
+  if (!initial || initial.output.paused || !identityComplete(initial.terminal) || inFlight.has(key) || document.hidden || byId('activity-view').hidden || !details.open) return;
   inFlight.add(key);
   try {
     const current = await readTerminal(terminalId);
@@ -138,8 +174,18 @@ async function poll(details) {
     if (!state || document.hidden || state.output.paused) return;
     if (!response.ok || payload.terminal_id !== terminalId || payload.offset !== state.output.offset
         || typeof payload.dataBase64 !== 'string' || !Number.isInteger(payload.bytesRead)
-        || payload.bytesRead < 0 || payload.bytesRead > 16384) {
+        || !Number.isInteger(payload.size) || payload.size < 0
+        || payload.bytesRead < 0 || payload.bytesRead > 16384
+        || payload.offset + payload.bytesRead > payload.size) {
       throw new Error(payload.error || 'Output range is unavailable');
+    }
+    const verified = await readTerminal(terminalId);
+    state = currentRequest(details, key, generation);
+    if (!state || document.hidden || state.output.paused) return;
+    if (identity(verified) !== key) {
+      state.output.error = 'Terminal identity changed; output was not appended.';
+      updateCard(details, state.terminal);
+      return;
     }
     const binary = atob(payload.dataBase64);
     const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
@@ -158,11 +204,12 @@ async function poll(details) {
     state.output.offset += payload.bytesRead;
     state.output.error = '';
     updateCard(details, state.terminal);
-    if (decoded && wasFollowing && atBottom) pane.scrollTop = pane.scrollHeight;
+    trimCaches();
+    if (decoded && wasFollowing && atBottom && details.isConnected) pane.scrollTop = pane.scrollHeight;
   } catch (error) {
     const state = currentRequest(details, key, generation);
     if (!state) return;
-    state.output.error = `Output unavailable; showing only verified cached chunks. ${error.message}`;
+    state.output.error = `Output unavailable or truncated; cached chunks are historical and incomplete. ${error.message}`;
     updateCard(details, state.terminal);
   } finally {
     inFlight.delete(key);
@@ -256,9 +303,11 @@ export function renderActivity(currentTerminals) {
     if (current !== card) container.insertBefore(card, current || null);
   });
   while (container.children.length > cards.length) container.lastElementChild.remove();
+  trimCaches();
   if (restoreFocus && focused.isConnected && document.activeElement !== focused) focused.focus({preventScroll: true});
-  byId('activity-empty').hidden = cards.length > 0;
-  setText(byId('activity-status'), `${terminals.size} current · output chunks are not token counts or a guaranteed complete transcript.`);
+  byId('activity-empty').hidden = container.children.length > 0;
+  const retention = retentionNotice ? ' Oldest activity was evicted at the global retention limit.' : '';
+  setText(byId('activity-status'), `${terminals.size} current · output chunks are not token counts or a guaranteed complete transcript.${retention}`);
 }
 
 export function openActivityTerminal(terminalId) {

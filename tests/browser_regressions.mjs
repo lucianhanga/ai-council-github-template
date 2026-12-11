@@ -463,7 +463,8 @@ await evaluate(`(async () => {
       window.activityRangeCalls.push(path);
       const data = window.activityChunks.shift() || '';
       const offset = Number(new URLSearchParams(path.split('?')[1]).get('offset'));
-      const response = () => new Response(JSON.stringify({terminal_id: 'abc12345', offset, bytesRead: atob(data).length, dataBase64: data}), {status: 200});
+      const response = () => new Response(JSON.stringify({terminal_id: 'abc12345', offset, bytesRead: atob(data).length, size: offset + atob(data).length, dataBase64: data}), {status: 200});
+      if (window.activityOnRange) window.activityOnRange();
       if (window.activityHold === 'range') return new Promise((resolve) => { window.activityReleaseRange = () => resolve(response()); });
       return Promise.resolve(response());
     }
@@ -580,6 +581,62 @@ for (const character of ['é', '€', '🚀']) {
 console.log('PASS split 2-, 3-, and 4-byte UTF-8 characters preserve exact cursors');
 
 await evaluate(`(() => {
+  window.activityIdentity = {...window.activityIdentity, sessionName: 'cao-demo', session_incarnation_id: 'race-old', provider: 'kimi_cli', worktree: '/workspace'};
+  window.activityChunks = [window.activityEncode('server-side replacement bytes')];
+  window.activityOnRange = () => {
+    window.activityIdentity = {...window.activityIdentity, session_incarnation_id: 'race-new'};
+  };
+  window.activityRender([window.activityIdentity]);
+  window.activityOpen('abc12345');
+})()`);
+await sleep(600);
+state = await evaluate(`document.querySelector('[data-activity-id="abc12345"]').textContent`);
+assert.doesNotMatch(state, /server-side replacement bytes/);
+assert.match(state, /identity changed|race-new/i);
+await evaluate(`(() => {
+  window.activityOnRange = null;
+  window.activityRender([window.activityIdentity]);
+})()`);
+console.log('PASS server identity is revalidated after every byte-range response');
+
+await evaluate(`(() => {
+  window.activityIdentity = {...window.activityIdentity, sessionName: '', session_incarnation_id: '', provider: '', worktree: '/workspace'};
+  window.activityChunks = [window.activityEncode('must not be read')];
+  window.activityRangeCalls = [];
+  window.activityRender([window.activityIdentity]);
+  window.activityOpen('abc12345');
+})()`);
+await sleep(400);
+assert.equal(await evaluate(`window.activityRangeCalls.length`), 0);
+assert.match(await evaluate(`document.querySelector('[data-activity-id="abc12345"] .activity-state').textContent`), /incomplete terminal identity/i);
+console.log('PASS incomplete terminal identity fails closed before reading output');
+
+await evaluate(`(async () => {
+  const {activityCacheStats} = await import('/activity.js');
+  window.activityCacheStats = activityCacheStats;
+  for (let index = 0; index < 25; index += 1) {
+    const terminal = {
+      id: index.toString(16).padStart(8, '0'), sessionName: 'cao-cache-' + index,
+      session_incarnation_id: 'cache-' + index, provider: 'kimi_cli', worktree: '/workspace', status: 'completed',
+    };
+    window.activityRender([terminal]);
+    window.activityRender([]);
+  }
+})()`);
+state = await evaluate(`({cards: document.querySelectorAll('.activity-card').length, cache: window.activityCacheStats()})`);
+assert.ok(state.cards <= 20, JSON.stringify(state));
+assert.ok(state.cache.identities <= 20, JSON.stringify(state));
+assert.ok(state.cache.characters <= 1000000, JSON.stringify(state));
+console.log('PASS activity DOM, identities, and retained characters have global bounds');
+
+await evaluate(`(() => {
+  window.activityIdentity = {id: 'abc12345', sessionName: 'cao-demo', session_incarnation_id: 'follow-final', provider: 'kimi_cli', worktree: '/workspace', status: 'processing'};
+  window.activityChunks = [window.activityEncode('scroll-line\\n'.repeat(100))];
+  window.activityRender([window.activityIdentity]);
+  window.activityOpen('abc12345');
+})()`);
+await waitFor(`document.querySelector('[data-activity-id="abc12345"] pre')?.textContent.endsWith('scroll-line\\n')`, 'scrollable live output');
+await evaluate(`(() => {
   const pane = document.querySelector('[data-activity-id="abc12345"] pre');
   pane.scrollTop = 0;
   pane.dispatchEvent(new Event('scroll'));
@@ -608,7 +665,7 @@ await evaluate(`(() => {
     createdAt: '2026-12-09T12:00:00Z', updatedAt: '2026-12-09T12:00:00Z',
     events: [
       {at: '2026-12-09T12:00:00Z', status: 'accepted', stage: 'initiated', kind: 'submission'},
-      {at: '2026-12-09T12:00:01Z', status, stage, kind: 'transition'},
+      {at: '2026-12-09T12:00:01Z', status, stage, kind: 'transition', evidenceRef: 'runId:' + 'b'.repeat(64)},
     ],
   });
   window.fetch = (input, options = {}) => {
@@ -682,6 +739,7 @@ await send('Input.dispatchKeyEvent', {type: 'keyUp', key: ' ', code: 'Space', wi
 assert.equal(await evaluate(`document.querySelector('#lifecycle-jobs .lifecycle-job details').open`), true);
 assert.match(await evaluate(`document.querySelector('#lifecycle-jobs .lifecycle-job details').textContent`), /submission/);
 assert.match(await evaluate(`document.querySelector('#lifecycle-jobs .lifecycle-job details').textContent`), /transition/);
+assert.match(await evaluate(`document.querySelector('#lifecycle-jobs .lifecycle-job details').textContent`), /runId:bbbb/);
 assert.doesNotMatch(await evaluate(`document.querySelector('#lifecycle-jobs .lifecycle-job details').textContent`), /Reviewed exact evidence/);
 await evaluate(`(async () => {
   window.e2eJobs[0] = {
