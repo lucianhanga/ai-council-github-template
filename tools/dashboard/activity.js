@@ -160,7 +160,7 @@ async function poll(details) {
   try {
     const current = await readTerminal(terminalId);
     let state = currentRequest(details, key, generation);
-    if (!state) return;
+    if (!state || state.output.paused || document.hidden || byId('activity-view').hidden || !details.open) return;
     if (identity(current) !== key) {
       state.output.error = 'Terminal identity changed; output was not appended.';
       updateCard(details, state.terminal);

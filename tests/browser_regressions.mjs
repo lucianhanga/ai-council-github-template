@@ -485,11 +485,25 @@ await evaluate(`(() => {
 await waitFor(`document.querySelector('[data-activity-id="abc12345"] pre')?.textContent.includes('Hello 🚀')`, 'first live output chunk');
 assert.match(await evaluate(`document.querySelector('[data-activity-id="abc12345"] .activity-state').textContent`), /processing/i);
 assert.match(await evaluate(`document.getElementById('activity-view').textContent`), /not token counts/i);
-await evaluate(`document.querySelector('[data-activity-id="abc12345"] .activity-pause').click()`);
+await evaluate(`(() => {
+  window.activityHold = 'terminal';
+  window.activityRangeCallsBeforePause = window.activityRangeCalls.length;
+  window.activityOpen('abc12345');
+})()`);
+await waitFor(`typeof window.activityReleaseTerminal === 'function'`, 'delayed terminal read before pause');
+await evaluate(`(() => {
+  document.querySelector('[data-activity-id="abc12345"] .activity-pause').click();
+  window.activityReleaseTerminal();
+})()`);
 assert.equal(await evaluate(`document.querySelector('[data-activity-id="abc12345"] .activity-pause').getAttribute('aria-pressed')`), 'true');
-await sleep(1100);
+await sleep(400);
 assert.equal(await evaluate(`document.querySelector('[data-activity-id="abc12345"] pre').textContent.includes('next')`), false);
-await evaluate(`document.querySelector('[data-activity-id="abc12345"] .activity-pause').click()`);
+assert.equal(await evaluate(`window.activityRangeCalls.length`), await evaluate(`window.activityRangeCallsBeforePause`));
+await evaluate(`(() => {
+  window.activityHold = '';
+  window.activityReleaseTerminal = null;
+  document.querySelector('[data-activity-id="abc12345"] .activity-pause').click();
+})()`);
 await waitFor(`document.querySelector('[data-activity-id="abc12345"] pre')?.textContent.includes('next')`, 'resume catches up output');
 assert.equal(await evaluate(`document.querySelectorAll('[data-activity-id="abc12345"] img').length`), 0);
 for (const selector of ['.activity-pause', '.activity-follow', 'pre']) {
