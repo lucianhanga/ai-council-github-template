@@ -13,6 +13,7 @@ import shlex
 import stat
 import subprocess
 import sys
+import threading
 import time
 import urllib.parse
 import uuid
@@ -27,6 +28,7 @@ from tools.council_planning import (
 from tools.council_github import atomic_write
 from tools.council_runs import http_terminal_transport, link_run, read_current_terminal
 from tools.council_review import (
+    MAX_INPUT_BYTES as MAX_REVIEW_INPUT_BYTES,
     assign_reviewer, load_review, load_reviews, record_reviewer, resolve_review, start_review, synthesize_review,
 )
 from tools.council_workflow import (
@@ -99,7 +101,8 @@ def validate_state(state):
         if not isinstance(state[field], dict) or len(state[field]) > 20:
             raise BootstrapError('Bootstrap state maps are invalid')
         for key, value in state[field].items():
-            if not isinstance(key, str) or len(key) > 100 or not isinstance(value, str) or len(value) > 256:
+            key_limit = 256 if field == 'artifacts' else 100
+            if not isinstance(key, str) or len(key) > key_limit or not isinstance(value, str) or len(value) > 256:
                 raise BootstrapError('Bootstrap state identity is invalid')
     if not isinstance(state['providerRuns'], dict) or len(state['providerRuns']) > 20:
         raise BootstrapError('Bootstrap provider identities are invalid')
@@ -208,7 +211,7 @@ def default_result_reader(terminal_id):
 
 def run_provider(root, role, session, worktree, prompt, runner=None, terminal_lister=None,
                  terminal_reader=None, result_reader=None, poll_interval=2, maximum_polls=300, resume=False,
-                 identity_recorder=None):
+                 identity_recorder=None, read_result=True, allow_resume_send=True):
     if role not in PROVIDERS:
         raise BootstrapError('Provider role is invalid')
     bounded(session, 'Session name', 100)
@@ -222,7 +225,7 @@ def run_provider(root, role, session, worktree, prompt, runner=None, terminal_li
             current = read_current_terminal(terminal_id, http_terminal_transport, cao_url=os.environ.get('CAO_API_URL', 'http://127.0.0.1:9889'))
             current['worktree'] = current.get('worktree') or current.get('working_directory') or worktree
             return current
-    if role in ('claude', 'codex'):
+    if role in ('claude', 'codex') and read_result:
         result_reader = result_reader or default_result_reader
     expected_session = session if session.startswith('cao-') else f'cao-{session}'
     def validate_current(current):
@@ -265,6 +268,8 @@ def run_provider(root, role, session, worktree, prompt, runner=None, terminal_li
             previous_output_generation = previous.get('output_generation')
             dispatch_observed = previous.get('status') == 'processing'
             if not dispatch_observed:
+                if not allow_resume_send:
+                    raise BootstrapError('Original provider turn is not processing; refusing to resend the prompt')
                 runner(['cao', 'session', 'send', expected_session, '--terminal', terminal_id, prompt, '--async'])
         else:
             arguments = [
@@ -305,7 +310,7 @@ def run_provider(root, role, session, worktree, prompt, runner=None, terminal_li
         raise BootstrapError('Provider reported a failed result')
     result = {'terminalId': terminal_id, 'session': expected_session,
               'incarnation': current.get('session_incarnation_id'), 'output': ''}
-    if result_reader is not None:
+    if result_reader is not None and read_result:
         try:
             payload = result_reader(terminal_id)
         except BootstrapError as error:
@@ -470,7 +475,7 @@ def link_provider_result(root, result, provider, worktree):
     )
 
 
-def ensure_review_worktree(root, name, baseline):
+def ensure_review_worktree(root, name, baseline, allow_provider_artifacts=False):
     worktree = safe_path(root, f'.cao/worktrees/{name}')
     branch = f'bootstrap/{name}'
     if worktree.exists():
@@ -478,8 +483,12 @@ def ensure_review_worktree(root, name, baseline):
             raise BootstrapError(f'{name} worktree does not match the exact review baseline')
     else:
         git(root, 'worktree', 'add', '-b', branch, str(worktree), baseline)
-    if git(worktree, 'status', '--porcelain'):
-        raise BootstrapError(f'{name} worktree has uncommitted changes')
+    status = git(worktree, 'status', '--porcelain', '--untracked-files=all')
+    if status:
+        lines = status.splitlines()
+        allowed = re.compile(rf'\?\? \.ai/council/runtime/review-provider-input/[a-f0-9]{{64}}/{name}\.json')
+        if not allow_provider_artifacts or any(not allowed.fullmatch(line) for line in lines):
+            raise BootstrapError(f'{name} worktree has uncommitted changes')
     return worktree
 
 
@@ -498,12 +507,26 @@ def provider_identity_recorder(root, state, role):
     return record
 
 
-def stable_artifact_digest(root, path):
-    root = pathlib.Path(root).resolve()
-    path = pathlib.Path(path)
+def locked_provider_identity_recorder(root, role, lock):
+    def record(identity):
+        with lock:
+            state = load_state(root)
+            state['providerRuns'][role] = identity
+            state['sessions'][role] = identity['session']
+            write_state(root, state)
+    return record
+
+
+def stable_artifact_bytes(root, path, maximum=1024 * 1024):
+    root_input = pathlib.Path(os.path.abspath(root))
+    path = pathlib.Path(os.path.abspath(path)) if pathlib.Path(path).is_absolute() else root_input / pathlib.Path(path)
+    root = root_input.resolve()
+    try:
+        parts = path.relative_to(root_input).parts
+    except ValueError:
+        parts = path.relative_to(root).parts
     directory = os.open(root, os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0))
     try:
-        parts = path.relative_to(root).parts
         if not parts:
             raise BootstrapError('Artifact path is invalid')
         for part in parts[:-1]:
@@ -519,21 +542,41 @@ def stable_artifact_digest(root, path):
         )
         with os.fdopen(descriptor, 'rb', closefd=True) as source:
             before = os.fstat(descriptor)
-            if not stat.S_ISREG(before.st_mode) or before.st_size > 1024 * 1024:
+            if not stat.S_ISREG(before.st_mode) or before.st_size > maximum:
                 raise BootstrapError('Artifact is not a bounded regular file')
-            content = source.read(1024 * 1024 + 1)
+            content = source.read(maximum + 1)
             after = os.fstat(descriptor)
             current = os.stat(parts[-1], dir_fd=directory, follow_symlinks=False)
         fields = ('st_dev', 'st_ino', 'st_size', 'st_mtime_ns', 'st_ctime_ns')
-        if len(content) > 1024 * 1024 or any(getattr(before, field) != getattr(after, field) for field in fields):
+        if len(content) > maximum or any(getattr(before, field) != getattr(after, field) for field in fields):
             raise BootstrapError('Artifact changed while it was being read')
         if not stat.S_ISREG(current.st_mode) or any(getattr(after, field) != getattr(current, field) for field in fields):
             raise BootstrapError('Artifact path changed while it was being read')
-        return hashlib.sha256(content).hexdigest()
+        return content, hashlib.sha256(content).hexdigest()
     except OSError as error:
         raise BootstrapError('Artifact is unavailable or is not a bounded regular file') from error
     finally:
         os.close(directory)
+
+
+def stable_artifact_digest(root, path):
+    return stable_artifact_bytes(root, path)[1]
+
+
+def reviewer_artifact_paths(root, review_id, role):
+    if not isinstance(review_id, str) or not re.fullmatch(r'[a-f0-9]{64}', review_id) or role not in ('claude', 'codex'):
+        raise BootstrapError('Reviewer artifact identity is invalid')
+    source = f'.cao/worktrees/{role}/.ai/council/runtime/review-provider-input/{review_id}/{role}.json'
+    canonical = f'.ai/council/runtime/review-input/{review_id}/{role}.json'
+    return safe_path(root, source), safe_path(root, canonical), source, canonical
+
+
+def stage_reviewer_artifact(root, review_id, role):
+    source_path, canonical_path, source, canonical = reviewer_artifact_paths(root, review_id, role)
+    content, digest = stable_artifact_bytes(root, source_path, maximum=MAX_REVIEW_INPUT_BYTES)
+    canonical_path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+    atomic_write(canonical_path, content)
+    return {'source': source, 'input': canonical, 'digest': digest}
 
 
 def adopt_late_artifact(root, state, role, relative, path, provider_options, allow_late, worktree=None):
@@ -595,6 +638,41 @@ def recorded_provider_result(state, role):
     }
 
 
+def reviewer_original_run(root, state, role, worktree, provider_options, statuses):
+    existing_session = state['sessions'].get(role)
+    if not existing_session:
+        raise BootstrapError('Reviewer original session is unavailable')
+    terminal_lister = provider_options.get('terminal_lister') or read_session_terminals
+    terminals = terminal_lister(existing_session)
+    if not isinstance(terminals, list) or len(terminals) != 1 or not isinstance(terminals[0], dict):
+        raise BootstrapError('Reviewer original session is unavailable or ambiguous')
+    terminal_id = terminals[0].get('id')
+    if not isinstance(terminal_id, str) or not re.fullmatch(r'[a-f0-9]{8}', terminal_id):
+        raise BootstrapError('Reviewer original terminal identity is invalid')
+    terminal_reader = provider_options.get('terminal_reader') or (lambda identity: read_current_terminal(
+        identity, http_terminal_transport, cao_url=os.environ.get('CAO_API_URL', 'http://127.0.0.1:9889'),
+    ))
+    working_directory_reader = provider_options.get('working_directory_reader') or default_working_directory_reader
+    current = terminal_reader(terminal_id)
+    working = working_directory_reader(terminal_id)
+    recorded = state['providerRuns'].get(role)
+    session_name = current.get('sessionName') or current.get('session_name') if isinstance(current, dict) else None
+    incarnation = current.get('session_incarnation_id') if isinstance(current, dict) else None
+    if (
+        not isinstance(recorded, dict) or not isinstance(current, dict)
+        or current.get('id') != terminal_id or current.get('provider') != PROVIDERS[role][1]
+        or current.get('status') not in statuses or session_name != existing_session
+        or not isinstance(incarnation, str) or not incarnation.strip()
+        or not isinstance(working, dict) or not isinstance(working.get('working_directory'), str)
+        or pathlib.Path(working['working_directory']).resolve() != pathlib.Path(worktree).resolve()
+        or recorded.get('terminalId') != terminal_id or recorded.get('session') != session_name
+        or recorded.get('incarnation') != incarnation or recorded.get('provider') != current.get('provider')
+        or pathlib.Path(recorded.get('worktree', '')).resolve() != pathlib.Path(worktree).resolve()
+    ):
+        raise BootstrapError('Reviewer original run identity or working directory does not match')
+    return recorded_provider_result(state, role), current
+
+
 def generate_artifact(root, state, role, session, relative, prompt, provider_options, allow_late=False):
     path = safe_path(root, relative)
     if adopt_late_artifact(root, state, role, relative, path, provider_options, allow_late):
@@ -625,7 +703,7 @@ def generate_artifact(root, state, role, session, relative, prompt, provider_opt
 
 
 def run_inception(root, name=None, description=None, runner=None, terminal_lister=None,
-                  terminal_reader=None, result_reader=None, reconcile=False):
+                  terminal_reader=None, result_reader=None, reconcile=False, working_directory_reader=None):
     root = pathlib.Path(root).resolve()
     if bootstrap_path(root).exists():
         state = load_state(root)
@@ -715,28 +793,49 @@ def run_inception(root, name=None, description=None, runner=None, terminal_liste
     review = load_review(root, state['reviewId'])
     if review['artifactHash'] != artifact_digest(blueprint):
         raise BootstrapError('Architecture changed after review started')
+    completed = []
+    failures = []
     pending = []
+    recovery_options = dict(provider_options, working_directory_reader=working_directory_reader)
     for role, provider in (('claude', 'claude_code'), ('codex', 'codex')):
         reviewer = next(item for item in review['reviewers'] if item['provider'] == provider)
         if reviewer['status'] != 'complete':
             resume = bool(state['sessions'].get(role))
             state['sessions'][role] = f'cao-bootstrap-{role}'
             write_state(root, state)
-            pending.append((role, provider, ensure_review_worktree(root, role, state['baseline']), resume))
+            worktree = ensure_review_worktree(root, role, state['baseline'], allow_provider_artifacts=True)
+            source_path = reviewer_artifact_paths(root, review['reviewId'], role)[0]
+            artifact_present = source_path.is_symlink() or source_path.exists()
+            if resume:
+                result, current = reviewer_original_run(
+                    root, state, role, worktree, recovery_options,
+                    ('processing', 'completed', 'idle', 'failed', 'error'),
+                )
+                if current['status'] in ('completed', 'idle') and artifact_present:
+                    completed.append((role, provider, worktree, result))
+                    continue
+                if current['status'] != 'processing':
+                    raise BootstrapError('Completed reviewer has no usable native artifact; refusing to resend the review')
+            elif artifact_present:
+                raise BootstrapError('Reviewer artifact already exists before the original review launch')
+            pending.append((role, provider, worktree, resume))
+    identity_lock = threading.Lock()
     def launch_reviewer(entry):
         role, provider, worktree, resume = entry
+        source_path, _, source, _ = reviewer_artifact_paths(root, review['reviewId'], role)
         prompt = (
             f"Independently review {worktree / 'docs/architecture/blueprint.md'} against the product vision. "
-            "Do not modify files. Return only JSON with status complete and findings. Each finding requires "
+            f"Write only findings JSON to {source_path}. Do not modify any other project or review files. "
+            "Use status complete and findings. Each finding requires "
             "a short kebab-case id, severity critical/high/medium/low/info, concrete evidence, and location "
             "docs/architecture/blueprint.md:LINE. Use an empty findings array if none. Do not approve or write code."
         )
         options = dict(provider_options)
-        options['result_reader'] = result_reader or default_result_reader
+        options['read_result'] = False
+        options['allow_resume_send'] = False
+        options['identity_recorder'] = locked_provider_identity_recorder(root, role, identity_lock)
         result = run_provider(root, role, f'bootstrap-{role}', str(worktree), prompt, resume=resume, **options)
         return role, provider, worktree, result
-    completed = []
-    failures = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
         futures = [executor.submit(launch_reviewer, entry) for entry in pending]
         for future in concurrent.futures.as_completed(futures):
@@ -744,16 +843,14 @@ def run_inception(root, name=None, description=None, runner=None, terminal_liste
                 completed.append(future.result())
             except (BootstrapError, OSError, ValueError) as error:
                 failures.append(error)
+    state = load_state(root)
     for role, provider, worktree, result in completed:
         try:
             record = link_provider_result(root, result, provider, worktree)
             assign_reviewer(root, review['reviewId'], provider, record['runId'])
-            findings = extract_json(result['output'])
-            relative = f'.ai/council/runtime/review-input/{role}.json'
-            path = safe_path(root, relative)
-            path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
-            atomic_write(path, json.dumps(findings, separators=(',', ':')).encode() + b'\n')
-            record_reviewer(root, review['reviewId'], provider, relative)
+            staged = stage_reviewer_artifact(root, review['reviewId'], role)
+            record_reviewer(root, review['reviewId'], provider, staged['input'], expected_digest=staged['digest'])
+            state['artifacts'][staged['source']] = staged['digest']
             state['sessions'][role] = result['session']
             state['runs'][role] = record['runId']
             write_state(root, state)
