@@ -10,6 +10,7 @@ import os
 import pathlib
 import re
 import shlex
+import stat
 import subprocess
 import sys
 import time
@@ -37,7 +38,7 @@ MAX_STATE_BYTES = 64 * 1024
 STAGES = ('discovery', 'architecture', 'review', 'synthesis', 'awaiting-approval', 'planning', 'complete')
 STATUSES = ('ready', 'running', 'waiting-approval', 'complete', 'failed', 'uncertain')
 STATE_FIELDS = {
-    'schema', 'name', 'description', 'stage', 'status', 'artifacts', 'sessions', 'runs',
+    'schema', 'name', 'description', 'stage', 'status', 'artifacts', 'sessions', 'runs', 'providerRuns',
     'baseline', 'worktree', 'reviewId', 'error', 'createdAt', 'updatedAt',
 }
 PROVIDERS = {
@@ -78,7 +79,7 @@ def new_state(name, description):
     return {
         'schema': 1, 'name': bounded(name, 'Application name', 100),
         'description': bounded(description, 'Application description', 4000),
-        'stage': 'discovery', 'status': 'ready', 'artifacts': {}, 'sessions': {}, 'runs': {},
+        'stage': 'discovery', 'status': 'ready', 'artifacts': {}, 'sessions': {}, 'runs': {}, 'providerRuns': {},
         'baseline': '', 'worktree': '', 'reviewId': None, 'error': None, 'createdAt': observed, 'updatedAt': observed,
     }
 
@@ -100,6 +101,18 @@ def validate_state(state):
         for key, value in state[field].items():
             if not isinstance(key, str) or len(key) > 100 or not isinstance(value, str) or len(value) > 256:
                 raise BootstrapError('Bootstrap state identity is invalid')
+    if not isinstance(state['providerRuns'], dict) or len(state['providerRuns']) > 20:
+        raise BootstrapError('Bootstrap provider identities are invalid')
+    for role, identity in state['providerRuns'].items():
+        if role not in PROVIDERS or not isinstance(identity, dict) or set(identity) != {'terminalId', 'session', 'incarnation', 'provider', 'worktree'}:
+            raise BootstrapError('Bootstrap provider identity is invalid')
+        if not isinstance(identity['terminalId'], str) or not re.fullmatch(r'[a-f0-9]{8}', identity['terminalId']):
+            raise BootstrapError('Bootstrap provider terminal is invalid')
+        for field in ('session', 'incarnation', 'provider', 'worktree'):
+            if not isinstance(identity[field], str) or not 1 <= len(identity[field]) <= 4096:
+                raise BootstrapError('Bootstrap provider identity is invalid')
+        if identity['provider'] != PROVIDERS[role][1] or not pathlib.Path(identity['worktree']).is_absolute():
+            raise BootstrapError('Bootstrap provider identity is invalid')
     if state['reviewId'] is not None and (not isinstance(state['reviewId'], str) or not re.fullmatch(r'[a-f0-9]{64}', state['reviewId'])):
         raise BootstrapError('Bootstrap review identity is invalid')
     if state['error'] is not None and (not isinstance(state['error'], str) or len(state['error']) > 500):
@@ -136,6 +149,7 @@ def load_state(root):
         if isinstance(state, dict) and state.get('schema') == 1:
             state.setdefault('baseline', '')
             state.setdefault('worktree', '')
+            state.setdefault('providerRuns', {})
         return validate_state(state)
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
         raise BootstrapError('Bootstrap state is unavailable or malformed') from error
@@ -193,7 +207,8 @@ def default_result_reader(terminal_id):
 
 
 def run_provider(root, role, session, worktree, prompt, runner=None, terminal_lister=None,
-                 terminal_reader=None, result_reader=None, poll_interval=2, maximum_polls=300, resume=False):
+                 terminal_reader=None, result_reader=None, poll_interval=2, maximum_polls=300, resume=False,
+                 identity_recorder=None):
     if role not in PROVIDERS:
         raise BootstrapError('Provider role is invalid')
     bounded(session, 'Session name', 100)
@@ -219,6 +234,22 @@ def run_provider(root, role, session, worktree, prompt, runner=None, terminal_li
             raise BootstrapError('Provider session or worktree does not match the request')
         if not isinstance(current.get('session_incarnation_id'), str) or not current['session_incarnation_id'].strip():
             raise BootstrapError('Provider session incarnation is unavailable')
+    observed_identity = None
+
+    def record_current(current):
+        nonlocal observed_identity
+        validate_current(current)
+        identity = {
+            'terminalId': terminal_id, 'session': expected_session,
+            'incarnation': current['session_incarnation_id'], 'provider': provider,
+            'worktree': str(pathlib.Path(current['worktree']).resolve()),
+        }
+        if observed_identity is not None and identity != observed_identity:
+            raise BootstrapError('Provider terminal identity changed during execution')
+        if observed_identity is None and identity_recorder is not None:
+            identity_recorder(identity)
+        observed_identity = identity
+
     dispatch_observed = not resume
     previous_output_generation = None
     try:
@@ -230,7 +261,7 @@ def run_provider(root, role, session, worktree, prompt, runner=None, terminal_li
             if not isinstance(terminal_id, str):
                 raise BootstrapError('Provider terminal identity is invalid')
             previous = terminal_reader(terminal_id)
-            validate_current(previous)
+            record_current(previous)
             previous_output_generation = previous.get('output_generation')
             dispatch_observed = previous.get('status') == 'processing'
             if not dispatch_observed:
@@ -254,6 +285,7 @@ def run_provider(root, role, session, worktree, prompt, runner=None, terminal_li
     current = None
     for attempt in range(maximum_polls):
         current = terminal_reader(terminal_id)
+        record_current(current)
         status = current.get('status')
         terminal = status in ('completed', 'idle', 'failed', 'error')
         if not dispatch_observed:
@@ -460,8 +492,111 @@ def ensure_review_worktree(root, name, baseline):
     return worktree
 
 
-def generate_artifact(root, state, role, session, relative, prompt, provider_options):
+def default_working_directory_reader(terminal_id):
+    payload = cao_request('GET', f'/terminals/{urllib.parse.quote(terminal_id, safe="")}/working-directory')
+    if not isinstance(payload, dict):
+        raise BootstrapError('Provider working directory is unavailable')
+    return payload
+
+
+def provider_identity_recorder(root, state, role):
+    def record(identity):
+        state['providerRuns'][role] = identity
+        state['sessions'][role] = identity['session']
+        write_state(root, state)
+    return record
+
+
+def stable_artifact_digest(root, path):
+    root = pathlib.Path(root).resolve()
+    path = pathlib.Path(path)
+    directory = os.open(root, os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0))
+    try:
+        parts = path.relative_to(root).parts
+        if not parts:
+            raise BootstrapError('Artifact path is invalid')
+        for part in parts[:-1]:
+            next_directory = os.open(
+                part, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_DIRECTORY', 0),
+                dir_fd=directory,
+            )
+            os.close(directory)
+            directory = next_directory
+        descriptor = os.open(
+            parts[-1], os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0),
+            dir_fd=directory,
+        )
+        with os.fdopen(descriptor, 'rb', closefd=True) as source:
+            before = os.fstat(descriptor)
+            if not stat.S_ISREG(before.st_mode) or before.st_size > 1024 * 1024:
+                raise BootstrapError('Artifact is not a bounded regular file')
+            content = source.read(1024 * 1024 + 1)
+            after = os.fstat(descriptor)
+            current = os.stat(parts[-1], dir_fd=directory, follow_symlinks=False)
+        fields = ('st_dev', 'st_ino', 'st_size', 'st_mtime_ns', 'st_ctime_ns')
+        if len(content) > 1024 * 1024 or any(getattr(before, field) != getattr(after, field) for field in fields):
+            raise BootstrapError('Artifact changed while it was being read')
+        if not stat.S_ISREG(current.st_mode) or any(getattr(after, field) != getattr(current, field) for field in fields):
+            raise BootstrapError('Artifact path changed while it was being read')
+        return hashlib.sha256(content).hexdigest()
+    except OSError as error:
+        raise BootstrapError('Artifact is unavailable or is not a bounded regular file') from error
+    finally:
+        os.close(directory)
+
+
+def adopt_late_artifact(root, state, role, relative, path, provider_options, allow_late):
+    expected = state['artifacts'].get(relative)
+    existing_session = state['sessions'].get(role)
+    if not allow_late or expected is not None or not existing_session:
+        return False
+    if not path.exists():
+        raise BootstrapError(f'{role} late artifact {relative} is missing')
+    terminal_lister = provider_options.get('terminal_lister') or read_session_terminals
+    terminal_reader = provider_options.get('terminal_reader') or (lambda identity: read_current_terminal(
+        identity, http_terminal_transport, cao_url=os.environ.get('CAO_API_URL', 'http://127.0.0.1:9889'),
+    ))
+    working_directory_reader = provider_options.get('working_directory_reader') or default_working_directory_reader
+    terminals = terminal_lister(existing_session)
+    if not isinstance(terminals, list) or len(terminals) != 1 or not isinstance(terminals[0], dict):
+        raise BootstrapError('Late artifact provider session is unavailable')
+    terminal_id = terminals[0].get('id')
+    if not isinstance(terminal_id, str) or not re.fullmatch(r'[a-f0-9]{8}', terminal_id):
+        raise BootstrapError('Late artifact terminal identity is invalid')
+    current = terminal_reader(terminal_id)
+    incarnation = current.get('session_incarnation_id')
+    session_name = current.get('sessionName') or current.get('session_name')
+    working = working_directory_reader(terminal_id)
+    recorded = state['providerRuns'].get(role)
+    if not isinstance(recorded, dict):
+        raise BootstrapError('Late artifact has no recorded original provider identity')
+    if (
+        current.get('id') != terminal_id
+        or current.get('provider') != PROVIDERS[role][1]
+        or current.get('status') not in ('completed', 'idle')
+        or session_name != existing_session
+        or not isinstance(incarnation, str) or not incarnation.strip()
+        or not isinstance(working, dict) or not isinstance(working.get('working_directory'), str)
+        or pathlib.Path(working['working_directory']).resolve() != pathlib.Path(root).resolve()
+        or recorded.get('terminalId') != terminal_id
+        or recorded.get('session') != session_name
+        or recorded.get('incarnation') != incarnation
+        or recorded.get('provider') != current.get('provider')
+        or pathlib.Path(recorded.get('worktree', '')).resolve() != pathlib.Path(root).resolve()
+    ):
+        raise BootstrapError('Late artifact provider identity or working directory does not match')
+    digest = stable_artifact_digest(root, path)
+    state['artifacts'][relative] = digest
+    state['status'] = 'running'
+    state['error'] = None
+    write_state(root, state)
+    return True
+
+
+def generate_artifact(root, state, role, session, relative, prompt, provider_options, allow_late=False):
     path = safe_path(root, relative)
+    if adopt_late_artifact(root, state, role, relative, path, provider_options, allow_late):
+        return path
     expected = state['artifacts'].get(relative)
     if path.exists() and expected == artifact_digest(path):
         return path
@@ -474,7 +609,10 @@ def generate_artifact(root, state, role, session, relative, prompt, provider_opt
         session = existing_session
     state['sessions'][role] = session if session.startswith('cao-') else f'cao-{session}'
     write_state(root, state)
-    result = run_provider(root, role, session, str(root), prompt, resume=bool(existing_session), **provider_options)
+    result = run_provider(
+        root, role, session, str(root), prompt, resume=bool(existing_session),
+        identity_recorder=provider_identity_recorder(root, state, role), **provider_options,
+    )
     if path.is_symlink() or not path.is_file() or path.stat().st_size > 1024 * 1024:
         raise BootstrapError(f'{role} did not produce a bounded {relative}')
     state['artifacts'][relative] = artifact_digest(path)
@@ -526,6 +664,7 @@ def run_inception(root, name=None, description=None, runner=None, terminal_liste
                 root, existing_review['reviewId'], runner=runner, terminal_lister=terminal_lister,
                 terminal_reader=terminal_reader, result_reader=result_reader,
             )
+    late_recovery = state['status'] in ('failed', 'uncertain')
     provider_options = {
         'runner': runner, 'terminal_lister': terminal_lister,
         'terminal_reader': terminal_reader, 'result_reader': result_reader,
@@ -541,7 +680,7 @@ def run_inception(root, name=None, description=None, runner=None, terminal_liste
         "accessibility/responsive behavior, non-goals, measurable acceptance criteria, and assumptions. "
         "Do not write application code or modify workflow state."
     )
-    generate_artifact(root, state, 'discovery', 'bootstrap-discovery', 'docs/product/vision.md', vision_prompt, provider_options)
+    generate_artifact(root, state, 'discovery', 'bootstrap-discovery', 'docs/product/vision.md', vision_prompt, provider_options, allow_late=late_recovery)
     set_workflow_stage(root, 'D1', 'in-progress', 'kimi', ['docs/product/vision.md'])
     state['stage'] = 'architecture'
     write_state(root, state)
@@ -551,7 +690,7 @@ def run_inception(root, name=None, description=None, runner=None, terminal_liste
         "walking-skeleton slices, and deterministic host/browser/Docker tests. Avoid dependencies and scope expansion. "
         f"Write only docs/architecture/blueprint.md under {root}. Do not write application code or approve the result."
     )
-    blueprint = generate_artifact(root, state, 'architecture', 'bootstrap-architecture', 'docs/architecture/blueprint.md', architecture_prompt, provider_options)
+    blueprint = generate_artifact(root, state, 'architecture', 'bootstrap-architecture', 'docs/architecture/blueprint.md', architecture_prompt, provider_options, allow_late=late_recovery)
     set_workflow_stage(root, 'D2', 'in-progress', 'council', ['docs/architecture/blueprint.md'])
     if not state['reviewId']:
         baseline_paths = ('docs/product/vision.md', 'docs/architecture/blueprint.md')

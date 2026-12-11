@@ -13,6 +13,13 @@ from unittest import mock
 from tools import council_review, council_runs
 
 
+def bind_discovery(state, root, terminal_id='abc12345', incarnation='inc-1'):
+    state['providerRuns']['discovery'] = {
+        'terminalId': terminal_id, 'session': 'cao-bootstrap-discovery',
+        'incarnation': incarnation, 'provider': 'kimi_cli', 'worktree': str(root.resolve()),
+    }
+
+
 class BootstrapStateTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -34,6 +41,261 @@ class BootstrapStateTests(unittest.TestCase):
         self.assertNotIn('description', public)
         self.assertNotIn('prompt', json.dumps(public))
         self.assertNotIn('rawOutput', json.dumps(public))
+
+    def test_late_artifact_is_adopted_without_provider_redispatch(self):
+        state = self.model.new_state('Post-it Wall', 'A local visual note wall')
+        state['status'] = 'failed'
+        state['sessions']['discovery'] = 'cao-bootstrap-discovery'
+        bind_discovery(state, self.root)
+        self.model.write_state(self.root, state)
+        artifact = self.root / 'docs/product/vision.md'
+        artifact.parent.mkdir(parents=True)
+        artifact.write_text('# Late but valid vision\n')
+        options = {
+            'terminal_lister': lambda session: [{'id': 'abc12345'}],
+            'terminal_reader': lambda terminal: {
+                'id': terminal, 'provider': 'kimi_cli', 'sessionName': 'cao-bootstrap-discovery',
+                'session_incarnation_id': 'inc-1', 'status': 'completed',
+            },
+            'working_directory_reader': lambda terminal: {'working_directory': str(self.root.resolve())},
+        }
+        with mock.patch.object(self.model, 'run_provider', side_effect=AssertionError('provider redispatched')):
+            try:
+                result = self.model.generate_artifact(
+                    self.root, state, 'discovery', 'bootstrap-discovery', 'docs/product/vision.md',
+                    'Do not resend', options, allow_late=True,
+                )
+            except TypeError as error:
+                self.fail(f'late adoption is not implemented: {error}')
+        self.assertEqual(result, artifact.resolve())
+        self.assertEqual(state['artifacts']['docs/product/vision.md'], self.model.artifact_digest(artifact))
+        self.assertEqual(self.model.load_state(self.root)['artifacts']['docs/product/vision.md'], self.model.artifact_digest(artifact))
+
+    def test_run_inception_adopts_late_artifact_and_does_not_redispatch_discovery(self):
+        state = self.model.new_state('Post-it Wall', 'A local visual note wall')
+        state['status'] = 'failed'
+        state['sessions']['discovery'] = 'cao-bootstrap-discovery'
+        bind_discovery(state, self.root)
+        self.model.write_state(self.root, state)
+        artifact = self.root / 'docs/product/vision.md'
+        artifact.parent.mkdir(parents=True)
+        artifact.write_text('# Late but valid vision\n')
+        current = {
+            'id': 'abc12345', 'provider': 'kimi_cli', 'sessionName': 'cao-bootstrap-discovery',
+            'session_incarnation_id': 'inc-1', 'status': 'completed',
+        }
+        calls = []
+        with mock.patch.object(self.model, 'default_working_directory_reader', return_value={'working_directory': str(self.root.resolve())}), \
+                mock.patch.object(self.model, 'run_provider', side_effect=self.model.BootstrapError('stop before architecture')) as provider:
+            with self.assertRaises(self.model.BootstrapError):
+                self.model.run_inception(
+                    self.root, terminal_lister=lambda session: [{'id': 'abc12345'}],
+                    terminal_reader=lambda terminal: current,
+                )
+            calls.append(provider.call_args.args[1])
+        self.assertEqual(calls, ['architecture'])
+        self.assertEqual(self.model.load_state(self.root)['artifacts']['docs/product/vision.md'], self.model.artifact_digest(artifact))
+
+    def test_late_artifact_rejects_changed_terminal_incarnation(self):
+        state = self.model.new_state('Post-it Wall', 'A local visual note wall')
+        state['status'] = 'failed'
+        state['sessions']['discovery'] = 'cao-bootstrap-discovery'
+        bind_discovery(state, self.root)
+        self.model.write_state(self.root, state)
+        artifact = self.root / 'docs/product/vision.md'
+        artifact.parent.mkdir(parents=True)
+        artifact.write_text('# Late vision\n')
+        options = {
+            'terminal_lister': lambda session: [{'id': 'abc12345'}],
+            'terminal_reader': lambda terminal: {
+                'id': terminal, 'provider': 'kimi_cli', 'sessionName': 'cao-bootstrap-discovery',
+                'session_incarnation_id': 'replacement-incarnation', 'status': 'completed',
+            },
+            'working_directory_reader': lambda terminal: {'working_directory': str(self.root.resolve())},
+        }
+        with mock.patch.object(self.model, 'run_provider') as provider:
+            with self.assertRaises((self.model.BootstrapError, ValueError)):
+                self.model.generate_artifact(
+                    self.root, state, 'discovery', 'bootstrap-discovery', 'docs/product/vision.md',
+                    'Do not resend', options, allow_late=True,
+                )
+        provider.assert_not_called()
+
+    def test_late_artifact_rejects_changed_terminal_id(self):
+        state = self.model.new_state('Post-it Wall', 'A local visual note wall')
+        state['status'] = 'failed'
+        state['sessions']['discovery'] = 'cao-bootstrap-discovery'
+        bind_discovery(state, self.root)
+        self.model.write_state(self.root, state)
+        artifact = self.root / 'docs/product/vision.md'
+        artifact.parent.mkdir(parents=True)
+        artifact.write_text('# Late vision\n')
+        options = {
+            'terminal_lister': lambda session: [{'id': 'def67890'}],
+            'terminal_reader': lambda terminal: {
+                'id': terminal, 'provider': 'kimi_cli', 'sessionName': 'cao-bootstrap-discovery',
+                'session_incarnation_id': 'inc-1', 'status': 'completed',
+            },
+            'working_directory_reader': lambda terminal: {'working_directory': str(self.root.resolve())},
+        }
+        with mock.patch.object(self.model, 'run_provider') as provider:
+            with self.assertRaises(self.model.BootstrapError):
+                self.model.generate_artifact(
+                    self.root, state, 'discovery', 'bootstrap-discovery', 'docs/product/vision.md',
+                    'Do not resend', options, allow_late=True,
+                )
+        provider.assert_not_called()
+        self.assertEqual(self.model.load_state(self.root)['artifacts'], {})
+
+    def test_late_artifact_rejects_legacy_unbound_identity(self):
+        state = self.model.new_state('Post-it Wall', 'A local visual note wall')
+        state['status'] = 'failed'
+        state['sessions']['discovery'] = 'cao-bootstrap-discovery'
+        state['providerRuns'] = {}
+        self.model.write_state(self.root, state)
+        artifact = self.root / 'docs/product/vision.md'
+        artifact.parent.mkdir(parents=True)
+        artifact.write_text('# Late vision\n')
+        options = {
+            'terminal_lister': lambda session: [{'id': 'abc12345'}],
+            'terminal_reader': lambda terminal: {
+                'id': terminal, 'provider': 'kimi_cli', 'sessionName': 'cao-bootstrap-discovery',
+                'session_incarnation_id': 'inc-1', 'status': 'completed',
+            },
+            'working_directory_reader': lambda terminal: {'working_directory': str(self.root.resolve())},
+        }
+        with self.assertRaises(self.model.BootstrapError):
+            self.model.generate_artifact(
+                self.root, state, 'discovery', 'bootstrap-discovery', 'docs/product/vision.md',
+                'Do not resend', options, allow_late=True,
+            )
+        self.assertEqual(self.model.load_state(self.root)['artifacts'], {})
+
+    def test_late_artifact_rejects_regular_file_to_symlink_replacement(self):
+        for replacement_kind in ('symlink', 'regular-file'):
+            with self.subTest(replacement_kind=replacement_kind):
+                root = self.root / replacement_kind
+                root.mkdir()
+                state = self.model.new_state('Post-it Wall', 'A local visual note wall')
+                state['status'] = 'failed'
+                state['sessions']['discovery'] = 'cao-bootstrap-discovery'
+                bind_discovery(state, root)
+                self.model.write_state(root, state)
+                artifact = root / 'docs/product/vision.md'
+                artifact.parent.mkdir(parents=True)
+                artifact.write_text('# Original vision\n')
+                replacement = root / 'replacement.md'
+                replacement.write_text('# Replacement vision\n')
+                options = {
+                    'terminal_lister': lambda session: [{'id': 'abc12345'}],
+                    'terminal_reader': lambda terminal: {
+                        'id': terminal, 'provider': 'kimi_cli', 'sessionName': 'cao-bootstrap-discovery',
+                        'session_incarnation_id': 'inc-1', 'status': 'completed',
+                    },
+                    'working_directory_reader': lambda terminal: {'working_directory': str(root.resolve())},
+                }
+                original_fstat = os.fstat
+                replaced = False
+
+                def replace_after_open(descriptor):
+                    nonlocal replaced
+                    info = original_fstat(descriptor)
+                    if not replaced and info.st_ino == artifact.stat().st_ino:
+                        replaced = True
+                        if replacement_kind == 'symlink':
+                            artifact.unlink()
+                            artifact.symlink_to(replacement)
+                        else:
+                            replacement.replace(artifact)
+                    return info
+
+                with mock.patch.object(self.model.os, 'fstat', side_effect=replace_after_open):
+                    with self.assertRaises(self.model.BootstrapError):
+                        self.model.generate_artifact(
+                            root, state, 'discovery', 'bootstrap-discovery', 'docs/product/vision.md',
+                            'Do not resend', options, allow_late=True,
+                        )
+                self.assertTrue(replaced)
+                self.assertEqual(self.model.load_state(root)['artifacts'], {})
+
+    def test_terminal_identity_is_recorded_before_provider_polling(self):
+        recorded = []
+        current = {
+            'id': 'abc12345', 'provider': 'kimi_cli', 'sessionName': 'cao-bootstrap-session',
+            'session_incarnation_id': 'inc-1', 'status': 'completed', 'worktree': str(self.root.resolve()),
+        }
+        self.model.run_provider(
+            self.root, 'discovery', 'bootstrap-session', str(self.root), 'Prompt',
+            runner=lambda arguments: None, terminal_lister=lambda session: [{'id': 'abc12345'}],
+            terminal_reader=lambda terminal: current,
+            identity_recorder=lambda identity: recorded.append(identity), poll_interval=0,
+        )
+        self.assertEqual(recorded[0]['terminalId'], 'abc12345')
+        self.assertEqual(recorded[0]['incarnation'], 'inc-1')
+        self.assertEqual(recorded[0]['session'], 'cao-bootstrap-session')
+
+    def test_late_artifact_rejects_unverified_evidence_without_provider_calls(self):
+        for case in ('missing', 'symlink', 'oversize', 'provider', 'session', 'incarnation', 'working-directory', 'processing'):
+            with self.subTest(case=case):
+                root = pathlib.Path(self.tmp.name) / case
+                root.mkdir(parents=True)
+                state = self.model.new_state('Post-it Wall', 'A local visual note wall')
+                state['status'] = 'failed'
+                state['sessions']['discovery'] = 'cao-bootstrap-discovery'
+                bind_discovery(state, root)
+                self.model.write_state(root, state)
+                artifact = root / 'docs/product/vision.md'
+                artifact.parent.mkdir(parents=True)
+                if case != 'missing':
+                    artifact.write_text('x' * (1024 * 1024 + 1) if case == 'oversize' else '# Vision\n')
+                if case == 'symlink':
+                    target = root / 'target.md'
+                    target.write_text('# Target\n')
+                    artifact.unlink()
+                    artifact.symlink_to(target)
+                current = {
+                    'id': 'abc12345', 'provider': 'kimi_cli', 'sessionName': 'cao-bootstrap-discovery',
+                    'session_incarnation_id': 'inc-1', 'status': 'completed',
+                }
+                working = str(root.resolve())
+                if case == 'provider':
+                    current['provider'] = 'codex'
+                elif case == 'session':
+                    current['sessionName'] = 'other-session'
+                elif case == 'incarnation':
+                    current['session_incarnation_id'] = ''
+                elif case == 'processing':
+                    current['status'] = 'processing'
+                elif case == 'working-directory':
+                    working = str(root.parent)
+                options = {
+                    'terminal_lister': lambda session: [{'id': 'abc12345'}],
+                    'terminal_reader': lambda terminal: current,
+                    'working_directory_reader': lambda terminal: {'working_directory': working},
+                }
+                with mock.patch.object(self.model, 'run_provider', side_effect=AssertionError('provider called')) as provider:
+                    with self.assertRaises((self.model.BootstrapError, ValueError)):
+                        self.model.generate_artifact(
+                            root, state, 'discovery', 'bootstrap-discovery', 'docs/product/vision.md',
+                            'Do not resend', options, allow_late=True,
+                        )
+                provider.assert_not_called()
+                self.assertEqual(self.model.load_state(root)['artifacts'], {})
+
+    def test_late_artifact_does_not_replace_existing_hash(self):
+        state = self.model.new_state('Post-it Wall', 'A local visual note wall')
+        artifact = self.root / 'docs/product/vision.md'
+        artifact.parent.mkdir(parents=True)
+        artifact.write_text('# Original\n')
+        state['artifacts']['docs/product/vision.md'] = self.model.artifact_digest(artifact)
+        artifact.write_text('# Changed\n')
+        with mock.patch.object(self.model, 'run_provider') as provider:
+            with self.assertRaises(self.model.BootstrapError):
+                self.model.generate_artifact(
+                    self.root, state, 'discovery', 'bootstrap-discovery', 'docs/product/vision.md',
+                    'Do not resend', {}, allow_late=True,
+                )
+        provider.assert_not_called()
 
     def test_state_rejects_oversize_or_unknown_content_without_writing(self):
         for value in ('', 'x' * 101, None):

@@ -5,6 +5,7 @@ import { renderPlan } from '/planning.js';
 import { renderHistory } from '/history.js';
 import { renderStatistics } from '/statistics.js';
 import { initLifecycle, renderLifecycleJobs, renderNext, renderNextError, renderHostControls } from '/lifecycle.js';
+import { initActivity, openActivityTerminal, renderActivity, setActivityError } from '/activity.js';
 
 const state = {
   actionToken: '',
@@ -443,12 +444,14 @@ async function refresh() {
       }
     }
     state.currentTerminals = nextTerminals;
+    renderActivity([...nextTerminals.values()]);
     state.caoFresh = true;
     byId('empty-state').hidden = seen.size > 0;
     if (state.runsModel) renderAgents(state.runsModel, [...state.currentTerminals.values()], state.caoFresh);
     setConnection(`Updated ${new Date().toLocaleTimeString()}`);
   } catch (error) {
     state.caoFresh = false;
+    setActivityError('CAO is unavailable; cached activity is historical and incomplete.');
     if (state.runsModel) renderAgents(state.runsModel, [...state.currentTerminals.values()], state.caoFresh);
     if (error.name !== 'AbortError') setConnection('CAO is unavailable. Retrying…', true);
   } finally {
@@ -668,7 +671,7 @@ async function refreshLifecycle() {
 
 function syncView() {
   const requested = window.location.hash.slice(1).split('?')[0];
-  if (['workflow', 'plan', 'progress', 'history', 'backlog', 'agents', 'review', 'statistics'].includes(requested)) state.view = requested;
+  if (['workflow', 'plan', 'progress', 'history', 'backlog', 'agents', 'activity', 'review', 'statistics'].includes(requested)) state.view = requested;
   setDashboardView(state.view);
   if (state.deliveryModel) renderDelivery(state.deliveryModel);
   if (state.runsModel) renderAgents(state.runsModel, [...state.currentTerminals.values()], state.caoFresh);
@@ -680,6 +683,10 @@ function syncView() {
   if (state.historyModel) applyHistoryModel(state.historyModel);
   if (state.statisticsModel) renderStatistics(state.statisticsModel);
   if (state.bootstrapModel) renderBootstrap(state.bootstrapModel);
+  if (state.view === 'activity' && window.location.hash.includes('?')) {
+    const query = new URLSearchParams(window.location.hash.slice(window.location.hash.indexOf('?') + 1));
+    if (query.get('terminal')) openActivityTerminal(query.get('terminal'));
+  }
 }
 
 async function start() {
@@ -688,6 +695,7 @@ async function start() {
   const config = await fetchJSON('/api/dashboard/config');
   state.actionToken = config.actionToken;
   initLifecycle(() => state.actionToken);
+  initActivity();
   await Promise.all([refresh(), refreshDelivery(), refreshAgents(), refreshReviews(), refreshPlan(), refreshHistory(), refreshStatistics(), refreshBootstrap(), refreshLifecycle()]);
   state.timer = window.setInterval(refresh, 3000);
   state.deliveryTimer = window.setInterval(refreshDelivery, 3000);

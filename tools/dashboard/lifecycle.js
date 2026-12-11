@@ -8,6 +8,7 @@ let submitting = false;
 let prCheckInFlight = false;
 let prCheckGeneration = 0;
 const pendingHostJobs = new Map();
+const jobCards = new Map();
 
 function byId(id) {
   return document.getElementById(id);
@@ -348,20 +349,56 @@ export function renderLifecycleJobs(model) {
   jobsSignature = signature;
   const jobs = [...currentModel.jobs].sort((left, right) => right.updatedAt.localeCompare(left.updatedAt)).slice(0, 5);
   const container = byId('lifecycle-jobs');
-  if (!jobs.length) {
-    container.replaceChildren();
-    return currentModel;
-  }
-  container.replaceChildren(...jobs.map((job) => {
-    const card = document.createElement('article');
-    card.className = 'issue-card lifecycle-job';
-    const title = document.createElement('h4');
-    title.textContent = `${job.type} · ${job.status}`;
-    const details = document.createElement('p');
-    details.textContent = `Stage: ${job.stage}${job.error ? ` · Diagnostic: ${job.error}` : ''}`;
-    card.append(title, details);
+  const focused = document.activeElement;
+  const restoreFocus = container.contains(focused);
+  const cards = jobs.map((job) => {
+    let card = jobCards.get(job.jobId);
+    if (!card) {
+      card = document.createElement('article');
+      card.className = 'issue-card lifecycle-job';
+      const title = document.createElement('h4');
+      const details = document.createElement('p');
+      const history = document.createElement('details');
+      history.className = 'lifecycle-event-history';
+      const summary = document.createElement('summary');
+      const list = document.createElement('ol');
+      history.append(summary, list);
+      card.append(title, details, history);
+      jobCards.set(job.jobId, card);
+    }
+    const title = card.querySelector('h4');
+    const titleText = `${job.type} · ${job.status}`;
+    if (title.textContent !== titleText) title.textContent = titleText;
+    const details = card.querySelector('p');
+    const detailsText = `Stage: ${job.stage}${job.error ? ` · Diagnostic: ${job.error}` : ''}`;
+    if (details.textContent !== detailsText) details.textContent = detailsText;
+    const history = card.querySelector('details');
+    const summary = history.querySelector('summary');
+    const summaryText = `Event history (${job.events?.length || 0})`;
+    if (summary.textContent !== summaryText) summary.textContent = summaryText;
+    const list = history.querySelector('ol');
+    list.replaceChildren();
+    for (const event of job.events || []) {
+      const item = document.createElement('li');
+      item.textContent = `${event.at} · ${event.kind} · ${event.status} · ${event.stage}`;
+      list.append(item);
+    }
+    if (!job.events?.length) {
+      const item = document.createElement('li');
+      item.textContent = 'No event history recorded for this job.';
+      list.append(item);
+    }
     return card;
-  }));
+  });
+  for (const [jobId] of jobCards) {
+    if (!jobs.some((job) => job.jobId === jobId)) jobCards.delete(jobId);
+  }
+  cards.forEach((card, index) => {
+    const current = container.children[index];
+    if (current !== card) container.insertBefore(card, current || null);
+  });
+  while (container.children.length > cards.length) container.lastElementChild.remove();
+  if (restoreFocus && focused.isConnected && document.activeElement !== focused) focused.focus({preventScroll: true});
   return currentModel;
 }
 

@@ -72,6 +72,10 @@ class UpstreamHandler(BaseHTTPRequestHandler):
             body = b'{"output":"done","mode":"last"}'
         elif self.path == '/terminals/abc12345/output?mode=full':
             body = b'{"output":"buffer","mode":"full"}'
+        elif self.path == '/terminals/abc12345/output/range-bytes?offset=0&length=5':
+            body = b'{"terminal_id":"abc12345","offset":0,"bytesRead":5,"dataBase64":"aGVsbG8="}'
+        elif self.path == '/terminals/abc12345/working-directory':
+            body = b'{"working_directory":"/workspace"}'
         elif self.path == '/agents/providers':
             body = b'[{"name":"kimi_cli","installed":true}]'
         else:
@@ -1344,6 +1348,36 @@ class DashboardTests(unittest.TestCase):
                 self.assertEqual(status, 400)
                 self.assertEqual(UpstreamHandler.get_paths, [])
 
+    def test_working_directory_proxy_is_exact_and_rejects_queries(self):
+        UpstreamHandler.get_paths = []
+        status, body = self.request('/api/terminals/abc12345/working-directory')
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), {'working_directory': '/workspace'})
+        self.assertEqual(UpstreamHandler.get_paths, ['/terminals/abc12345/working-directory'])
+        UpstreamHandler.get_paths = []
+        self.assertEqual(self.request('/api/terminals/abc12345/working-directory?token=secret')[0], 400)
+        self.assertEqual(UpstreamHandler.get_paths, [])
+
+    def test_output_range_proxy_is_exact_bounded_and_rejects_invalid_queries(self):
+        UpstreamHandler.get_paths = []
+        status, body = self.request('/api/terminals/abc12345/output/range?offset=0&length=5')
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)['dataBase64'], 'aGVsbG8=')
+        self.assertEqual(json.loads(body)['bytesRead'], 5)
+        self.assertEqual(UpstreamHandler.get_paths, ['/terminals/abc12345/output/range-bytes?offset=0&length=5'])
+        for path in (
+            '/api/terminals/abc12345/output/range?offset=-1&length=5',
+            '/api/terminals/abc12345/output/range?offset=0&length=0',
+            '/api/terminals/abc12345/output/range?offset=0&length=16385',
+            '/api/terminals/abc12345/output/range?offset=0&length=5&offset=1',
+            '/api/terminals/abc12345/output/range?offset=0&length=5&token=secret',
+            '/api/terminals/not-a-terminal/output/range?offset=0&length=5',
+        ):
+            with self.subTest(path=path):
+                UpstreamHandler.get_paths = []
+                self.assertEqual(self.request(path)[0], 404 if 'not-a-terminal' in path else 400)
+                self.assertEqual(UpstreamHandler.get_paths, [])
+
     def test_duplicate_dashboard_start_does_not_recover_live_jobs(self):
         from tools import council_jobs
         record = council_jobs.submit_job(self.workflow_root, 'bootstrap-run', {'name': 'Live'}, 'live-dashboard-0001')
@@ -1363,7 +1397,7 @@ class DashboardTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which('node'), 'Node.js is required for JavaScript syntax validation')
     def test_javascript_is_syntactically_valid(self):
-        for name in ('app.js', 'delivery.js', 'agents.js', 'review.js', 'planning.js', 'history.js', 'statistics.js', 'lifecycle.js'):
+        for name in ('app.js', 'delivery.js', 'agents.js', 'review.js', 'planning.js', 'history.js', 'statistics.js', 'lifecycle.js', 'activity.js'):
             with self.subTest(script=name):
                 script = pathlib.Path(__file__).resolve().parents[1] / 'tools' / 'dashboard' / name
                 result = subprocess.run(['node', '--check', str(script)], capture_output=True, text=True)
@@ -1434,6 +1468,7 @@ class DashboardTests(unittest.TestCase):
             'history': '#history',
             'backlog': '#backlog',
             'agents': '#agents',
+            'activity': '#activity',
             'review': '#review',
             'statistics': '#statistics',
         })
@@ -1445,6 +1480,7 @@ class DashboardTests(unittest.TestCase):
             'history-view': True,
             'backlog-view': True,
             'agents-view': True,
+            'activity-view': True,
             'review-view': True,
             'statistics-view': True,
         })

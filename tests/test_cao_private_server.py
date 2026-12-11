@@ -1,3 +1,4 @@
+import base64
 import logging
 import logging.config
 import os
@@ -97,6 +98,38 @@ class CAOPrivacyTests(unittest.TestCase):
                 self.assertNotIn(secret, output)
             self.assertIn('[REDACTED]', output)
             self.assertIn('sender_id=dashboard', output)
+
+    def test_output_range_bytes_preserve_exact_boundaries_and_identity(self):
+        reader = getattr(__import__('tools.cao_private_server', fromlist=['read_output_range_payload']), 'read_output_range_payload', None)
+        self.assertIsNotNone(reader, 'byte-exact output range support is missing')
+        with tempfile.TemporaryDirectory() as temporary:
+            log_dir = pathlib.Path(temporary)
+            content = ('a' * 16383 + 'é€🚀Z').encode('utf-8')
+            (log_dir / 'abc12345.log').write_bytes(content)
+            first = reader(log_dir, 'abc12345', 0, 16384)
+            self.assertEqual(first['offset'], 0)
+            self.assertEqual(first['bytesRead'], 16384)
+            self.assertEqual(base64.b64decode(first['dataBase64']), content[:16384])
+            second = reader(log_dir, 'abc12345', first['bytesRead'], 16384)
+            self.assertEqual(base64.b64decode(second['dataBase64']), content[16384:])
+            self.assertEqual(reader(log_dir, 'abc12345', len(content) + 100, 10)['bytesRead'], 0)
+            self.assertEqual(reader(log_dir, 'def67890', 0, 10)['bytesRead'], 0)
+
+    def test_output_range_bytes_reject_symlinks_and_invalid_ranges(self):
+        reader = getattr(__import__('tools.cao_private_server', fromlist=['read_output_range_payload']), 'read_output_range_payload', None)
+        self.assertIsNotNone(reader, 'byte-exact output range support is missing')
+        with tempfile.TemporaryDirectory() as temporary:
+            log_dir = pathlib.Path(temporary)
+            target = log_dir / 'target'
+            target.write_text('secret-free fixture')
+            (log_dir / 'abc12345.log').symlink_to(target)
+            for terminal_id, offset, length in (
+                ('abc12345', 0, 1), ('not-a-terminal', 0, 1),
+                ('abc12345', -1, 1), ('abc12345', 0, 0), ('abc12345', 0, 16385),
+            ):
+                with self.subTest(terminal_id=terminal_id, offset=offset, length=length):
+                    with self.assertRaises((OSError, ValueError)):
+                        reader(log_dir, terminal_id, offset, length)
 
     def test_startup_separates_tokens_and_secures_controlled_logs(self):
         with tempfile.TemporaryDirectory() as temporary:

@@ -123,6 +123,43 @@ class LifecycleJobTests(unittest.TestCase):
         self.model.recover_jobs(self.root)
         self.assertEqual(self.model.get_job(self.root, record['jobId'])['status'], 'waiting-approval')
 
+    def test_lifecycle_events_track_transitions_recovery_and_bounds(self):
+        record = self.model.submit_job(self.root, 'bootstrap-run', {'name': 'Post-it'}, 'events-0001')
+        self.assertEqual(record['events'][0]['kind'], 'submission')
+        self.model.transition_job(self.root, record['jobId'], 'running', 'discovery', lease=record.worker_lease)
+        self.model.recover_jobs(self.root, worker='dashboard')
+        recovered = self.model.submit_job(
+            self.root, 'bootstrap-run', {'name': 'Post-it'}, 'events-0001', recover_job_id=record['jobId'],
+        )
+        self.assertIn('restart', [event['kind'] for event in recovered['events']])
+        self.assertIn('recovery', [event['kind'] for event in recovered['events']])
+        current = self.model.transition_job(self.root, record['jobId'], 'running', 'synthesis', lease=recovered.worker_lease)
+        for _ in range(60):
+            current = self.model.transition_job(
+                self.root, record['jobId'], 'failed', 'failed', error='provider failed', lease=recovered.worker_lease,
+            )
+            current = self.model.transition_job(self.root, record['jobId'], 'running', 'retry', lease=recovered.worker_lease)
+        self.assertLessEqual(len(current['events']), 50)
+        self.assertEqual(current['events'][-1]['status'], 'running')
+        self.assertEqual(current['events'][-1]['stage'], 'retry')
+        self.assertNotIn('provider failed', json.dumps(current['events']))
+
+    def test_legacy_job_events_normalize_without_rewriting_store(self):
+        record = self.model.submit_job(self.root, 'bootstrap-run', {'name': 'Legacy'}, 'legacy-0001')
+        path = self.model.jobs_path(self.root)
+        payload = json.loads(path.read_text())
+        payload[0].pop('events', None)
+        path.write_text(json.dumps(payload))
+        before = path.read_bytes()
+        loaded = self.model.load_jobs(self.root)[0]
+        self.assertEqual(len(loaded['events']), 1)
+        self.assertEqual(loaded['events'][0]['kind'], 'observed')
+        self.assertEqual(path.read_bytes(), before)
+        payload[0]['events'] = [{'at': loaded['createdAt'], 'status': 'accepted', 'stage': 'initiated', 'kind': 'observed', 'prompt': 'forbidden'}]
+        path.write_text(json.dumps(payload))
+        with self.assertRaises(self.model.JobError):
+            self.model.load_jobs(self.root)
+
     def test_malformed_store_fails_closed_without_overwriting(self):
         path = self.model.jobs_path(self.root)
         path.parent.mkdir(parents=True)

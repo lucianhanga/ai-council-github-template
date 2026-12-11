@@ -15,7 +15,7 @@ AI Council is a reusable GitHub repository template for isolated, multi-provider
 | CAO | Provider-specific agent terminals, worktrees, status, output, and follow-up transport | CAO |
 | Docker Compose | Repository-specific CAO/dashboard services, network, read-only roots, and persistent service homes | Docker |
 | Workflow manifest | Visualization references for stages, handoffs, gates, and checks | `.ai/council/workflow.json` is a validated read model, not a second authority |
-| Dashboard | Accessible presentation, protected follow-up behavior, and guarded lifecycle initiation | Exact human approvals only; no provider/GitHub credential ownership or automatic approval |
+| Dashboard | Accessible presentation, bounded live agent activity, protected follow-up behavior, and guarded lifecycle initiation | Exact human approvals only; no provider/GitHub credential ownership, automatic approval, or persistent transcript store |
 | Updater | Non-destructive propagation of template-managed files | `tools/adopt.py` and its ignored hash manifest |
 
 ## Repository isolation
