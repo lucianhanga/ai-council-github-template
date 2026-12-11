@@ -15,6 +15,7 @@ from tools.council_workflow import safe_path
 
 MAX_STORE_BYTES = 1024 * 1024
 MAX_JOBS = 100
+MAX_EVENTS = 50
 ACTIVE_STATUSES = {'accepted', 'running', 'uncertain'}
 STATUSES = {'accepted', 'running', 'waiting-approval', 'completed', 'failed', 'uncertain'}
 TRANSITIONS = {
@@ -25,7 +26,9 @@ TRANSITIONS = {
     'failed': {'running'},
     'completed': set(),
 }
-JOB_FIELDS = {'schema', 'jobId', 'type', 'status', 'stage', 'evidence', 'requestEvidence', 'idempotencyKey', 'error', 'createdAt', 'updatedAt', 'worker', 'leaseHash', 'requestHash'}
+JOB_FIELDS = {'schema', 'jobId', 'type', 'status', 'stage', 'evidence', 'requestEvidence', 'idempotencyKey', 'error', 'createdAt', 'updatedAt', 'worker', 'leaseHash', 'requestHash', 'events'}
+EVENT_FIELDS = {'at', 'status', 'stage', 'kind'}
+EVENT_REFERENCE_FIELDS = ('runId', 'reviewId', 'session', 'revision', 'prNumber', 'number', 'headSha', 'head')
 WORKERS = {'dashboard', 'host'}
 SECRET_FIELDS = {'token', 'secret', 'credential', 'prompt', 'transcript', 'rawOutput', 'tokenPath'}
 IDEMPOTENCY = re.compile(r'[A-Za-z0-9._:-]{8,128}')
@@ -69,6 +72,50 @@ def validate_evidence(value):
     return value
 
 
+def validate_events(events):
+    if not isinstance(events, list) or not 1 <= len(events) <= MAX_EVENTS:
+        raise JobError('Job event history is invalid')
+    previous = None
+    for event in events:
+        if not isinstance(event, dict) or set(event) not in (EVENT_FIELDS, EVENT_FIELDS | {'evidenceRef'}):
+            raise JobError('Job event schema is invalid')
+        if not valid_time(event['at']) or event['status'] not in STATUSES or not re.fullmatch(r'[a-z-]{1,32}', event['kind']):
+            raise JobError('Job event identity or timestamp is invalid')
+        if not isinstance(event['stage'], str) or not 1 <= len(event['stage']) <= 100:
+            raise JobError('Job event stage is invalid')
+        if 'evidenceRef' in event:
+            reference = event['evidenceRef']
+            key, separator, value = reference.partition(':') if isinstance(reference, str) else ('', '', '')
+            if (not separator or key not in EVENT_REFERENCE_FIELDS or not 1 <= len(value) <= 512
+                    or any(ord(character) < 32 or ord(character) == 127 for character in value)):
+                raise JobError('Job event evidence reference is invalid')
+        current = datetime.datetime.fromisoformat(event['at'].replace('Z', '+00:00'))
+        if previous is not None and current < previous:
+            raise JobError('Job events are not chronological')
+        previous = current
+    return events
+
+
+def evidence_reference(evidence):
+    if not isinstance(evidence, dict):
+        return None
+    for key in EVENT_REFERENCE_FIELDS:
+        if key in evidence and isinstance(evidence[key], str) and evidence[key]:
+            return f'{key}:{evidence[key]}'
+    return None
+
+
+def append_event(record, kind, evidence=None):
+    observed = utc_now()
+    event = {'at': observed, 'status': record['status'], 'stage': record['stage'], 'kind': kind}
+    reference = evidence_reference(evidence) or evidence_reference(record.get('evidence'))
+    if reference is not None:
+        event['evidenceRef'] = reference
+    record['events'] = (record['events'] + [event])[-MAX_EVENTS:]
+    record['updatedAt'] = observed
+    return record
+
+
 def validate_job(record):
     if not isinstance(record, dict) or set(record) != JOB_FIELDS or record.get('schema') != 1:
         raise JobError('Job record schema is invalid')
@@ -95,6 +142,7 @@ def validate_job(record):
     validate_evidence(record['requestEvidence'])
     if record['requestHash'] != request_hash(record['type'], record['requestEvidence'], record['worker']):
         raise JobError('Job request evidence does not match its identity')
+    validate_events(record['events'])
     return record
 
 
@@ -113,7 +161,7 @@ def job_lock(root):
         os.close(descriptor)
 
 
-def load_jobs_unlocked(root):
+def load_jobs_unlocked(root, errors=None):
     path = jobs_path(root)
     if not path.exists():
         return []
@@ -130,18 +178,30 @@ def load_jobs_unlocked(root):
     if not isinstance(payload, list) or len(payload) > MAX_JOBS:
         raise JobError('Job store shape is invalid')
     normalized = []
-    for record in payload:
-        if isinstance(record, dict) and 'worker' not in record and 'leaseHash' not in record:
-            record = dict(
-                record,
-                worker='host' if str(record.get('type', '')).startswith('host-') else 'dashboard',
-                leaseHash='0' * 64,
-            )
-        if isinstance(record, dict) and 'requestEvidence' not in record:
-            record = dict(record, requestEvidence=dict(record['evidence']))
-        if isinstance(record, dict) and 'requestHash' not in record:
-            record = dict(record, requestHash=request_hash(record['type'], record['requestEvidence'], record['worker']))
-        normalized.append(validate_job(record))
+    for index, record in enumerate(payload):
+        try:
+            if isinstance(record, dict) and 'worker' not in record and 'leaseHash' not in record:
+                record = dict(
+                    record,
+                    worker='host' if str(record.get('type', '')).startswith('host-') else 'dashboard',
+                    leaseHash='0' * 64,
+                )
+            if isinstance(record, dict) and 'requestEvidence' not in record:
+                record = dict(record, requestEvidence=dict(record['evidence']))
+            if isinstance(record, dict) and 'requestHash' not in record:
+                record = dict(record, requestHash=request_hash(record['type'], record['requestEvidence'], record['worker']))
+            if isinstance(record, dict) and 'events' not in record:
+                record = dict(record, events=[{
+                    'at': record['updatedAt'], 'status': record['status'],
+                    'stage': record['stage'], 'kind': 'observed',
+                }])
+            normalized.append(validate_job(record))
+        except (JobError, KeyError, TypeError, ValueError) as error:
+            if errors is None:
+                if isinstance(error, JobError):
+                    raise
+                raise JobError('Job record is invalid') from error
+            errors.append({'index': index, 'error': 'Invalid lifecycle job record'})
     return normalized
 
 
@@ -149,6 +209,14 @@ def load_jobs(root):
     root = pathlib.Path(root).resolve()
     with job_lock(root):
         return load_jobs_unlocked(root)
+
+
+def load_jobs_for_read(root):
+    root = pathlib.Path(root).resolve()
+    errors = []
+    with job_lock(root):
+        records = load_jobs_unlocked(root, errors)
+    return records, errors
 
 
 def get_job(root, job_id):
@@ -215,7 +283,11 @@ def submit_job(root, job_type, evidence, idempotency_key, worker='dashboard', re
             'worker': worker,
             'leaseHash': lease_hash(lease),
             'requestHash': request_hash(job_type, evidence, worker),
+            'events': [{'at': observed, 'status': 'accepted', 'stage': 'initiated', 'kind': 'submission'}],
         }
+        reference = evidence_reference(evidence)
+        if reference is not None:
+            record['events'][0]['evidenceRef'] = reference
         validate_job(record)
         if len(records) >= MAX_JOBS:
             records.sort(key=lambda item: (item['status'] != 'completed', item['updatedAt']))
@@ -232,7 +304,7 @@ def recover_job_unlocked(root, job_id):
             if record['status'] != 'uncertain':
                 raise JobError('Only an uncertain lifecycle job can be recovered')
             lease = uuid.uuid4().hex
-            updated = dict(record, status='accepted', error=None, leaseHash=lease_hash(lease), updatedAt=utc_now())
+            updated = append_event(dict(record, status='accepted', error=None, leaseHash=lease_hash(lease)), 'recovery')
             validate_job(updated)
             records[index] = updated
             write_jobs_unlocked(root, records)
@@ -274,7 +346,7 @@ def transition_job(root, job_id, status, stage=None, evidence_patch=None, error=
             if evidence_patch is not None:
                 updated['evidence'] = dict(record['evidence'], **evidence_patch)
             updated['error'] = error
-            updated['updatedAt'] = utc_now()
+            updated = append_event(updated, 'transition', evidence_patch)
             validate_job(updated)
             records[index] = updated
             write_jobs_unlocked(root, records)
@@ -291,7 +363,7 @@ def recover_jobs(root, worker='dashboard'):
         changed = False
         for index, record in enumerate(records):
             if record['worker'] == worker and record['status'] in ('accepted', 'running'):
-                updated = dict(record, status='uncertain', error='Dashboard restarted before job completion', updatedAt=utc_now())
+                updated = append_event(dict(record, status='uncertain', error='Worker restarted before job completion'), 'restart')
                 validate_job(updated)
                 records[index] = updated
                 changed = True

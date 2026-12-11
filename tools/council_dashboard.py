@@ -33,7 +33,7 @@ from tools.council_planning import (
 from tools.council_bootstrap import BootstrapError, load_state as load_bootstrap_state, public_state as public_bootstrap_state
 from tools.council_automation import AutomationError, matching_runs, select_next
 from tools.council_lifecycle import submit_automation, submit_bootstrap
-from tools.council_jobs import JobError, load_jobs, recover_jobs
+from tools.council_jobs import JobError, load_jobs_for_read, recover_jobs
 from tools.council_workflow import ManifestTooLargeError, load_manifest, safe_path, validate_manifest
 
 
@@ -139,7 +139,7 @@ class DashboardServer:
             def do_GET(self):
                 if not dashboard._valid_host(self):
                     return
-                if self.path in ('/', '/index.html', '/style.css', '/app.js', '/delivery.js', '/agents.js', '/review.js', '/planning.js', '/history.js', '/statistics.js', '/lifecycle.js'):
+                if self.path in ('/', '/index.html', '/style.css', '/app.js', '/delivery.js', '/agents.js', '/review.js', '/planning.js', '/history.js', '/statistics.js', '/lifecycle.js', '/activity.js'):
                     dashboard._serve_static(self)
                 elif self.path == '/api/workflow':
                     dashboard._serve_workflow(self)
@@ -466,8 +466,8 @@ class DashboardServer:
 
     def _serve_lifecycle_jobs(self, handler):
         try:
-            records = load_jobs(self.project_root)
-            payload = {'schema': 1, 'jobs': records}
+            records, errors = load_jobs_for_read(self.project_root)
+            payload = {'schema': 1, 'jobs': records, 'errors': errors}
             if len(json.dumps(payload).encode()) > MAX_UPSTREAM_BODY:
                 self._send_json(handler, 413, {'error': 'lifecycle response too large'})
                 return
@@ -717,14 +717,37 @@ class DashboardServer:
             return
         remainder = suffix[len(terminal_id):]
         base, separator, query = remainder.partition('?')
-        if base not in ('', '/output'):
+        if base not in ('', '/output', '/output/range', '/working-directory'):
             self._send_json(handler, 404, {'error': 'not found'})
+            return
+        if base == '/output/range':
+            try:
+                parameters = urllib.parse.parse_qsl(query, keep_blank_values=True, strict_parsing=True)
+                if len(parameters) != 2 or {key for key, _ in parameters} != {'offset', 'length'}:
+                    raise ValueError('offset and length are required')
+                values = dict(parameters)
+                if not values['offset'].isdigit() or not values['length'].isdigit():
+                    raise ValueError('offset and length must be integers')
+                offset = int(values['offset'])
+                length = int(values['length'])
+                if length < 1 or length > 16384:
+                    raise ValueError('length exceeds its bound')
+            except ValueError:
+                self._send_json(handler, 400, {'error': 'output range requires one nonnegative offset and length 1..16384'})
+                return
+            self._proxy(handler, 'GET', f'/terminals/{terminal_id}/output/range-bytes?offset={offset}&length={length}')
             return
         if not base:
             if separator:
                 self._send_json(handler, 400, {'error': 'terminal state accepts no query parameters'})
                 return
             self._proxy(handler, 'GET', f'/terminals/{terminal_id}')
+            return
+        if base == '/working-directory':
+            if separator:
+                self._send_json(handler, 400, {'error': 'working directory accepts no query parameters'})
+                return
+            self._proxy(handler, 'GET', f'/terminals/{terminal_id}/working-directory')
             return
         try:
             parameters = urllib.parse.parse_qsl(query, keep_blank_values=True, strict_parsing=True)

@@ -192,3 +192,8 @@ footer { color: var(--muted); padding: 2rem 0; font-size: 0.9rem; }
   summary { padding: 0.9rem; }
   .stage-body, .terminal-body { padding: 0 0.9rem 0.9rem; }
 }
+.activity-card { overflow-wrap: anywhere; }
+.activity-state { color: var(--muted); }
+.activity-output { max-block-size: 24rem; overflow: auto; padding: 1rem; background: var(--surface-2, #0b1220); white-space: pre-wrap; overflow-wrap: anywhere; }
+.activity-follow-label { display: inline-flex; align-items: center; gap: 0.5rem; margin-inline-start: 1rem; }
+@media (max-width: 600px) { .activity-follow-label { margin-inline-start: 0; margin-block-start: 0.75rem; } }

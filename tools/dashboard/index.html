@@ -19,6 +19,7 @@
       <a href="#history" data-view="history">History</a>
       <a href="#backlog" data-view="backlog">Backlog</a>
       <a href="#agents" data-view="agents">Agents</a>
+      <a href="#activity" data-view="activity">Activity</a>
       <a href="#review" data-view="review">Review</a>
       <a href="#statistics" data-view="statistics">Statistics</a>
     </nav>
@@ -326,6 +327,17 @@ python3 tools/council_runs.py link --terminal &lt;terminal-id&gt; --incarnation 
         <h3 id="run-errors-title">Record diagnostics</h3>
         <ul id="run-errors" class="error-list"></ul>
       </section>
+    </section>
+
+    <section id="activity-view" class="dashboard-view" aria-labelledby="activity-title" hidden>
+      <div class="section-heading">
+        <p class="eyebrow">LIVE PROVIDER ACTIVITY</p>
+        <h2 id="activity-title">Activity</h2>
+        <p>Incremental provider output, exact CAO identity, and lifecycle/communication state. Output chunks are not token counts or a guaranteed complete transcript.</p>
+      </div>
+      <p id="activity-status" class="status-line" role="status" aria-live="polite">No current agent activity loaded.</p>
+      <p id="activity-empty" class="empty-state">Start or resume work to see current provider activity. Historical output is unavailable when CAO no longer retains the exact terminal.</p>
+      <div id="activity-agents" class="run-list"></div>
     </section>
 
     <section id="review-view" class="dashboard-view" aria-labelledby="review-title" hidden>

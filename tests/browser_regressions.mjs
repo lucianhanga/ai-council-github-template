@@ -74,6 +74,8 @@ async function waitFor(expression, description = expression) {
     history: document.getElementById('history-status')?.textContent,
     historyErrors: document.getElementById('history-errors')?.textContent,
     historyTable: document.getElementById('history-table')?.textContent,
+    activityCards: [...document.querySelectorAll('.activity-card')].map((card) => ({identity: card.dataset.identity, text: card.textContent, paused: card.querySelector('.activity-pause')?.getAttribute('aria-pressed')})),
+    activityRangeCalls: window.activityRangeCalls,
   })`);
   throw new Error(`Timed out waiting for ${description}: ${JSON.stringify(diagnostic)}`);
 }
@@ -193,7 +195,7 @@ state = await evaluate(`({
   synthesis: document.querySelector('[data-review-current="true"] .review-synthesis')?.textContent,
   escalation: document.querySelector('[data-review-current="true"] .review-escalation')?.textContent,
 })`);
-assert.deepEqual(state.navigation, ['workflow', 'plan', 'progress', 'history', 'backlog', 'agents', 'review', 'statistics']);
+assert.deepEqual(state.navigation, ['workflow', 'plan', 'progress', 'history', 'backlog', 'agents', 'activity', 'review', 'statistics']);
 assert.match(state.status, /1 current/);
 assert.match(state.status, /1 historical/);
 assert.equal(state.current, 1);
@@ -434,6 +436,236 @@ assert.equal(await evaluate(`document.querySelector('#terminals .form-status').d
 assert.equal(await posts(), 2);
 console.log('PASS reconciliation gates retry until explicitly acknowledged');
 
+await evaluate(`(async () => {
+  window.activityOriginalFetch = window.fetch;
+  window.activityIdentity = {id: 'abc12345', sessionName: 'cao-demo', session_incarnation_id: 'inc-1', provider: 'kimi_cli', worktree: '/workspace', status: 'processing'};
+  window.activityBase64 = (bytes) => {
+    let binary = '';
+    for (const byte of bytes) binary += String.fromCharCode(byte);
+    return btoa(binary);
+  };
+  window.activityEncode = (text) => window.activityBase64(new TextEncoder().encode(text));
+  window.activityChunks = [window.activityEncode('Hello 🚀'), window.activityEncode('<img src=x onerror=alert(1)> next')];
+  window.activityRangeCalls = [];
+  window.activityHold = '';
+  window.fetch = (input, options = {}) => {
+    const path = String(input);
+    const {worktree, working_directory, ...requestedIdentity} = window.activityIdentity;
+    if (path === '/api/terminals/abc12345/working-directory') {
+      return Promise.resolve(new Response(JSON.stringify({working_directory: window.activityIdentity.worktree}), {status: 200}));
+    }
+    if (path === '/api/terminals/abc12345') {
+      const response = () => new Response(JSON.stringify(requestedIdentity), {status: 200});
+      if (window.activityHold === 'terminal') return new Promise((resolve) => { window.activityReleaseTerminal = () => resolve(response()); });
+      return Promise.resolve(response());
+    }
+    if (path.startsWith('/api/terminals/abc12345/output/range')) {
+      window.activityRangeCalls.push(path);
+      const data = window.activityChunks.shift() || '';
+      const offset = Number(new URLSearchParams(path.split('?')[1]).get('offset'));
+      const response = () => new Response(JSON.stringify({terminal_id: 'abc12345', offset, bytesRead: atob(data).length, size: offset + atob(data).length, dataBase64: data}), {status: 200});
+      if (window.activityOnRange) window.activityOnRange();
+      if (window.activityHold === 'range') return new Promise((resolve) => { window.activityReleaseRange = () => resolve(response()); });
+      return Promise.resolve(response());
+    }
+    return window.activityOriginalFetch(input, options);
+  };
+  const { renderActivity, openActivityTerminal } = await import('/activity.js');
+  window.activityRender = renderActivity;
+  window.activityOpen = openActivityTerminal;
+  renderActivity([window.activityIdentity]);
+})()`);
+await navigate('#activity');
+await evaluate(`(() => {
+  const details = document.querySelector('[data-activity-id="abc12345"]');
+  details.querySelector('summary').focus();
+  details.open = true;
+  details.dispatchEvent(new Event('toggle'));
+})()`);
+await waitFor(`document.querySelector('[data-activity-id="abc12345"] pre')?.textContent.includes('Hello 🚀')`, 'first live output chunk');
+assert.match(await evaluate(`document.querySelector('[data-activity-id="abc12345"] .activity-state').textContent`), /processing/i);
+assert.match(await evaluate(`document.getElementById('activity-view').textContent`), /not token counts/i);
+await evaluate(`(() => {
+  window.activityHold = 'terminal';
+  window.activityRangeCallsBeforePause = window.activityRangeCalls.length;
+  window.activityOpen('abc12345');
+})()`);
+await waitFor(`typeof window.activityReleaseTerminal === 'function'`, 'delayed terminal read before pause');
+await evaluate(`(() => {
+  document.querySelector('[data-activity-id="abc12345"] .activity-pause').click();
+  window.activityReleaseTerminal();
+})()`);
+assert.equal(await evaluate(`document.querySelector('[data-activity-id="abc12345"] .activity-pause').getAttribute('aria-pressed')`), 'true');
+await sleep(400);
+assert.equal(await evaluate(`document.querySelector('[data-activity-id="abc12345"] pre').textContent.includes('next')`), false);
+assert.equal(await evaluate(`window.activityRangeCalls.length`), await evaluate(`window.activityRangeCallsBeforePause`));
+await evaluate(`(() => {
+  window.activityHold = '';
+  window.activityReleaseTerminal = null;
+  document.querySelector('[data-activity-id="abc12345"] .activity-pause').click();
+})()`);
+await waitFor(`document.querySelector('[data-activity-id="abc12345"] pre')?.textContent.includes('next')`, 'resume catches up output');
+assert.equal(await evaluate(`document.querySelectorAll('[data-activity-id="abc12345"] img').length`), 0);
+for (const selector of ['.activity-pause', '.activity-follow', 'pre']) {
+  await evaluate(`(() => {
+    const card = document.querySelector('[data-activity-id="abc12345"]');
+    const control = card.querySelector(${JSON.stringify(selector)});
+    control.focus();
+    if (${JSON.stringify(selector)} === 'pre') {
+      const range = document.createRange();
+      range.setStart(control.firstChild, 0);
+      range.setEnd(control.firstChild, 5);
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+    }
+    window.activityRender([window.activityIdentity]);
+  })()`);
+  assert.equal(await evaluate(`document.activeElement === document.querySelector('[data-activity-id="abc12345"] ${selector}')`), true);
+  if (selector === 'pre') assert.equal(await evaluate(`window.getSelection().toString()`), 'Hello');
+}
+await evaluate(`window.activityChunks = [window.activityEncode(' appended')]`);
+await waitFor(`document.querySelector('[data-activity-id="abc12345"] pre')?.textContent.includes('appended')`, 'append during output selection');
+assert.equal(await evaluate(`window.getSelection().toString()`), 'Hello');
+assert.equal(await evaluate(`document.activeElement === document.querySelector('[data-activity-id="abc12345"] pre')`), true);
+console.log('PASS activity focus and selection survive unchanged and appended refreshes');
+
+await evaluate(`(() => {
+  window.activityHold = 'range';
+  window.activityChunks = [window.activityEncode('stale old incarnation')];
+  window.activityOpen('abc12345');
+})()`);
+await waitFor(`typeof window.activityReleaseRange === 'function'`, 'delayed old output response');
+await evaluate(`(() => {
+  window.activityIdentity = {...window.activityIdentity, session_incarnation_id: 'inc-2'};
+  window.activityChunks = [window.activityEncode('new incarnation')];
+  window.activityRender([window.activityIdentity]);
+  document.querySelector('[data-activity-id="abc12345"] .activity-pause').click();
+  window.activityReleaseRange();
+})()`);
+await sleep(300);
+state = await evaluate(`({text: document.querySelector('[data-activity-id="abc12345"] pre').textContent, identity: document.querySelector('[data-activity-id="abc12345"]').dataset.identity})`);
+assert.doesNotMatch(state.text, /stale old incarnation/);
+assert.match(state.identity, /inc-2/);
+await evaluate(`(() => {
+  window.activityHold = '';
+  window.activityReleaseRange = null;
+  document.querySelector('[data-activity-id="abc12345"] .activity-pause').click();
+})()`);
+await waitFor(`document.querySelector('[data-activity-id="abc12345"] pre')?.textContent === 'new incarnation'`, 'replacement resets live output');
+assert.doesNotMatch(await evaluate(`document.querySelector('[data-activity-id="abc12345"] pre').textContent`), /Hello/);
+console.log('PASS delayed old response cannot overwrite replacement');
+
+await evaluate(`(() => {
+  window.activityHold = 'terminal';
+  window.activityChunks = [window.activityEncode('stale unavailable output')];
+  window.activityOpen('abc12345');
+})()`);
+await waitFor(`typeof window.activityReleaseTerminal === 'function'`, 'delayed unavailable terminal response');
+await evaluate(`(() => {
+  window.activityRender([]);
+  window.activityReleaseTerminal();
+})()`);
+await sleep(300);
+state = await evaluate(`document.querySelector('[data-activity-id="abc12345"]').textContent`);
+assert.match(state, /unavailable/i);
+assert.doesNotMatch(state, /stale unavailable output/);
+await evaluate(`(() => { window.activityHold = ''; window.activityReleaseTerminal = null; })()`);
+console.log('PASS delayed response cannot clear unavailable state');
+
+for (const character of ['é', '€', '🚀']) {
+  await evaluate(`(() => {
+    const prefix = new TextEncoder().encode('a'.repeat(16383));
+    const suffix = new TextEncoder().encode(${JSON.stringify(character)} + 'Z');
+    const bytes = new Uint8Array(prefix.length + suffix.length);
+    bytes.set(prefix);
+    bytes.set(suffix, prefix.length);
+    window.activityIdentity = {...window.activityIdentity, session_incarnation_id: 'utf8-' + ${JSON.stringify(character)}};
+    window.activityChunks = [window.activityBase64(bytes.slice(0, 16384)), window.activityBase64(bytes.slice(16384))];
+    window.activityRangeCalls = [];
+    window.activityRender([window.activityIdentity]);
+    window.activityOpen('abc12345');
+  })()`);
+  await waitFor(`document.querySelector('[data-activity-id="abc12345"] pre')?.textContent.endsWith(${JSON.stringify(character + 'Z')})`, 'split UTF-8 character ' + character);
+  state = await evaluate(`({text: document.querySelector('[data-activity-id="abc12345"] pre').textContent, calls: window.activityRangeCalls})`);
+  assert.equal(state.text.includes('\uFFFD'), false);
+  assert.ok(state.calls.some((path) => path.includes('offset=16384')));
+  assert.ok(state.calls.every((path) => !path.includes('offset=16386')));
+}
+console.log('PASS split 2-, 3-, and 4-byte UTF-8 characters preserve exact cursors');
+
+await evaluate(`(() => {
+  window.activityIdentity = {...window.activityIdentity, sessionName: 'cao-demo', session_incarnation_id: 'race-old', provider: 'kimi_cli', worktree: '/workspace'};
+  window.activityChunks = [window.activityEncode('server-side replacement bytes')];
+  window.activityOnRange = () => {
+    window.activityIdentity = {...window.activityIdentity, session_incarnation_id: 'race-new'};
+  };
+  window.activityRender([window.activityIdentity]);
+  window.activityOpen('abc12345');
+})()`);
+await sleep(600);
+state = await evaluate(`document.querySelector('[data-activity-id="abc12345"]').textContent`);
+assert.doesNotMatch(state, /server-side replacement bytes/);
+assert.match(state, /identity changed|race-new/i);
+await evaluate(`(() => {
+  window.activityOnRange = null;
+  window.activityRender([window.activityIdentity]);
+})()`);
+console.log('PASS server identity is revalidated after every byte-range response');
+
+await evaluate(`(() => {
+  window.activityIdentity = {...window.activityIdentity, sessionName: '', session_incarnation_id: '', provider: '', worktree: '/workspace'};
+  window.activityChunks = [window.activityEncode('must not be read')];
+  window.activityRangeCalls = [];
+  window.activityRender([window.activityIdentity]);
+  window.activityOpen('abc12345');
+})()`);
+await sleep(400);
+assert.equal(await evaluate(`window.activityRangeCalls.length`), 0);
+assert.match(await evaluate(`document.querySelector('[data-activity-id="abc12345"] .activity-state').textContent`), /incomplete terminal identity/i);
+console.log('PASS incomplete terminal identity fails closed before reading output');
+
+await evaluate(`(async () => {
+  const {activityCacheStats} = await import('/activity.js');
+  window.activityCacheStats = activityCacheStats;
+  for (let index = 0; index < 25; index += 1) {
+    const terminal = {
+      id: index.toString(16).padStart(8, '0'), sessionName: 'cao-cache-' + index,
+      session_incarnation_id: 'cache-' + index, provider: 'kimi_cli', worktree: '/workspace', status: 'completed',
+    };
+    window.activityRender([terminal]);
+    window.activityRender([]);
+  }
+})()`);
+state = await evaluate(`({cards: document.querySelectorAll('.activity-card').length, cache: window.activityCacheStats()})`);
+assert.ok(state.cards <= 20, JSON.stringify(state));
+assert.ok(state.cache.identities <= 20, JSON.stringify(state));
+assert.ok(state.cache.characters <= 1000000, JSON.stringify(state));
+console.log('PASS activity DOM, identities, and retained characters have global bounds');
+
+await evaluate(`(() => {
+  window.activityIdentity = {id: 'abc12345', sessionName: 'cao-demo', session_incarnation_id: 'follow-final', provider: 'kimi_cli', worktree: '/workspace', status: 'processing'};
+  window.activityChunks = [window.activityEncode('scroll-line\\n'.repeat(100))];
+  window.activityRender([window.activityIdentity]);
+  window.activityOpen('abc12345');
+})()`);
+await waitFor(`document.querySelector('[data-activity-id="abc12345"] pre')?.textContent.endsWith('scroll-line\\n')`, 'scrollable live output');
+await evaluate(`(() => {
+  const pane = document.querySelector('[data-activity-id="abc12345"] pre');
+  pane.scrollTop = 0;
+  pane.dispatchEvent(new Event('scroll'));
+})()`);
+assert.equal(await evaluate(`document.querySelector('[data-activity-id="abc12345"] .activity-follow').checked`), false);
+await evaluate(`document.querySelector('[data-activity-id="abc12345"] .activity-follow').click()`);
+assert.equal(await evaluate(`document.querySelector('[data-activity-id="abc12345"] .activity-follow').checked`), true);
+assert.equal(await evaluate(`(() => { const pane = document.querySelector('[data-activity-id="abc12345"] pre'); return pane.scrollTop + pane.clientHeight >= pane.scrollHeight - 8; })()`), true);
+await send('Emulation.setDeviceMetricsOverride', {width: 375, height: 812, deviceScaleFactor: 1, mobile: true});
+assert.equal(await evaluate(`document.documentElement.scrollWidth <= window.innerWidth`), true);
+await send('Emulation.clearDeviceMetricsOverride');
+console.log('PASS live activity chunks, pause/resume, follow scrolling, identity replacement, and accessibility');
+await evaluate(`window.fetch = window.activityOriginalFetch`);
+await navigate('#workflow');
+
 await evaluate(`(() => {
   window.lifecycleOriginalFetch = window.fetch;
   window.e2eBootstrapModel = {schema: 1, stage: 'not-started', status: 'not-started', error: null, name: '', artifacts: {}, sessions: {}, runs: {}};
@@ -445,6 +677,10 @@ await evaluate(`(() => {
     evidence: {reviewId: 'a'.repeat(64), approver: 'human', rationale: 'Reviewed exact evidence'},
     idempotencyKey: 'run-0001', error: null,
     createdAt: '2026-12-09T12:00:00Z', updatedAt: '2026-12-09T12:00:00Z',
+    events: [
+      {at: '2026-12-09T12:00:00Z', status: 'accepted', stage: 'initiated', kind: 'submission'},
+      {at: '2026-12-09T12:00:01Z', status, stage, kind: 'transition', evidenceRef: 'runId:' + 'b'.repeat(64)},
+    ],
   });
   window.fetch = (input, options = {}) => {
     const path = String(input);
@@ -511,6 +747,27 @@ assert.equal(state.reviewId, 'a'.repeat(64));
 assert.equal(state.runFormHidden, true);
 assert.match(state.jobs, /completed/);
 console.log('PASS complete bootstrap UI lifecycle');
+await evaluate(`document.querySelector('#lifecycle-jobs .lifecycle-job details summary').focus()`);
+await send('Input.dispatchKeyEvent', {type: 'keyDown', key: ' ', code: 'Space', windowsVirtualKeyCode: 32, text: ' '});
+await send('Input.dispatchKeyEvent', {type: 'keyUp', key: ' ', code: 'Space', windowsVirtualKeyCode: 32});
+assert.equal(await evaluate(`document.querySelector('#lifecycle-jobs .lifecycle-job details').open`), true);
+assert.match(await evaluate(`document.querySelector('#lifecycle-jobs .lifecycle-job details').textContent`), /submission/);
+assert.match(await evaluate(`document.querySelector('#lifecycle-jobs .lifecycle-job details').textContent`), /transition/);
+assert.match(await evaluate(`document.querySelector('#lifecycle-jobs .lifecycle-job details').textContent`), /runId:bbbb/);
+assert.doesNotMatch(await evaluate(`document.querySelector('#lifecycle-jobs .lifecycle-job details').textContent`), /Reviewed exact evidence/);
+await evaluate(`(async () => {
+  window.e2eJobs[0] = {
+    ...window.e2eJobs[0],
+    updatedAt: '2026-12-09T12:00:02Z',
+    events: [...window.e2eJobs[0].events, {at: '2026-12-09T12:00:02Z', status: 'completed', stage: 'complete', kind: 'recovery'}],
+  };
+  const { renderLifecycleJobs } = await import('/lifecycle.js');
+  renderLifecycleJobs({schema: 1, jobs: window.e2eJobs});
+})()`);
+assert.equal(await evaluate(`document.querySelector('#lifecycle-jobs .lifecycle-job details').open`), true);
+assert.equal(await evaluate(`document.activeElement === document.querySelector('#lifecycle-jobs .lifecycle-job details summary')`), true);
+assert.match(await evaluate(`document.querySelector('#lifecycle-jobs .lifecycle-job details').textContent`), /recovery/);
+console.log('PASS accessible lifecycle event history preserves open focus during updates');
 await evaluate(`(async () => {
   const recovery = window.e2eJob('bootstrap-run', 'uncertain', 'synthesis');
   recovery.jobId = '2'.repeat(32);
@@ -616,7 +873,7 @@ state = await evaluate(`({
   createVisible: !document.getElementById('plan-create-form').hidden,
   empty: document.getElementById('plan-status').textContent,
 })`);
-assert.deepEqual(state.navigation, ['workflow', 'plan', 'progress', 'history', 'backlog', 'agents', 'review', 'statistics']);
+assert.deepEqual(state.navigation, ['workflow', 'plan', 'progress', 'history', 'backlog', 'agents', 'activity', 'review', 'statistics']);
 assert.equal(state.createVisible, true);
 assert.match(state.empty, /0 items/);
 

@@ -54,7 +54,7 @@ class UpstreamHandler(BaseHTTPRequestHandler):
         routes = {
             '/health': {'status': 'ok'},
             '/sessions': [{'id': 'session-1', 'name': 'demo'}],
-            '/sessions/demo/terminals': [{'id': 'abc12345', 'provider': 'kimi_cli'}],
+            '/sessions/demo/terminals': [{'id': 'abc12345', 'provider': 'kimi_cli', 'working_directory': '/workspace'}],
             '/terminals/abc12345': type(self).state,
             '/terminals/abc12345/output?mode=last': {
                 'output': type(self).state.get('output_text', 'done'),

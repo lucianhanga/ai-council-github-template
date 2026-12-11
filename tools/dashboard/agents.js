@@ -57,7 +57,9 @@ function runCard(run, terminals) {
   if (state === 'current') {
     const workflow = focusable(element('a', 'Open in Workflow'), `workflow:${run.runId}`);
     workflow.href = '#workflow';
-    card.append(workflow);
+    const activity = focusable(element('a', 'Open live activity'), `activity:${run.runId}`);
+    activity.href = `#activity?terminal=${encodeURIComponent(run.terminalId)}`;
+    card.append(workflow, activity);
   }
   return card;
 }
