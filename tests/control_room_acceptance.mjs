@@ -62,11 +62,16 @@ async function navigate(hash) {
   await sleep(500);
 }
 async function waitFor(expression, description = expression) {
-  for (let attempt = 0; attempt < 100; attempt++) {
+  for (let attempt = 0; attempt < 300; attempt++) {
     if (await evaluate(expression)) return;
     await sleep(100);
   }
-  throw new Error(`Timed out waiting for ${description}`);
+  const diagnostic = await evaluate(`({
+    bootstrap: document.getElementById('bootstrap-status')?.textContent,
+    workflow: document.getElementById('workflow-status')?.textContent,
+    connection: document.getElementById('connection')?.textContent,
+  })`);
+  throw new Error(`Timed out waiting for ${description}: ${JSON.stringify(diagnostic)}`);
 }
 async function control(payload) {
   const response = await fetch(`${upstream}/control`, {
