@@ -592,17 +592,17 @@ Do not reinstall packages or restart providers blindly.
 
 ### Integrated local acceptance
 
-`python3 -m unittest tests.test_e2e_acceptance -v` spawns a disposable repository and exercises real dashboard APIs and Chrome before and after updater/restart. It covers all eight views, runtime/project-owned/dirty-file preservation, explicit history retention, bounded exact-run observations, native publication preview, unauthorized/Origin-invalid actions, accessibility, hostile text, CAO outage/recovery, and unchanged human gates. The local run completed both tests without skips, including both Chrome passes. The separately opt-in `RUN_DOCUMENT_MANAGER_DOCKER=1` non-root upload/download/restart test also passed and cleaned its test resources.
+`python3 -m unittest tests.test_e2e_acceptance -v` spawns a disposable repository and exercises real dashboard APIs and Chrome before and after updater/restart. It covers all nine views, runtime/project-owned/dirty-file preservation, explicit history retention, bounded exact-run observations, native publication preview, unauthorized/Origin-invalid actions, accessibility, hostile text, CAO outage/recovery, and unchanged human gates. The local run completed both tests without skips, including both Chrome passes. The separately opt-in `RUN_DOCUMENT_MANAGER_DOCKER=1` non-root upload/download/restart test also passed and cleaned its test resources.
 
-These are local fake-external results: no provider login, credential, GitHub mutation, plan publication, or automatic approval is used. Real Kimi Post-it Wall synthesis remains open in #70, and live GitHub publication remains separately authorized; neither is claimed by the E2E suite.
+These are local fake-external results: no provider login, credential, GitHub mutation, plan publication, or automatic approval is used. Authenticated Post-it Wall synthesis and capability archival completed in #70; live GitHub publication remains separately authorized and is not claimed by the E2E suite.
 
 ## 16. Current GitHub follow-up items
 
-- Issue #2: strengthen updater invalid-argument tests with updater-invocation evidence.
-- Issue #3: add coverage for spaced saved template paths and remembered-source apply.
-- Epic #5 is the durable home for deferred improvements and CAO findings #27–#31.
-- Epic #14 tracks inception/delivery; M1 #15 is complete.
-- Epic #32 tracks the delivery control room; CR1 #33 is approved with host-run sync.
+- All previously tracked implementation topics through PR #98 are complete; new findings are linked under #5.
+- Epic #5 is the durable home for future deferred improvements.
+- Epics #14 and #32 are closed after all M1–M5 and CR1–CR4 increments completed.
+- Issue #70 completed authenticated Post-it Wall synthesis validation and capability archival.
+- Issues #85, #2/#3, #23/#44, and #87/#88 completed structured reviewer recovery, updater coverage, diagram ownership, lifecycle bounds, and Activity presentation.
 - Obsolete Cezar issues #4/#8 are removed from the active board; issue #10 completed the CAO replacement.
 
 ## 17. Source references
