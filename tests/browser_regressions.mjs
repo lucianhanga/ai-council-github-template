@@ -61,11 +61,18 @@ async function navigate(hash) {
   await sleep(700);
 }
 async function waitFor(expression, description = expression) {
-  for (let attempt = 0; attempt < 80; attempt++) {
+  for (let attempt = 0; attempt < 300; attempt++) {
     if (await evaluate(expression)) return;
     await sleep(100);
   }
   const diagnostic = await evaluate(`({
+    connection: document.getElementById('connection-status')?.textContent,
+    workflow: document.getElementById('workflow-status')?.textContent,
+    workflowNodes: document.querySelectorAll('#workflow-stages .workflow-node').length,
+    workflowCalls: window.e2eWorkflowCalls,
+    workflowFixture: window.e2eWorkflow,
+    agents: document.getElementById('agents-status')?.textContent,
+    bootstrap: document.getElementById('bootstrap-status')?.textContent,
     create: document.getElementById('plan-create-status')?.textContent,
     plan: document.getElementById('plan-status')?.textContent,
     initialized: document.getElementById('plan-create-form')?.dataset.initialized,
@@ -92,6 +99,7 @@ async function posts() {
 await send('Page.enable');
 await send('Runtime.enable');
 await navigate('#agents');
+await waitFor(`document.getElementById('agents-status').textContent.includes('1 current')`, 'initial current agent readiness');
 let state = await evaluate(`({status: document.getElementById('agents-status').textContent, text: document.getElementById('current-runs').textContent})`);
 assert.match(state.status, /1 current/);
 assert.match(state.text, /Latest response extracted by CAO; not a complete transcript\./);
@@ -546,7 +554,7 @@ await evaluate(`(() => {
   document.querySelector('[data-activity-id="abc12345"] .activity-pause').click();
   window.activityReleaseRange();
 })()`);
-await sleep(300);
+await waitFor(`document.querySelector('[data-activity-id="abc12345"]').dataset.identity.includes('inc-2')`, 'replacement identity rendered');
 state = await evaluate(`({text: document.querySelector('[data-activity-id="abc12345"] pre').textContent, identity: document.querySelector('[data-activity-id="abc12345"]').dataset.identity})`);
 assert.doesNotMatch(state.text, /stale old incarnation/);
 assert.match(state.identity, /inc-2/);
@@ -822,8 +830,10 @@ assert.equal(await evaluate(`document.documentElement.scrollWidth <= window.inne
 await send('Emulation.clearDeviceMetricsOverride');
 console.log('PASS bootstrap status card');
 
+await navigate('#workflow');
 await evaluate(`(() => {
   window.e2eOriginalFetch = window.fetch;
+  window.e2eWorkflowCalls = 0;
   window.e2eWorkflow = {
     stages: [
       {id: 'D0', kind: 'discovery', status: 'done', owner: 'human', artifacts: [], dependsOn: []},
@@ -831,11 +841,14 @@ await evaluate(`(() => {
     ],
     handoffs: [], gates: [], checks: [],
   };
-  window.fetch = (input, options) => String(input).includes('/api/workflow')
-    ? Promise.resolve(new Response(JSON.stringify(window.e2eWorkflow), {status: 200, headers: {'Content-Type': 'application/json'}}))
-    : window.e2eOriginalFetch(input, options);
+  window.fetch = (input, options) => {
+    if (String(input).includes('/api/workflow')) {
+      window.e2eWorkflowCalls += 1;
+      return Promise.resolve(new Response(JSON.stringify(window.e2eWorkflow), {status: 200, headers: {'Content-Type': 'application/json'}}));
+    }
+    return window.e2eOriginalFetch(input, options);
+  };
 })()`);
-await navigate('#workflow');
 await waitFor(`document.querySelectorAll('#workflow-stages .workflow-node').length === 2`, 'workflow polling fixtures');
 await evaluate(`(() => {
   const d0 = document.querySelector('[data-workflow-key="stage-D0"]');
