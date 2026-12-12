@@ -67,6 +67,58 @@ class UpdateCommandTests(unittest.TestCase):
         self.assertIn('PREVIEW', result.stdout)
         self.assertIn(str(self.project.resolve()), result.stdout)
 
+    def test_invalid_invocations_never_reach_updater(self):
+        template = pathlib.Path(self.tmp.name) / 'fake template with spaces'
+        updater = template / 'tools/adopt.py'
+        updater.parent.mkdir(parents=True)
+        sentinel = template / 'updater-invoked.json'
+        updater.write_text(
+            'import json, pathlib, sys\n'
+            f'pathlib.Path({str(sentinel)!r}).write_text(json.dumps(sys.argv[1:]))\n'
+            "print('APPLY' if '--apply' in sys.argv else 'PREVIEW')\n"
+        )
+        for args in (
+            (template, '--unknown'),
+            (template, '--apply', '--apply'),
+            (template, template),
+        ):
+            with self.subTest(args=args):
+                result = self.run_update(*args)
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertFalse(sentinel.exists(), 'invalid invocation reached the fake updater')
+                self.assertNotIn('PREVIEW', result.stdout + result.stderr)
+                self.assertNotIn('APPLY', result.stdout + result.stderr)
+
+    def test_spaced_template_source_is_remembered_for_preview_and_apply(self):
+        template = pathlib.Path(self.tmp.name) / 'template source with spaces'
+        shutil.copytree(
+            TEMPLATE, template,
+            ignore=shutil.ignore_patterns('.git', '.worktrees', '__pycache__', '.superpowers', 'runtime', 'node_modules'),
+        )
+        self.prepare_launcher_update()
+        applied = self.run_update(template, '--apply')
+        self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+        self.assertIn('APPLY', applied.stdout)
+        saved = json.loads(self.manifest.read_text())
+        self.assertEqual(saved['source'], str(template.resolve()))
+        self.assertIn('spaces', saved['source'])
+        def snapshot():
+            return {
+                str(path.relative_to(self.project)): path.read_bytes()
+                for path in self.project.rglob('*')
+                if path.is_file() and '.git' not in path.relative_to(self.project).parts
+            }
+        before_preview = snapshot()
+        preview = self.run_update(template)
+        self.assertEqual(preview.returncode, 0, preview.stdout + preview.stderr)
+        self.assertIn('PREVIEW', preview.stdout)
+        self.assertEqual(snapshot(), before_preview)
+        self.assertEqual(json.loads(self.manifest.read_text())['source'], str(template.resolve()))
+        remembered = self.run_update('--apply')
+        self.assertEqual(remembered.returncode, 0, remembered.stdout + remembered.stderr)
+        self.assertIn('APPLY', remembered.stdout)
+        self.assertEqual(json.loads(self.manifest.read_text())['source'], str(template.resolve()))
+
     def test_update_rejects_invalid_arguments(self):
         cases = (
             ('--unknown',),
