@@ -15,6 +15,15 @@ Last updated: 2026-12-12.
 - TD-2 [#28](https://github.com/lucianhanga/ai-council-github-template/issues/28) separates dashboard action and CAO admin credentials; TD-3 [#29](https://github.com/lucianhanga/ai-council-github-template/issues/29) redacts follow-up text/credentials and restricts controlled logs to 0600.
 - CR1 review minors are tracked in #41–#44 under the technical-debt epic and development project.
 
+## Next iteration: GitHub provisioning and delegated operations
+
+Epic [#102](https://github.com/lucianhanga/ai-council-github-template/issues/102) tracks the next major iteration: provision repositories and GitHub Projects, onboard a host-only GitHub App, manage approved issues/Projects/branches/commits/PRs, and add separately approved delegated merge controls.
+
+- Full proposed design: [GitHub provisioning design](superpowers/specs/2026-12-12-github-provisioning-design.md).
+- Execution roadmap and reboot handoff: [GitHub provisioning roadmap](superpowers/plans/2026-12-12-github-provisioning-roadmap.md).
+- Start with [#103](https://github.com/lucianhanga/ai-council-github-template/issues/103), the M0 security and permission contract; do not begin M1 product code first.
+- Continue through #104 → #105 → #106 → #107. M1–M3 keep supervised human merges; M4 requires an explicit policy change.
+
 ## Recommended order
 
 ### Roadmap and deferred implementation topics are complete
