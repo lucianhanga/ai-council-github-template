@@ -227,9 +227,19 @@ def get_job(root, job_id):
 
 
 def write_jobs_unlocked(root, records):
-    body = json.dumps(records, separators=(',', ':'), ensure_ascii=True).encode() + b'\n'
-    if len(body) > MAX_STORE_BYTES:
-        raise JobError('Job store exceeds its size bound')
+    def serialized():
+        return json.dumps(records, separators=(',', ':'), ensure_ascii=True).encode() + b'\n'
+    body = serialized()
+    while len(body) > MAX_STORE_BYTES:
+        candidates = sorted(
+            (record for record in records if len(record['events']) > 1),
+            key=lambda record: record['jobId'],
+        )
+        if not candidates:
+            raise JobError('Job store exceeds its size bound even without event history')
+        for record in candidates:
+            record['events'] = record['events'][1:]
+        body = serialized()
     path = jobs_path(root)
     path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
     path.parent.chmod(0o700)

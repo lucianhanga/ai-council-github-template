@@ -1,3 +1,4 @@
+import copy
 import importlib
 import json
 import pathlib
@@ -189,6 +190,49 @@ class LifecycleJobTests(unittest.TestCase):
         with self.assertRaises(self.model.JobError):
             self.model.submit_job(self.root, 'publish', {'revision': 'three'}, 'read-mutation-0003')
         self.assertEqual(path.read_bytes(), before)
+
+    def test_aggregate_event_history_prunes_deterministically_and_preserves_terminal_writes(self):
+        template = self.model.submit_job(self.root, 'publish', {'revision': 'x' * 512}, 'base-job-0001')
+        records = []
+        for index in range(self.model.MAX_JOBS):
+            record = copy.deepcopy(template)
+            record['jobId'] = f'{index:032x}'
+            record['idempotencyKey'] = f'job-{index:04d}'
+            record['leaseHash'] = self.model.lease_hash(f'lease-{index}')
+            record['requestHash'] = self.model.request_hash(record['type'], record['requestEvidence'], record['worker'])
+            events = []
+            for event_index in range(self.model.MAX_EVENTS):
+                events.append({
+                    'at': record['createdAt'], 'status': 'accepted', 'stage': 'initiated',
+                    'kind': 'latest' if event_index == self.model.MAX_EVENTS - 1 else 'observed',
+                    'evidenceRef': f"runId:{'y' * 512}",
+                })
+            record['events'] = events
+            self.model.validate_job(record)
+            records.append(record)
+        self.assertGreater(len(json.dumps(records).encode()), self.model.MAX_STORE_BYTES)
+        unpruned = copy.deepcopy(records)
+        self.model.write_jobs_unlocked(self.root, records)
+        path = self.model.jobs_path(self.root)
+        first_bytes = path.read_bytes()
+        self.model.write_jobs_unlocked(self.root, copy.deepcopy(unpruned))
+        self.assertEqual(path.read_bytes(), first_bytes)
+        self.assertLessEqual(path.stat().st_size, self.model.MAX_STORE_BYTES)
+        stored = self.model.load_jobs(self.root)
+        self.assertEqual(len(stored), self.model.MAX_JOBS)
+        self.assertTrue(all(1 <= len(record['events']) <= self.model.MAX_EVENTS for record in stored))
+        self.assertTrue(all(record['events'][-1]['kind'] == 'latest' for record in stored))
+        active_id = f'{self.model.MAX_JOBS - 1:032x}'
+        running = self.model.transition_job(
+            self.root, active_id, 'running', 'publication', lease=f'lease-{self.model.MAX_JOBS - 1}',
+        )
+        self.assertEqual(running['status'], 'running')
+        completed = self.model.transition_job(
+            self.root, active_id, 'completed', 'complete', lease=f'lease-{self.model.MAX_JOBS - 1}',
+        )
+        self.assertEqual(completed['status'], 'completed')
+        self.assertEqual(completed['events'][-1]['kind'], 'transition')
+        self.assertLessEqual(path.stat().st_size, self.model.MAX_STORE_BYTES)
 
     def test_malformed_store_fails_closed_without_overwriting(self):
         path = self.model.jobs_path(self.root)
