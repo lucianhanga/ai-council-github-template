@@ -1,6 +1,6 @@
 # Next steps
 
-Last updated: 2026-12-06.
+Last updated: 2026-12-12.
 
 ## Current position
 
@@ -17,15 +17,17 @@ Last updated: 2026-12-06.
 
 ## Recommended order
 
-### 1. M2 is integrated and archived
+### Roadmap and deferred implementation topics are complete
 
-PR #55 and the archive are complete. The provider-unavailable smoke is honest failure evidence, not a successful real review; rerun with authenticated providers when available.
+M1–M5 and CR1–CR4 are integrated and archived, epics #14/#32 are closed, and all previously deferred implementation topics through PR #98 are complete. There are no active OpenSpec changes.
 
-### 2. M3 is integrated and archived
+- Live agent observability merged in PR #89 and archived in PR #90.
+- Native structured reviewer JSON recovery for #85 merged in PR #92 and archived in PR #93.
+- The completed bootstrap, review-inspection, and UI-lifecycle changes archived in PR #94; #70 is closed.
+- Updater coverage #2/#3 merged in PR #95; architecture ownership #23/#44 merged in PR #96.
+- Lifecycle aggregate bounds #87 merged in PR #97; Activity presentation #88 merged in PR #98.
 
-PR #58 adds approved host-run publication with separate write credentials, stable-key reconciliation, native relationships, optional project insertion, and recoverable journals. PR #64 completes milestone editing, assignment, ordered publication, human-edit/recreated-identity conflicts, and schema-compatible recovery. Issue #17 is closed. A separately provisioned token is still required for a real write smoke; no live-write success is claimed. With M4 merged in PR #66 and archived, M5 thin launcher automation and recovery merged in PR #68 with a disposable provider-failure/recovery smoke; its capability is archived and #19 is closed.
-
-CR1 deferred minors #41–#44 remain separate, lower-priority improvements.
+New work should start with a focused linked issue under technical-debt epic #5 or a new approved capability proposal. External authenticated-provider availability, human architecture/plan approval, and live GitHub publication remain separate gates; no unavailable external success is implied.
 
 ## Later increments
 
@@ -34,7 +36,7 @@ CR1 deferred minors #41–#44 remain separate, lower-priority improvements.
 - CR4 exact-run statistics merged in PR #62 with health, censoring, observed parallelism, and accessible presentation; its accepted capability spec is archived.
 - M4 document upload/list/download merged in PR #66 with host, real-Chrome, non-root Docker, restart, and newly spawned disposable-repository acceptance. Its document-library capability is archived and #18 is complete.
 - Resumable one-command product bootstrap merged in [PR #71](https://github.com/lucianhanga/ai-council-github-template/pull/71) with automated provider inception/review/synthesis, exact evidence, human approval, and local planning. The real Post-it Wall recovery added explicit stale-session reconciliation and late-output adoption after rejected stored Kimi credentials and vanished-session metadata. One authenticated replacement completed synthesis without rerunning completed reviews or sending a second prompt; all 22 findings are referenced exactly once and the run awaits human architecture approval. Its capability archive completes #70; live GitHub publication remains separately authorized.
-- M1–M5 and CR1–CR4 are integrated and archived. Issue #37 merged in [PR #73](https://github.com/lucianhanga/ai-council-github-template/pull/73) with disposable cross-view E2E and explicit non-root Docker acceptance, including Chrome before/after updater/restart. Live Kimi synthesis stays in #70 and live GitHub publication remains separately authorized, so neither external success is claimed.
+- M1–M5 and CR1–CR4 are integrated and archived. Issue #37 merged in [PR #73](https://github.com/lucianhanga/ai-council-github-template/pull/73) with disposable cross-view E2E and explicit non-root Docker acceptance, including Chrome before/after updater/restart. Authenticated Post-it Wall synthesis and capability archive completed in #70; live GitHub publication remains separately authorized, so no unverified external success is claimed.
 - Dashboard polling corrections for #25 and #43 merged in [PR #75](https://github.com/lucianhanga/ai-council-github-template/pull/75) with real-Chrome cache/focus and live-region mutation evidence.
 - Workflow CLI change binding and deliberate optional-field clearing for #20/#24 merged in [PR #77](https://github.com/lucianhanga/ai-council-github-template/pull/77) with real-CLI preservation/clearing regressions.
 - Secondary rate-limit and malformed-configuration classification for #41/#42 merged in [PR #79](https://github.com/lucianhanga/ai-council-github-template/pull/79) with collector/API side-effect regressions.
