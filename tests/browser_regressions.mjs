@@ -476,6 +476,9 @@ await evaluate(`(async () => {
   renderActivity([window.activityIdentity]);
 })()`);
 await navigate('#activity');
+state = await evaluate(`({href: document.getElementById('activity-workflow-link').getAttribute('href'), text: document.getElementById('activity-workflow-link').textContent})`);
+assert.equal(state.href, '#workflow');
+assert.match(state.text, /lifecycle events and follow-up communication states/);
 await evaluate(`(() => {
   const details = document.querySelector('[data-activity-id="abc12345"]');
   details.querySelector('summary').focus();
