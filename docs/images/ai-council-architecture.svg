@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" role="img" aria-labelledby="title description">
   <title id="title">AI Council isolated repository architecture</title>
-  <desc id="description">Two project repositories each have an isolated Docker container, Claude, Codex and Kimi coding agents, a CAO dashboard, worktrees, and persistent project-owned state. A host-run read-only GitHub synchronization writes local delivery snapshots for Workflow, Progress and Backlog views. Tasks flow through isolated worktrees, OpenSpec decisions, review and quality gates, and pull requests.</desc>
+  <desc id="description">Two project repositories each have an isolated Docker container, Claude, Codex and Kimi coding agents, a CAO dashboard, worktrees, and persistent project-owned state. Host-run read-only GitHub synchronization writes local delivery snapshots for Progress and Backlog only. Workflow independently reads project-owned workflow.json, including manifest handoffs, while OpenSpec owns requirements and decisions. Tasks flow through isolated worktrees, review and quality gates, and pull requests.</desc>
   <defs>
     <linearGradient id="background" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0" stop-color="#101d2c"/>
@@ -55,7 +55,7 @@
     <g transform="translate(1230 62)">
       <rect width="298" height="100" rx="20" fill="#111d2b" stroke="#344659"/>
       <text x="24" y="39" class="value" font-weight="700">Host GitHub sync</text>
-      <text x="24" y="70" class="small">read-only → local runtime snapshot</text>
+      <text x="24" y="70" class="small">read-only → Progress/Backlog</text>
     </g>
 
     <!-- Project one -->
@@ -94,9 +94,9 @@
       </g>
 
       <rect x="32" y="414" width="314" height="42" rx="10" fill="none" stroke="#d4b678" stroke-dasharray="6 5"/>
-      <text x="50" y="442" class="small mono" fill="#e2c78e">runtime/github/ · 0600</text>
+      <text x="50" y="442" class="small mono" fill="#e2c78e">snapshots · Progress/Backlog</text>
       <rect x="360" y="414" width="328" height="42" rx="10" fill="none" stroke="#d4b678" stroke-dasharray="6 5"/>
-      <text x="378" y="442" class="small mono" fill="#e2c78e">workflow.json · project-owned</text>
+      <text x="378" y="442" class="small mono" fill="#e2c78e">workflow.json · handoffs/Workflow</text>
       <rect x="32" y="467" width="656" height="1" fill="#33485a"/>
     </g>
 
@@ -150,7 +150,7 @@
       <text x="0" y="28" class="flow-subtitle">human intent</text>
       <line x1="150" y1="-8" x2="240" y2="-8" stroke="#6d8499" marker-end="url(#arrow)"/>
       <text x="275" y="0" class="flow-title">OpenSpec</text>
-      <text x="275" y="28" class="flow-subtitle">proposal + handoffs</text>
+      <text x="275" y="28" class="flow-subtitle">requirements + decisions</text>
       <line x1="425" y1="-8" x2="515" y2="-8" stroke="#6d8499" marker-end="url(#arrow)"/>
       <text x="550" y="0" class="flow-title">Decision gate</text>
       <text x="550" y="28" class="flow-subtitle">human approval</text>
