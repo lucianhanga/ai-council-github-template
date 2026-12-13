@@ -266,10 +266,22 @@ class HostContractTests(unittest.TestCase):
         self.assertIn('non_fast_forward', [rule['type'] for rule in rules])
         self.assertIn('deletion', [rule['type'] for rule in rules])
         checks = next(rule for rule in rules if rule['type'] == 'required_status_checks')
-        self.assertEqual(checks['parameters']['required_status_checks'][0]['context'], 'quality-gate')
+        self.assertEqual(checks['parameters'], {
+            'required_status_checks': [{'context': 'quality-gate'}],
+            'strict_required_status_checks_policy': True,
+            'do_not_enforce_on_create': False,
+        })
         pull = next(rule for rule in rules if rule['type'] == 'pull_request')
-        self.assertEqual(pull['parameters']['required_approving_review_count'], 0)
-        self.assertTrue(pull['parameters']['required_review_thread_resolution'])
+        self.assertEqual(pull['parameters'], {
+            'allowed_merge_methods': ['merge', 'squash', 'rebase'],
+            'dismiss_stale_reviews_on_push': True,
+            'require_code_owner_review': False,
+            'require_extra_approval_for_unattributed_changes': True,
+            'require_last_push_approval': False,
+            'required_approving_review_count': 0,
+            'required_review_thread_resolution': True,
+            'required_reviewers': [],
+        })
 
     def test_delivery_mapping_and_pending_app_guard(self):
         identity = self.identity()
@@ -417,6 +429,10 @@ class HostContractTests(unittest.TestCase):
                 failed = []
                 host = provision.GitHubHost()
                 def graphql(query, variables):
+                    if 'createProjectV2Field' in query or 'updateProjectV2Field' in query:
+                        for option in variables.get('singleSelectOptions') or []:
+                            self.assertTrue(option.get('color'))
+                            self.assertTrue(option.get('description'))
                     if 'createProjectV2Field' in query:
                         name = variables['name']
                         calls.append(name)

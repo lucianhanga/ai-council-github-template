@@ -22,14 +22,14 @@ Epic [#102](https://github.com/lucianhanga/ai-council-github-template/issues/102
 - Full proposed design: [GitHub provisioning design](superpowers/specs/2026-12-12-github-provisioning-design.md).
 - Execution roadmap and reboot handoff: [GitHub provisioning roadmap](superpowers/plans/2026-12-12-github-provisioning-roadmap.md).
 - [#103](https://github.com/lucianhanga/ai-council-github-template/issues/103) M0 security/permission design and independent planning review are complete in `add-github-provisioning`.
-- [#104](https://github.com/lucianhanga/ai-council-github-template/issues/104) M1 implements the host `provision` workflow, protected repository/Project setup, recoverable journals, confined Git transport, and setup PR. Independent security/architecture review and the 463-test full gate are complete; separately authorized disposable-live acceptance remains an explicit gate and is not assumed.
+- [#104](https://github.com/lucianhanga/ai-council-github-template/issues/104) M1 implements the host `provision` workflow, protected repository/Project setup, recoverable journals, confined Git transport, and setup PR. Independent review, the 468-test full gate, and authorized public disposable-live acceptance are complete. The disposable setup PR has green CI and awaits its intentional human merge; M1 archive/integration follows the schema-fix PR.
 - Continue through #104 → #105 → #106 → #107. M1–M3 keep supervised human merges; M4 requires an explicit policy change. M1-generated `pending-app` clones do not gain ongoing publication/PR authority, and ruleset-aware host-job check discovery belongs to M2/M3.
 
 ## Recommended order
 
 ### Roadmap and deferred implementation topics are complete
 
-M1–M5 and CR1–CR4 are integrated and archived, epics #14/#32 are closed, and all previously deferred implementation topics through PR #98 are complete. There are no active OpenSpec changes.
+M1–M5 and CR1–CR4 are integrated and archived, epics #14/#32 are closed, and all previously deferred implementation topics through PR #98 are complete. Current active work is the GitHub provisioning epic above; completed dashboard polling recovery is ready to archive.
 
 - Live agent observability merged in PR #89 and archived in PR #90.
 - Native structured reviewer JSON recovery for #85 merged in PR #92 and archived in PR #93.
