@@ -71,6 +71,15 @@ npm ci --ignore-scripts --dry-run --no-audit --no-fund
 
 Browser changes require real browser evidence for responsive behavior, keyboard/focus, text-only untrusted content, error/stale states, and existing follow-up behavior. Manual checks must record commands and observed results; do not describe them as automated browser tests.
 
+The Chrome/CDP fixtures use request counts, rendered state, and route-only in-flight diagnostics rather than readiness sleeps. Visible-dashboard scenarios explicitly foreground their Chrome target and set the document visibility fixture to `visible`; hidden startup and recovery transitions must be simulated explicitly. Deliberate negative checks must document their bounded observation window. Restore global fetch mocks in `finally` blocks and never log authorization headers or response bodies. Workflow polling remains independent of stalled CAO reads; JSON requests have a composed 10-second deadline and visibility recovery must not duplicate schedules.
+
+Run the focused polling regression and the extended suite when changing that behavior:
+
+```bash
+python3 -m unittest tests.test_browser_regressions.BrowserRegressionTests.test_workflow_polling_survives_pending_cao_request -v
+python3 -m unittest tests.test_browser_regressions.BrowserRegressionTests.test_dialogue_and_agents_regressions_in_real_chrome -v
+```
+
 For integrated issue #37 acceptance, run:
 
 ```bash

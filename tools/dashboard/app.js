@@ -22,6 +22,8 @@ const state = {
   pendingReplies: new Map(),
   timer: null,
   request: null,
+  workflowTimer: null,
+  workflowRequest: null,
   deliveryModel: null,
   deliveryTimer: null,
   deliveryRequest: null,
@@ -48,8 +50,16 @@ const state = {
 
 const byId = (id) => document.getElementById(id);
 
+const POLL_INTERVAL_MS = 3000;
+const REQUEST_TIMEOUT_MS = 10000;
+
 async function fetchJSON(path, options = {}) {
-  const response = await fetch(path, { cache: 'no-store', ...options });
+  const { signal, ...remaining } = options;
+  const deadline = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+  const response = await fetch(path, {
+    cache: 'no-store', ...remaining,
+    signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
+  });
   if (!response.ok) {
     const error = new Error(`Request failed (${response.status})`);
     error.status = response.status;
@@ -384,9 +394,11 @@ function renderWorkflow(workflow) {
 }
 
 async function refreshWorkflow() {
+  if (state.workflowRequest) return;
+  state.workflowRequest = new AbortController();
   const status = byId('workflow-status');
   try {
-    const workflow = await fetchJSON('/api/workflow', { signal: state.request?.signal });
+    const workflow = await fetchJSON('/api/workflow', { signal: state.workflowRequest.signal });
     renderWorkflow(workflow);
     status.textContent = '';
   } catch (error) {
@@ -395,7 +407,7 @@ async function refreshWorkflow() {
       status.textContent = 'No workflow manifest yet. Initialize .ai/council/workflow.json to visualize inception.';
       return;
     }
-    if (error.name === 'AbortError') throw error;
+    if (error.name === 'AbortError') return;
     const detail = error.details?.join('; ') || error.message;
     const container = byId('workflow-stages');
     if (container.children.length) {
@@ -407,6 +419,8 @@ async function refreshWorkflow() {
     } else {
       status.textContent = `Workflow error: ${detail}. Run python3 tools/council_workflow.py validate for details.`;
     }
+  } finally {
+    state.workflowRequest = null;
   }
 }
 
@@ -414,7 +428,6 @@ async function refresh() {
   if (state.request) return;
   state.request = new AbortController();
   try {
-    await refreshWorkflow();
     const sessions = await fetchJSON('/api/sessions', { signal: state.request.signal });
     const nextTerminals = new Map();
     const seen = new Set();
@@ -689,73 +702,62 @@ function syncView() {
   }
 }
 
+function pollingEntries() {
+  return [
+    ['timer', 'request', refresh],
+    ['workflowTimer', 'workflowRequest', refreshWorkflow],
+    ['deliveryTimer', 'deliveryRequest', refreshDelivery],
+    ['runsTimer', 'runsRequest', refreshAgents],
+    ['reviewsTimer', 'reviewsRequest', refreshReviews],
+    ['planTimer', 'planRequest', refreshPlan],
+    ['historyTimer', 'historyRequest', refreshHistory],
+    ['statisticsTimer', 'statisticsRequest', refreshStatistics],
+    ['bootstrapTimer', 'bootstrapRequest', refreshBootstrap],
+    ['lifecycleTimer', 'lifecycleRequest', refreshLifecycle],
+  ];
+}
+
+function stopPolling() {
+  for (const [timer, request] of pollingEntries()) {
+    window.clearInterval(state[timer]);
+    state[timer] = null;
+    state[request]?.abort();
+  }
+}
+
+function startPolling() {
+  if (document.hidden) {
+    stopPolling();
+    return;
+  }
+  for (const [timer, , refreshCurrent] of pollingEntries()) {
+    window.clearInterval(state[timer]);
+    state[timer] = window.setInterval(refreshCurrent, POLL_INTERVAL_MS);
+  }
+}
+
 async function start() {
   syncView();
   window.addEventListener('hashchange', syncView);
-  const config = await fetchJSON('/api/dashboard/config');
-  state.actionToken = config.actionToken;
   initLifecycle(() => state.actionToken);
   initActivity();
-  await Promise.all([refresh(), refreshDelivery(), refreshAgents(), refreshReviews(), refreshPlan(), refreshHistory(), refreshStatistics(), refreshBootstrap(), refreshLifecycle()]);
-  state.timer = window.setInterval(refresh, 3000);
-  state.deliveryTimer = window.setInterval(refreshDelivery, 3000);
-  state.runsTimer = window.setInterval(refreshAgents, 3000);
-  state.reviewsTimer = window.setInterval(refreshReviews, 3000);
-  state.planTimer = window.setInterval(refreshPlan, 3000);
-  state.historyTimer = window.setInterval(refreshHistory, 3000);
-  state.statisticsTimer = window.setInterval(refreshStatistics, 3000);
-  state.bootstrapTimer = window.setInterval(refreshBootstrap, 3000);
-  state.lifecycleTimer = window.setInterval(refreshLifecycle, 3000);
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
-      window.clearInterval(state.timer);
-      window.clearInterval(state.deliveryTimer);
-      window.clearInterval(state.runsTimer);
-      window.clearInterval(state.reviewsTimer);
-      window.clearInterval(state.planTimer);
-      window.clearInterval(state.historyTimer);
-      window.clearInterval(state.statisticsTimer);
-      window.clearInterval(state.bootstrapTimer);
-      window.clearInterval(state.lifecycleTimer);
-      state.timer = null;
-      state.deliveryTimer = null;
-      state.runsTimer = null;
-      state.reviewsTimer = null;
-      state.planTimer = null;
-      state.historyTimer = null;
-      state.statisticsTimer = null;
-      state.bootstrapTimer = null;
-      state.lifecycleTimer = null;
-      state.request?.abort();
-      state.deliveryRequest?.abort();
-      state.runsRequest?.abort();
-      state.reviewsRequest?.abort();
-      state.planRequest?.abort();
-      state.historyRequest?.abort();
-      state.statisticsRequest?.abort();
-      state.bootstrapRequest?.abort();
-      state.lifecycleRequest?.abort();
+      stopPolling();
     } else {
-      refresh();
-      refreshDelivery();
-      refreshAgents();
-      refreshReviews();
-      refreshPlan();
-      refreshHistory();
-      refreshStatistics();
-      refreshBootstrap();
-      refreshLifecycle();
-      state.timer = window.setInterval(refresh, 3000);
-      state.deliveryTimer = window.setInterval(refreshDelivery, 3000);
-      state.runsTimer = window.setInterval(refreshAgents, 3000);
-      state.reviewsTimer = window.setInterval(refreshReviews, 3000);
-      state.planTimer = window.setInterval(refreshPlan, 3000);
-      state.historyTimer = window.setInterval(refreshHistory, 3000);
-      state.statisticsTimer = window.setInterval(refreshStatistics, 3000);
-  state.bootstrapTimer = window.setInterval(refreshBootstrap, 3000);
-      state.lifecycleTimer = window.setInterval(refreshLifecycle, 3000);
+      for (const [, , refreshCurrent] of pollingEntries()) void refreshCurrent();
+      startPolling();
     }
   });
+  const config = await fetchJSON('/api/dashboard/config');
+  state.actionToken = config.actionToken;
+  if (!document.hidden) {
+    await Promise.all([
+      refresh(), refreshWorkflow(), refreshDelivery(), refreshAgents(), refreshReviews(),
+      refreshPlan(), refreshHistory(), refreshStatistics(), refreshBootstrap(), refreshLifecycle(),
+    ]);
+  }
+  startPolling();
 }
 
 start().catch(() => setConnection('Dashboard initialization failed.', true));
