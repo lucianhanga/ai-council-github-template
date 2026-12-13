@@ -564,6 +564,8 @@ class DashboardTests(unittest.TestCase):
         from tools.council_host_jobs import HostJobServer, metadata_path, write_private
         task = self.workflow_root / '.cao/task'
         task.mkdir(parents=True, exist_ok=True)
+        (task / '.ai/council').mkdir(parents=True)
+        (task / '.ai/council/project.json').write_text(json.dumps({'delivery': {'repository': 'owner/repo'}}))
         state = council_bootstrap.new_state('Task App', 'Hidden')
         state['worktree'] = '.cao/task'
         council_bootstrap.write_state(self.workflow_root, state)
