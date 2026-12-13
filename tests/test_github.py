@@ -9,6 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from tools import council_github_app
 from tools.council_github import (
     GitHubReadError,
     TransportResult,
@@ -257,6 +258,35 @@ class GitHubCollectorTests(unittest.TestCase):
         with self.assertRaises(GitHubReadError):
             collect(config(), transport)
         self.assertEqual(transport.calls, [])
+
+    def test_app_ready_collection_uses_broker_credential_without_pat_headers(self):
+        configured = config()
+        configured['authStatus'] = 'app-ready'
+        pages = [fixture('page-1'), fixture('page-2')]
+        for page in pages:
+            page['data']['repository']['isPrivate'] = True
+        transport = FakeTransport(pages, scopes='')
+        credential = {'value': 'ghs_test_credential', 'source': 'github-app', 'operation': 'delivery-read'}
+        snapshot = collect(configured, transport, credential=credential)
+        self.assertTrue(snapshot['complete'])
+        self.assertEqual(transport.calls[0]['headers']['Authorization'], 'Bearer ghs_test_credential')
+
+    def test_app_broker_failure_preserves_last_complete_snapshot(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = pathlib.Path(temporary)
+            self.write_project_config(root)
+            sync(root, FakeTransport([fixture('page-1'), fixture('page-2')]))
+            path = root / '.ai/council/runtime/github/snapshot.json'
+            original = path.read_bytes()
+            configured = config()
+            configured['authStatus'] = 'app-ready'
+            configured['app'] = {'appId': '12345', 'installationId': 777}
+            self.write_project_config(root, configured)
+            with patch('tools.council_github.council_github_app.issue_credential', side_effect=council_github_app.AppError('credential unavailable')) as issue:
+                result = sync(root, FakeTransport([]))
+            self.assertEqual(result['state'], 'auth-error')
+            self.assertEqual(path.read_bytes(), original)
+            issue.assert_called_once_with('owner/name', 'delivery-read', expected_app='12345', expected_installation=777)
 
     def write_project_config(self, root, value=None):
         path = root / '.ai/council/project.json'

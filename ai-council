@@ -151,6 +151,7 @@ MSG
   next|implement|review) exec python3 "$ROOT/tools/council_automation.py" --root "$ROOT" "$@" ;;
   bootstrap) shift; exec python3 "$ROOT/tools/council_bootstrap.py" --root "$ROOT" host "$@" ;;
   provision) shift; exec python3 "$ROOT/tools/council_provision.py" "$@" ;;
+  github-app) shift; exec python3 "$ROOT/tools/council_github_app.py" "$@" ;;
   update)
     shift
     template=""
@@ -214,6 +215,7 @@ Usage: ./ai-council up | shell | login | ui | ui-background | url | logs | docto
        ./ai-council bootstrap resume [--reconcile]
        ./ai-council bootstrap status
        ./ai-council provision --owner OWNER --name NAME --template OWNER/TEMPLATE --path PATH [--project-title TITLE] [--public|--private] [--apply|--status|--reconcile]
+       ./ai-council github-app preview|register|adopt|install|doctor|activate|rotate|revoke|reinstall|pat-preview|pat-accept|pat-revoke [options]
        ./ai-council bootstrap approve --review ID --approver NAME --rationale TEXT [--approve-vision]
        ./ai-council next [--change NAME]
        ./ai-council implement ISSUE [--change NAME] [--session NAME --reconcile]

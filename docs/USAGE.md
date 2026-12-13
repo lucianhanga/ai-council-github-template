@@ -38,6 +38,31 @@ cd /absolute/path/my-new-app
 
 Generated configuration contains `delivery.authStatus: pending-app` and no credential. Until M2 provides the reviewed GitHub App broker, or a distinct ongoing credential is explicitly approved, host publication and PR operations for that clone are refused. The legacy required-check read in the host job broker is not ruleset-aware; that integration is deferred to M2/M3 and is not evidence that lifecycle automation is enabled. M3 lifecycle automation and M4 delegated merges remain separate changes. Disposable-live provisioning acceptance is not implied by deterministic tests.
 
+### GitHub App credential broker
+
+Preview private App onboarding without contacting GitHub or changing configuration:
+
+```bash
+./ai-council github-app preview --repository YOUR_USER/YOUR_REPOSITORY
+```
+
+The fixed `github-app` command family covers registration, adoption, installation verification, doctor, activation, rotation, revocation, reinstall, and PAT fallback. Mutating operations require explicit `--apply`; invalid arguments fail before GitHub, provider, key, or configuration access. App activation uses a separate human-reviewed migration PR, and no credential is accepted through the dashboard or provider containers.
+
+After preview, either register the manifest with its returned `--state` and `--apply` (the conversion code is read through a hidden host prompt), or adopt an exact App with `--app-id`, `--app-slug`, and a current-user-owned 0600 `--key-file`. Select only the intended repository in GitHub's installation UI, then run `install --app-id ID --installation-id ID --repository OWNER/NAME --apply`. Use `doctor --repository OWNER/NAME` for sanitized identity, permission, installation, and key-custody verification.
+
+Activate a verified installation through an exact migration branch and human-reviewed PR:
+
+```bash
+./ai-council github-app activate --repository YOUR_USER/YOUR_REPOSITORY --path /absolute/path/to/clone --apply
+./ai-council github-app activate --repository YOUR_USER/YOUR_REPOSITORY --path /absolute/path/to/clone --status
+```
+
+Activation checks the clean clone, exact remote main head, installation, and operation credentials before committing only non-secret `app-ready`/App metadata. It never pushes to protected `main` directly. Repeat `--apply` to reconcile an interrupted migration, and use `--status` after human merge to verify the exact merge commit.
+
+After protected activation, existing delivery `discover`, `check`, and `sync` commands obtain a current repository-scoped `delivery-read` credential from the host broker. PAT scope checks remain unchanged for configurations that have not migrated, and broker failures preserve the last complete snapshot.
+
+Rotation verifies a replacement key before activating it; revoking the old App key remains an explicit operator action where GitHub does not provide a supported API. `revoke` and `reinstall` reconcile the exact installation and never silently adopt a replacement. PAT preview uses a 30-day default and 90-day maximum expiration with manual single-repository selection. PAT acceptance requires positive repository, permission, fine-grained type, and expiry evidence; if the host cannot verify that complete scope, it rejects the credential rather than using a successful request as proof. PAT removal reports when remote revocation still requires an explicit GitHub action.
+
 The login command opens a container shell. Authenticate with the tools you use:
 
 ```text

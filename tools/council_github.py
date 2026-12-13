@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 if __package__ in (None, ''):
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
+from tools import council_github_app
 from tools.council_delivery import bounded_errors, load_delivery_config, normalize_project, validate_delivery_config
 from tools.council_workflow import safe_path
 
@@ -137,8 +138,10 @@ def https_transport(request, timeout, max_bytes):
 def execute_query(document, variables, token, transport):
     if not re.match(r'^\s*query\b', document) or re.search(r'\bmutation\b', document, re.I):
         raise GitHubReadError('error', 'Only fixed GraphQL query documents are allowed')
+    source = token.get('source') if isinstance(token, dict) else 'pat'
+    value = token.get('value') if isinstance(token, dict) else token
     request = urllib.request.Request(API_URL, data=json.dumps({'query': document, 'variables': variables}).encode(), method='POST', headers={
-        'Authorization': f'Bearer {token}',
+        'Authorization': f'Bearer {value}',
         'Accept': 'application/vnd.github+json',
         'Content-Type': 'application/json',
         'X-GitHub-Api-Version': '2026-03-10',
@@ -154,7 +157,7 @@ def execute_query(document, variables, token, transport):
     scopes = {scope.strip() for scope in headers.get('x-oauth-scopes', '').split(',') if scope.strip()}
     if result.status == 401:
         raise GitHubReadError('auth-error', 'GitHub credential was rejected')
-    if 'read:project' not in scopes or 'project' in scopes:
+    if source != 'github-app' and ('read:project' not in scopes or 'project' in scopes):
         raise GitHubReadError('auth-error', 'GitHub token must provide read:project without project-write scope')
     if len(result.body) > MAX_RESPONSE_BYTES:
         raise GitHubReadError('error', 'GitHub response exceeds the 1 MiB limit')
@@ -172,7 +175,7 @@ def execute_query(document, variables, token, transport):
         message = bounded_errors(payload['errors'])[0] if bounded_errors(payload['errors']) else 'Partial GitHub response'
         raise GitHubReadError('partial', message)
     repository = payload.get('data', {}).get('repository')
-    if isinstance(repository, dict) and repository.get('isPrivate') and 'repo' not in scopes:
+    if source != 'github-app' and isinstance(repository, dict) and repository.get('isPrivate') and 'repo' not in scopes:
         raise GitHubReadError('auth-error', 'Private repository content requires the repo read scope')
     return payload
 
@@ -215,11 +218,24 @@ def iterations_from_fields(fields):
     return iterations
 
 
-def discover(config, transport):
+def operation_credential(config):
+    if config.get('authStatus') != 'app-ready':
+        return {'value': read_token(), 'source': 'pat'}
+    try:
+        expected_app, expected_installation = council_github_app.configured_app_identity(config)
+        return council_github_app.issue_credential(
+            config['repository'], 'delivery-read',
+            expected_app=expected_app, expected_installation=expected_installation,
+        )
+    except council_github_app.AppError as error:
+        raise GitHubReadError('auth-error', 'GitHub App credential is unavailable') from error
+
+
+def discover(config, transport, credential=None):
     errors = validate_delivery_config(config)
     if errors:
         raise GitHubReadError('config-invalid', '; '.join(errors))
-    token = read_token()
+    token = credential if credential is not None else operation_credential(config)
     document = ORGANIZATION_QUERY if config['project']['ownerType'] == 'organization' else PROJECT_QUERY
     repository_owner, repository_name = config['repository'].split('/', 1)
     variables = {
@@ -238,8 +254,8 @@ def discover(config, transport):
     }
 
 
-def check(config, transport):
-    discovered = discover(config, transport)
+def check(config, transport, credential=None):
+    discovered = discover(config, transport, credential=credential)
     return validate_delivery_config(config, {'fields': discovered['fields']})
 
 
@@ -290,11 +306,11 @@ def copy_content(content):
     return result
 
 
-def collect(config, transport):
+def collect(config, transport, credential=None):
     errors = validate_delivery_config(config)
     if errors:
         raise GitHubReadError('config-invalid', '; '.join(errors))
-    token = read_token()
+    token = credential if credential is not None else operation_credential(config)
     document = ORGANIZATION_QUERY if config['project']['ownerType'] == 'organization' else PROJECT_QUERY
     after = None
     seen_cursors = set()

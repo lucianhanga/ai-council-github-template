@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from tools import council_jobs
+from tools import council_github_app, council_host_jobs, council_jobs
 from tools.council_host_jobs import HostJobServer, HostJobError
 
 
@@ -284,6 +284,110 @@ class HostJobTests(unittest.TestCase):
             status, result = self.request({'action': 'pr-merge', 'runId': 'c' * 64, 'number': 83, 'head': 'feature', 'base': 'main', 'headSha': 'a' * 40})
         self.assertEqual(status, 202)
         self.assertEqual(self.wait_for_job(result['jobId'])['status'], 'failed')
+
+    def test_app_ready_gh_uses_only_per_process_operation_credential(self):
+        self.root.joinpath('.ai/council/project.json').write_text(json.dumps({'delivery': {
+            'repository': 'owner/repo', 'authStatus': 'app-ready',
+            'app': {'appId': '12345', 'installationId': 777},
+        }}))
+        completed = subprocess.CompletedProcess(['gh'], 0, stdout='{}', stderr='')
+        with mock.patch('tools.council_host_jobs.council_github_app.issue_credential', return_value={'value': 'ghs_host_job'}) as issue, \
+                mock.patch('tools.council_host_jobs.subprocess.run', return_value=completed) as run:
+            result = council_host_jobs.run_gh(['gh', 'pr', 'view', '83'], root=self.root, operation='pr-read')
+        self.assertEqual(result.stdout, '{}')
+        issue.assert_called_once_with('owner/repo', 'pr-read', expected_app='12345', expected_installation=777)
+        environment = run.call_args.kwargs['env']
+        self.assertEqual(environment['GH_TOKEN'], 'ghs_host_job')
+        self.assertEqual(environment['GH_PROMPT_DISABLED'], '1')
+        self.assertEqual(environment['GIT_TERMINAL_PROMPT'], '0')
+        self.assertEqual(environment['GIT_TRACE'], '0')
+        self.assertNotIn('GH_DEBUG', environment)
+        self.assertNotIn('ghs_host_job', str(run.call_args.args[0]))
+        self.assertNotIn('ghs_host_job', result.stdout + result.stderr)
+
+    def test_pending_app_and_invalid_ruleset_metadata_fail_closed(self):
+        self.root.joinpath('.ai/council/project.json').write_text(json.dumps({'delivery': {
+            'repository': 'owner/repo', 'authStatus': 'pending-app',
+        }}))
+        with mock.patch('tools.council_host_jobs.council_github_app.issue_credential') as issue:
+            with self.assertRaises(HostJobError):
+                council_host_jobs.run_gh(['gh', 'pr', 'view', '83'], root=self.root, operation='pr-read')
+            issue.assert_not_called()
+        self.root.joinpath('.ai/council/project.json').write_text(json.dumps({'delivery': {
+            'repository': 'owner/repo', 'authStatus': 'app-ready',
+            'app': {'appId': '12345', 'installationId': 777},
+        }}))
+        with mock.patch('tools.council_host_jobs.json_gh', return_value={}):
+            with self.assertRaises(HostJobError):
+                council_host_jobs.required_check_contexts(self.root, 'main')
+
+    def test_app_ready_required_checks_use_exact_ruleset(self):
+        self.root.joinpath('.ai/council/project.json').write_text(json.dumps({'delivery': {
+            'repository': 'owner/repo', 'authStatus': 'app-ready',
+            'app': {'appId': '12345', 'installationId': 777},
+        }}))
+        calls = []
+        def response(arguments, **kwargs):
+            calls.append(arguments)
+            if 'repos/owner/repo/rulesets' in arguments:
+                return [{'id': 10, 'name': 'Protect main', 'enforcement': 'active'}]
+            if arguments[-1] == 'repos/owner/repo/rulesets/10':
+                return {
+                    'enforcement': 'active',
+                    'conditions': {'ref_name': {'include': ['refs/heads/main'], 'exclude': []}},
+                    'rules': [{'type': 'required_status_checks', 'parameters': {
+                        'required_status_checks': [{'context': 'quality-gate', 'integration_id': 42}],
+                    }}],
+                }
+            raise AssertionError(arguments)
+        with mock.patch('tools.council_host_jobs.json_gh', side_effect=response):
+            contexts = council_host_jobs.required_check_contexts(self.root, 'main')
+        self.assertEqual(contexts, [{'context': 'quality-gate', 'integrationId': 42}])
+        self.assertFalse(any('branches/main/protection' in call[-1] for call in calls))
+        self.assertTrue(all(call[1] == 'api' for call in calls))
+
+
+    def test_ruleset_checks_paginate_and_apply_exclusions(self):
+        self.root.joinpath('.ai/council/project.json').write_text(json.dumps({'delivery': {
+            'repository': 'owner/repo', 'authStatus': 'app-ready', 'baseBranch': 'main',
+            'app': {'appId': '12345', 'installationId': 777},
+        }}))
+        pages = []
+        def response(arguments, **kwargs):
+            if 'repos/owner/repo/rulesets' in arguments:
+                page = int(arguments[-1].split('=')[1])
+                pages.append(page)
+                if page == 1:
+                    return [{'id': index + 1} for index in range(100)]
+                return []
+            identifier = int(arguments[-1].rsplit('/', 1)[1])
+            if identifier < 100:
+                return {'enforcement': 'inactive', 'conditions': {'ref_name': {'include': ['~ALL'], 'exclude': []}}, 'rules': []}
+            return {
+                'enforcement': 'active',
+                'conditions': {'ref_name': {'include': ['~DEFAULT_BRANCH'], 'exclude': ['refs/heads/other']}},
+                'rules': [{'type': 'required_status_checks', 'parameters': {
+                    'required_status_checks': [{'context': 'quality-gate', 'integration_id': 42}],
+                }}],
+            }
+        with mock.patch('tools.council_host_jobs.json_gh', side_effect=response):
+            result = council_host_jobs.required_check_contexts(self.root, 'main')
+        self.assertEqual(result, [{'context': 'quality-gate', 'integrationId': 42}])
+        self.assertEqual(pages, [1, 2])
+
+    def test_required_check_integration_identity_cannot_be_substituted(self):
+        current = {
+            'number': 83, 'headRefName': 'feature', 'baseRefName': 'main', 'headRefOid': 'a' * 40,
+            'statusCheckRollup': [{'name': 'quality-gate', 'conclusion': 'SUCCESS', 'app': {'id': 999}}],
+            'state': 'OPEN', 'url': 'https://github.com/owner/repo/pull/83',
+        }
+        with mock.patch('tools.council_host_jobs.pr_view', return_value=current), \
+                mock.patch('tools.council_host_jobs.required_check_contexts', return_value=[{'context': 'quality-gate', 'integrationId': 42}]):
+            with self.assertRaises(HostJobError):
+                council_host_jobs.check_green(self.root, 83, 'a' * 40)
+            current['statusCheckRollup'][0]['app']['id'] = 42
+            self.assertEqual(council_host_jobs.check_green(self.root, 83, 'a' * 40), current)
+
 
 if __name__ == '__main__':
     unittest.main()
