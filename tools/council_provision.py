@@ -602,7 +602,8 @@ class GitHubHost:
             if missing:
                 progress('absence', f'project-options:{name}')
                 existing = {option.get('name'): option for option in field.get('options', [])}
-                all_options = [{'name': option_name} for option_name in list(existing) + missing]
+                definitions = {option['name']: option for option in options}
+                all_options = [definitions[option_name] for option_name in list(existing) + missing]
                 self.graphql(update, {'fieldId': field['id'], 'singleSelectOptions': all_options})
                 state = self.project_state(project)
                 field = fields_by_name(state['fields']).get(name)
@@ -788,8 +789,21 @@ def ruleset_payload(branch, identity):
         'name': resource_markers(identity)['rulesetName'], 'target': 'branch', 'enforcement': 'active',
         'conditions': {'ref_name': {'include': [f'refs/heads/{branch}'], 'exclude': []}},
         'rules': [
-            {'type': 'pull_request', 'parameters': {'required_approving_review_count': 0, 'required_review_thread_resolution': True}},
-            {'type': 'required_status_checks', 'parameters': {'required_status_checks': [{'context': 'quality-gate'}]}},
+            {'type': 'pull_request', 'parameters': {
+                'allowed_merge_methods': ['merge', 'squash', 'rebase'],
+                'dismiss_stale_reviews_on_push': True,
+                'require_code_owner_review': False,
+                'require_extra_approval_for_unattributed_changes': True,
+                'require_last_push_approval': False,
+                'required_approving_review_count': 0,
+                'required_review_thread_resolution': True,
+                'required_reviewers': [],
+            }},
+            {'type': 'required_status_checks', 'parameters': {
+                'required_status_checks': [{'context': 'quality-gate'}],
+                'strict_required_status_checks_policy': True,
+                'do_not_enforce_on_create': False,
+            }},
             {'type': 'non_fast_forward'}, {'type': 'deletion'},
         ],
     }
@@ -798,9 +812,19 @@ def ruleset_payload(branch, identity):
 def project_definitions():
     today = datetime.date.today().isoformat()
     return [
-        ('Status', 'SINGLE_SELECT', [{'name': name} for name in ('Todo', 'In Progress', 'Review', 'Blocked', 'Done')], None),
+        ('Status', 'SINGLE_SELECT', [
+            {'name': 'Todo', 'color': 'GRAY', 'description': 'Work not started'},
+            {'name': 'In Progress', 'color': 'BLUE', 'description': 'Work in progress'},
+            {'name': 'Review', 'color': 'PURPLE', 'description': 'Ready for review'},
+            {'name': 'Blocked', 'color': 'RED', 'description': 'Blocked by another item or decision'},
+            {'name': 'Done', 'color': 'GREEN', 'description': 'Work completed'},
+        ], None),
         ('Iteration', 'ITERATION', None, {'startDate': today, 'duration': 14, 'iterations': [{'startDate': today, 'duration': 14, 'title': 'Iteration 1'}]}),
-        ('Priority', 'SINGLE_SELECT', [{'name': name} for name in ('High', 'Medium', 'Low')], None),
+        ('Priority', 'SINGLE_SELECT', [
+            {'name': 'High', 'color': 'RED', 'description': 'High priority'},
+            {'name': 'Medium', 'color': 'YELLOW', 'description': 'Medium priority'},
+            {'name': 'Low', 'color': 'GRAY', 'description': 'Low priority'},
+        ], None),
         ('Estimate', 'NUMBER', None, None),
     ]
 

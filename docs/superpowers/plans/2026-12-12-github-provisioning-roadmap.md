@@ -53,7 +53,7 @@ Depends on #103.
 
 - [x] Add host-only preview/apply/status/reconcile provisioning with exact repository, template, branch/CI, Project, and local-path evidence.
 - [x] Add bounded idempotent journals and conflict/uncertain recovery without auto-deletion.
-- [ ] Pass fake-transport, real-Git, strict OpenSpec, full quality-gate, independent review, and authorized disposable-live acceptance.
+- [x] Pass fake-transport, real-Git, strict OpenSpec, full quality-gate, independent review, and authorized disposable-live acceptance.
 
 ### M2 — GitHub App onboarding and credential broker
 
@@ -105,15 +105,15 @@ Names are M0 design inputs, not a requirement to implement every component in on
 
 ## Reboot Resume Instructions
 
-Current saved state: M0 planning and M1 provisioning implementation exist in `add-github-provisioning`. Deterministic tests cover the controller, real Git, launcher, and updater. Independent implementation review and the 463-test full gate are complete, with findings fixed and regression-tested. Separately authorized disposable-live acceptance remains an explicit gate. M1 is user-owner only and generated clones remain `pending-app`; M2/M3/M4 are not implemented.
+Current saved state: M0 planning and M1 provisioning implementation exist in `add-github-provisioning`. Independent review, the 468-test full gate, and authorized public disposable-live acceptance are complete. Live schema fixes cover GitHub's complete ruleset parameters and required Project option metadata. The disposable setup PR has green CI and intentionally awaits human merge before status can become `complete`. M1 is user-owner only and generated clones remain `pending-app`; M2/M3/M4 are not implemented.
 
 1. Return to the repository root and update `main` with `git pull --ff-only origin main`.
 2. Read `AGENTS.md`, `.ai/council/POLICY.md`, this roadmap, and `docs/superpowers/specs/2026-12-12-github-provisioning-design.md`.
 3. Open epic [#102](https://github.com/lucianhanga/ai-council-github-template/issues/102) and confirm the milestone checklist.
-4. Resume [#104](https://github.com/lucianhanga/ai-council-github-template/issues/104) through the active `add-github-provisioning` apply state; verify its review and live-acceptance checkboxes rather than assuming them.
-5. After M1 acceptance and archive, use a focused OpenSpec proposal for #105, then continue #106 → #107 in order.
+4. Land the M1 live-schema fix, verify #104 evidence, and archive `add-github-provisioning`; preserve the disposable setup PR's human-merge gate.
+5. Use a focused OpenSpec proposal for #105, then continue #106 → #107 in order.
 6. Do not enable delegated merges while implementing M1–M3.
 
 Suggested resume prompt:
 
-> Resume `add-github-provisioning`. Read the saved design, roadmap, and OpenSpec apply state, then finish #104 review/acceptance before proposing #105. Preserve the GitHub App/host-only credential model, pending-app boundary, and supervised merges through M3.
+> Resume epic #102. Read the saved design, roadmap, and OpenSpec state, then propose #105 after the archived M1 change. Preserve the GitHub App/host-only credential model, pending-app boundary, setup-PR human review, and supervised merges through M3.
