@@ -8,14 +8,35 @@ Use macOS, Linux, or a supported WSL environment with Docker Compose and GitHub 
 
 ### New repository
 
-Publish this repository as a GitHub template and enable **Settings → General → Template repository**. Then:
+Publish this repository as a GitHub template and enable **Settings → General → Template repository**. From this template checkout, preview the complete request locally, then explicitly apply it:
 
 ```bash
-gh repo create YOUR_ORG/my-new-app --private --template YOUR_ORG/ai-council-template --clone
-cd my-new-app
+./ai-council provision \
+  --owner YOUR_USER --name my-new-app \
+  --template YOUR_USER/ai-council-template \
+  --path /absolute/path/my-new-app \
+  --project-title "My New App Development" --private
+
+./ai-council provision \
+  --owner YOUR_USER --name my-new-app \
+  --template YOUR_USER/ai-council-template \
+  --path /absolute/path/my-new-app \
+  --project-title "My New App Development" --private --apply
+```
+
+Preview performs no GitHub, clone, or provider mutation. Apply uses the host's authenticated `gh` session without reading or copying its token; the account needs the required repository and `project` scopes. M1 supports user-account owners only and rejects organizations. Private-repository rulesets require a supported plan; preflight fails before creation when the account tier cannot enforce them. Use `--public` instead of `--private` when appropriate.
+
+Apply creates the template-derived repository, protected `main` with required `quality-gate`, linked Projects v2 fields, and isolated clone. It writes delivery configuration on a deterministic setup branch and opens a human-reviewed setup PR. Repeat the same request with `--status` for remote read-only status or `--reconcile` to adopt exact partial results; both may write the sanitized local journal, and only `--apply` resumes remote/Git mutations. The secret-free locked journal is `$HOME/.config/ai-council/provisioning/<request-key>.json`. Conflicting resources, ambiguous markers, dirty clones, and saturated journals fail closed, and provisioning never deletes remote resources automatically.
+
+Review and merge the exact setup PR, then run `--status` to record its verified merge commit before starting the new checkout:
+
+```bash
+cd /absolute/path/my-new-app
 ./ai-council up
 ./ai-council login
 ```
+
+Generated configuration contains `delivery.authStatus: pending-app` and no credential. Until M2 provides the reviewed GitHub App broker, or a distinct ongoing credential is explicitly approved, host publication and PR operations for that clone are refused. The legacy required-check read in the host job broker is not ruleset-aware; that integration is deferred to M2/M3 and is not evidence that lifecycle automation is enabled. M3 lifecycle automation and M4 delegated merges remain separate changes. Disposable-live provisioning acceptance is not implied by deterministic tests.
 
 The login command opens a container shell. Authenticate with the tools you use:
 

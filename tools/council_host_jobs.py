@@ -128,6 +128,8 @@ def repository(root):
         raise HostJobError(409, 'Repository identity is unavailable')
     if not re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+', config['repository']):
         raise HostJobError(409, 'Repository identity is invalid')
+    if config.get('authStatus') == 'pending-app':
+        raise HostJobError(409, 'Host publication and PR operations require the M2 App broker or a distinct approved ongoing credential')
     return config['repository']
 
 
