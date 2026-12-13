@@ -69,7 +69,9 @@ async function waitFor(expression, description = expression) {
   const diagnostic = await evaluate(`({
     bootstrap: document.getElementById('bootstrap-status')?.textContent,
     workflow: document.getElementById('workflow-status')?.textContent,
-    connection: document.getElementById('connection')?.textContent,
+    connection: document.getElementById('connection-status')?.textContent,
+    readyState: document.readyState,
+    visibility: document.visibilityState,
   })`);
   throw new Error(`Timed out waiting for ${description}: ${JSON.stringify(diagnostic)}`);
 }
@@ -81,6 +83,11 @@ async function control(payload) {
 }
 
 await send('Page.enable');
+await send('Page.addScriptToEvaluateOnNewDocument', {source: `
+  Object.defineProperty(document, 'hidden', {value: false, configurable: true});
+  Object.defineProperty(document, 'visibilityState', {value: 'visible', configurable: true});
+`});
+await send('Page.bringToFront');
 await send('Runtime.enable');
 await navigate('#workflow');
 await waitFor(`document.getElementById('bootstrap-status')?.textContent.includes('synthesis')`, 'bootstrap synthesis state');

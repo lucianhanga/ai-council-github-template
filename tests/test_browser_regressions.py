@@ -4,6 +4,7 @@ import pathlib
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -153,7 +154,7 @@ def make_statistics_observations(project):
 
 @unittest.skipUnless(shutil.which('node'), 'Node.js is required for browser regressions')
 class BrowserRegressionTests(unittest.TestCase):
-    def test_dialogue_and_agents_regressions_in_real_chrome(self):
+    def run_dashboard_script(self, script):
         chrome = next((path for path in (
             shutil.which('google-chrome'), shutil.which('chromium'),
             '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
@@ -200,6 +201,12 @@ class BrowserRegressionTests(unittest.TestCase):
                 dashboard_token='cao-admin', static_dir=ROOT / 'tools/dashboard',
                 project_root=project, action_token='action-token',
             )
+            original_handle_error = dashboard.httpd.handle_error
+            def handle_error(request, client_address):
+                if isinstance(sys.exc_info()[1], BrokenPipeError):
+                    return
+                original_handle_error(request, client_address)
+            dashboard.httpd.handle_error = handle_error
             threading.Thread(target=upstream.serve_forever, daemon=True).start()
             threading.Thread(target=dashboard.serve_forever, daemon=True).start()
             with socket.socket() as listener:
@@ -218,21 +225,10 @@ class BrowserRegressionTests(unittest.TestCase):
                     'CHROME_DEBUG_PORT': str(debug_port),
                 })
                 result = subprocess.run(
-                    ['node', str(ROOT / 'tests/browser_regressions.mjs')],
+                    ['node', str(ROOT / 'tests' / script)],
                     cwd=ROOT, env=env, capture_output=True, text=True, timeout=240,
                 )
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertIn('PASS reconciliation', result.stdout)
-                self.assertIn('PASS total CAO outage', result.stdout)
-                self.assertIn('PASS partial CAO outage', result.stdout)
-                self.assertIn('PASS architecture review view', result.stdout)
-                self.assertIn('PASS review polling isolation', result.stdout)
-                self.assertIn('PASS planning workspace', result.stdout)
-                self.assertIn('PASS planning polling isolation', result.stdout)
-                self.assertIn('PASS history workspace', result.stdout)
-                self.assertIn('PASS history polling isolation', result.stdout)
-                self.assertIn('PASS statistics workspace', result.stdout)
-                self.assertIn('PASS statistics polling isolation', result.stdout)
             finally:
                 process.terminate()
                 try:
@@ -244,6 +240,21 @@ class BrowserRegressionTests(unittest.TestCase):
                 upstream.shutdown()
                 dashboard.httpd.server_close()
                 upstream.server_close()
+            return result
+
+    def test_dialogue_and_agents_regressions_in_real_chrome(self):
+        result = self.run_dashboard_script('browser_regressions.mjs')
+        for marker in (
+            'PASS reconciliation', 'PASS total CAO outage', 'PASS partial CAO outage',
+            'PASS architecture review view', 'PASS review polling isolation',
+            'PASS planning workspace', 'PASS planning polling isolation',
+            'PASS history workspace', 'PASS history polling isolation',
+            'PASS statistics workspace', 'PASS statistics polling isolation',
+        ):
+            self.assertIn(marker, result.stdout)
+
+    def test_workflow_polling_survives_pending_cao_request(self):
+        self.run_dashboard_script('browser_polling_regression.mjs')
 
     def test_document_manager_in_real_chrome(self):
         chrome = next((path for path in (
