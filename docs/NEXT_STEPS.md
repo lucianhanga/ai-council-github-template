@@ -22,7 +22,7 @@ Epic [#102](https://github.com/lucianhanga/ai-council-github-template/issues/102
 - Full proposed design: [GitHub provisioning design](superpowers/specs/2026-12-12-github-provisioning-design.md).
 - Execution roadmap and reboot handoff: [GitHub provisioning roadmap](superpowers/plans/2026-12-12-github-provisioning-roadmap.md).
 - [#103](https://github.com/lucianhanga/ai-council-github-template/issues/103) M0 security/permission design and independent planning review are complete in `add-github-provisioning`.
-- [#104](https://github.com/lucianhanga/ai-council-github-template/issues/104) M1 implements the host `provision` workflow, protected repository/Project setup, recoverable journals, confined Git transport, and setup PR. Deterministic tests document the behavior; full review and separately authorized disposable-live acceptance are explicit acceptance gates, not assumed.
+- [#104](https://github.com/lucianhanga/ai-council-github-template/issues/104) M1 implements the host `provision` workflow, protected repository/Project setup, recoverable journals, confined Git transport, and setup PR. Independent security/architecture review and the 463-test full gate are complete; separately authorized disposable-live acceptance remains an explicit gate and is not assumed.
 - Continue through #104 → #105 → #106 → #107. M1–M3 keep supervised human merges; M4 requires an explicit policy change. M1-generated `pending-app` clones do not gain ongoing publication/PR authority, and ruleset-aware host-job check discovery belongs to M2/M3.
 
 ## Recommended order

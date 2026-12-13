@@ -105,7 +105,7 @@ Names are M0 design inputs, not a requirement to implement every component in on
 
 ## Reboot Resume Instructions
 
-Current saved state: M0 planning and M1 provisioning implementation exist in `add-github-provisioning`. Deterministic tests cover the controller, real Git, launcher, and updater. Full implementation review and separately authorized disposable-live acceptance remain explicit gates. M1 is user-owner only and generated clones remain `pending-app`; M2/M3/M4 are not implemented.
+Current saved state: M0 planning and M1 provisioning implementation exist in `add-github-provisioning`. Deterministic tests cover the controller, real Git, launcher, and updater. Independent implementation review and the 463-test full gate are complete, with findings fixed and regression-tested. Separately authorized disposable-live acceptance remains an explicit gate. M1 is user-owner only and generated clones remain `pending-app`; M2/M3/M4 are not implemented.
 
 1. Return to the repository root and update `main` with `git pull --ff-only origin main`.
 2. Read `AGENTS.md`, `.ai/council/POLICY.md`, this roadmap, and `docs/superpowers/specs/2026-12-12-github-provisioning-design.md`.
