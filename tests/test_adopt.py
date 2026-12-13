@@ -121,6 +121,8 @@ class AdoptionTests(unittest.TestCase):
             'tools/council_statistics.py',
             'tools/council_automation.py',
             'tools/council_bootstrap.py',
+            'tools/council_provision.py',
+            'tests/test_provision.py',
             'tests/test_automation.py',
             'tests/test_bootstrap.py',
             'tests/test_statistics.py',

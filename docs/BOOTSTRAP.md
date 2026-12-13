@@ -1,12 +1,14 @@
 # Bootstrap one isolated project
 
 ## New repository
-1. Push this skeleton as `YOUR_ORG/ai-council-template`, then in GitHub enable **Settings → Template repository**.
-2. `gh repo create YOUR_ORG/new-app --private --template YOUR_ORG/ai-council-template --clone`
-3. `cd new-app && ./ai-council up && ./ai-council login`
-4. Authenticate with each official CLI, then `./ai-council ui` and `./ai-council url` from a separate terminal.
-5. Set `.ai/council/project.json` test_command; set up the app's own toolchain in Dockerfile and CI setup script.
-6. Enable a GitHub ruleset for the default branch, require CI and PRs; approve/merge manually.
+1. Push this skeleton as `YOUR_USER/ai-council-template`, then in GitHub enable **Settings → Template repository**.
+2. From the template checkout, run `./ai-council provision --owner YOUR_USER --name new-app --template YOUR_USER/ai-council-template --path /absolute/path/new-app --private` to preview without writes.
+3. Repeat the identical request with `--apply`. Host `gh` authentication needs repository and `project` scopes; M1 supports user owners only, and private rulesets require a supported plan.
+4. Review the generated setup branch and human-merge its PR. Repeat the original request with `--status` to verify the merge, or `--reconcile` after an interrupted operation. Only `--apply` resumes mutations.
+5. `cd /absolute/path/new-app && ./ai-council up && ./ai-council login`, then authenticate with each official CLI.
+6. Set the app's own toolchain in Dockerfile and CI setup script. Preserve the generated Project mapping and set the actual project `test_command` through a reviewed change.
+
+Provisioning stores only sanitized identities in `$HOME/.config/ai-council/provisioning/` and never copies host credentials into the clone. Its `pending-app` configuration disables ambient host publication/PR operations until the separate M2 App broker or a distinct approved ongoing credential exists. M3 lifecycle automation, M4 delegated merges, organization support, automatic remote deletion, and ruleset-aware host-job check discovery are not part of M1. See [Usage](USAGE.md#create-or-adopt-a-project) for the complete contract.
 
 ## Existing repository
 1. Clone the existing repo and create a new branch; do not replace its existing files.

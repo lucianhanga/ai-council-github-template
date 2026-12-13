@@ -1,6 +1,6 @@
 # AI Council — Current Implementation Reference
 
-> Status date: 2026-12-05
+> Status date: 2026-12-13
 >
 > Audience: AI coding agents and operators maintaining or using the AI Council template. This document describes implemented behavior, not aspirational architecture. Read `AGENTS.md` and `.ai/council/POLICY.md` before changing the system.
 
@@ -36,6 +36,14 @@ Cezar has been removed from the current image, launcher, dependency manifest, an
 - No branch deletion.
 
 The ruleset currently requires zero approving reviews to support solo development. This does not remove the need for objective checks and human review.
+
+### M1 host provisioning
+
+`./ai-council provision` dispatches directly to `tools/council_provision.py` on the host. A complete bounded request previews locally by default; explicit `--apply` provisions a template-derived user-owned repository, exact protected-main ruleset, linked Projects v2 Status/Iteration/Priority/Estimate fields, canonical local clone, and generated setup PR. `--status` and `--reconcile` use fixed remote reads plus sanitized journal writes; only apply resumes remote/Git mutations. Merged setup status requires the exact PR and merge commit.
+
+Deterministic request keys and nonce-derived markers, request/repository/path locks, bounded compacted 0600 journals, explicit accepted-identity schemas, and per-operation recovery prevent implicit duplicate creation. Real-Git/fake-transport tests cover lost repository, ruleset, Project, field, link, clone, push, and PR responses, concurrent requests, dirty or symlinked paths, and secret/permission refusal. The Git credential helper is command-scoped to `gh auth git-credential`, with prompting/tracing disabled and no persistent repository helper configuration. Delivery writes preserve project-owned fields and use no-follow atomic files.
+
+M1 rejects organization owners. Private rulesets require a supported owner plan. Generated delivery configuration is `pending-app`, so ambient host publication/PR operations refuse until M2 or a distinct approved ongoing credential. M2 App onboarding/token brokerage, ruleset-aware host-job check discovery, M3 lifecycle automation, and M4 delegated merge remain unimplemented. No disposable-live GitHub provisioning success is claimed without separately authorized acceptance.
 
 ## 3. Implemented component map
 

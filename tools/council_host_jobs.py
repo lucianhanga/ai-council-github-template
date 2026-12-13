@@ -128,6 +128,8 @@ def repository(root):
         raise HostJobError(409, 'Repository identity is unavailable')
     if not re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+', config['repository']):
         raise HostJobError(409, 'Repository identity is invalid')
+    if config.get('authStatus') == 'pending-app':
+        raise HostJobError(409, 'Host publication and PR operations require the M2 App broker or a distinct approved ongoing credential')
     return config['repository']
 
 
@@ -215,6 +217,7 @@ def execute(root, payload):
         revision = payload.get('revision')
         if not isinstance(revision, str) or not re.fullmatch(r'[a-f0-9]{64}', revision):
             raise HostJobError(400, 'Exact plan revision is required')
+        repository(root)
         return publish_plan(root, apply=True, revision=revision)
     if action == 'pr-create':
         evidence = implementation_evidence(root, payload.get('runId'))

@@ -41,9 +41,9 @@ M1–M3 deliver the useful MVP with supervised merges. M4 separately adds delega
 
 Ticket: [#103](https://github.com/lucianhanga/ai-council-github-template/issues/103)
 
-- [ ] Produce the approved OpenSpec proposal/design covering account types, App ownership, permission matrix, credential storage, PAT fallback, threat model, merge policy, and disposable-live resources.
-- [ ] Strictly validate planning artifacts and complete independent security/architecture review.
-- [ ] Produce independently reviewable M1 tasks before writing product code.
+- [x] Produce the approved OpenSpec proposal/design covering account types, App ownership, permission matrix, credential storage, PAT fallback, threat model, merge policy, and disposable-live resources.
+- [x] Strictly validate planning artifacts and complete independent security/architecture review.
+- [x] Produce independently reviewable M1 tasks before writing product code.
 
 ### M1 — Repository and Project provisioning
 
@@ -51,8 +51,8 @@ Ticket: [#104](https://github.com/lucianhanga/ai-council-github-template/issues/
 
 Depends on #103.
 
-- [ ] Add host-only preview/apply/status/reconcile provisioning with exact repository, template, branch/CI, Project, and local-path evidence.
-- [ ] Add bounded idempotent journals and conflict/uncertain recovery without auto-deletion.
+- [x] Add host-only preview/apply/status/reconcile provisioning with exact repository, template, branch/CI, Project, and local-path evidence.
+- [x] Add bounded idempotent journals and conflict/uncertain recovery without auto-deletion.
 - [ ] Pass fake-transport, real-Git, strict OpenSpec, full quality-gate, independent review, and authorized disposable-live acceptance.
 
 ### M2 — GitHub App onboarding and credential broker
@@ -105,15 +105,15 @@ Names are M0 design inputs, not a requirement to implement every component in on
 
 ## Reboot Resume Instructions
 
-Current saved state: planning and tickets only. No provisioning implementation exists yet.
+Current saved state: M0 planning and M1 provisioning implementation exist in `add-github-provisioning`. Deterministic tests cover the controller, real Git, launcher, and updater. Independent implementation review and the 463-test full gate are complete, with findings fixed and regression-tested. Separately authorized disposable-live acceptance remains an explicit gate. M1 is user-owner only and generated clones remain `pending-app`; M2/M3/M4 are not implemented.
 
 1. Return to the repository root and update `main` with `git pull --ff-only origin main`.
 2. Read `AGENTS.md`, `.ai/council/POLICY.md`, this roadmap, and `docs/superpowers/specs/2026-12-12-github-provisioning-design.md`.
 3. Open epic [#102](https://github.com/lucianhanga/ai-council-github-template/issues/102) and confirm the milestone checklist.
-4. Start with [#103](https://github.com/lucianhanga/ai-council-github-template/issues/103), not M1 product code.
-5. Use the OpenSpec proposal workflow for M0, obtain exact human approval of the security/permission design, then continue through #104 → #105 → #106 → #107 in order.
+4. Resume [#104](https://github.com/lucianhanga/ai-council-github-template/issues/104) through the active `add-github-provisioning` apply state; verify its review and live-acceptance checkboxes rather than assuming them.
+5. After M1 acceptance and archive, use a focused OpenSpec proposal for #105, then continue #106 → #107 in order.
 6. Do not enable delegated merges while implementing M1–M3.
 
 Suggested resume prompt:
 
-> Resume the GitHub provisioning iteration. Read the saved design and roadmap, then continue epic #102 starting with ticket #103. Preserve the GitHub App/host-only credential model and supervised merges through M3.
+> Resume `add-github-provisioning`. Read the saved design, roadmap, and OpenSpec apply state, then finish #104 review/acceptance before proposing #105. Preserve the GitHub App/host-only credential model, pending-app boundary, and supervised merges through M3.
