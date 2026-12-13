@@ -1169,7 +1169,7 @@ def main(argv=None):
         result = provision(request, action)
         print(json.dumps(result, indent=2, ensure_ascii=True))
         return 0
-    except (ProvisionError, OSError, ValueError) as error:
+    except (ProvisionError, OSError, ValueError, argparse.ArgumentError) as error:
         print(f'Provisioning failed: {str(error)[:200]}', file=sys.stderr)
         return 1
 

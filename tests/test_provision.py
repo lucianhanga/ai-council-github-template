@@ -1,6 +1,7 @@
 import argparse
 import copy
 import hashlib
+import io
 import json
 import os
 import pathlib
@@ -90,6 +91,14 @@ class ProvisioningCase(unittest.TestCase):
         provision.advance_journal(journal, 'repository-created')
         with self.assertRaises(provision.ProvisionError):
             provision.advance_journal(journal, 'validated')
+
+    def test_main_contains_invalid_argument_errors(self):
+        stderr = io.StringIO()
+        with mock.patch('sys.stderr', stderr):
+            result = provision.main(['--owner', 'alice', '--own', 'other', '--name', 'demo', '--template', 'owner/template', '--path', self.request['path']])
+        self.assertEqual(result, 1)
+        self.assertIn('Provisioning failed:', stderr.getvalue())
+        self.assertNotIn('Traceback', stderr.getvalue())
 
     def test_retry_uses_request_key_and_reuses_nonce_derived_remote_identity(self):
         first = self.identity()
