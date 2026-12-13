@@ -87,8 +87,20 @@ def validate_request(request):
         value = request[field]
         if not isinstance(value, str) or not value or len(value) > maximum or any(ord(character) < 32 or ord(character) == 127 for character in value):
             raise ProvisionError(f'{field} is invalid')
-    request['path'] = os.path.abspath(os.path.expanduser(request['path']))
+    absolute = pathlib.Path(os.path.abspath(os.path.expanduser(request['path'])))
+    canonical_parent = pathlib.Path(os.path.realpath(str(absolute.parent)))
+    request['path'] = str(canonical_parent / absolute.name)
     return request
+
+
+def validate_clone_destination(path):
+    path = pathlib.Path(path)
+    if path.is_symlink():
+        raise ProvisionError('Clone path must not be a symlink')
+    if path.exists() and not path.is_dir():
+        raise ProvisionError('Clone path is not a directory')
+    if path.exists() and any(path.iterdir()):
+        raise ProvisionError('Clone path is occupied or unrelated')
 
 
 def parse_request(argv):
@@ -101,7 +113,7 @@ def parse_request(argv):
             if option in seen:
                 raise argparse.ArgumentError(None, f'Duplicate provisioning option: {option}')
             seen.add(option)
-    parser = ProvisionArgumentParser(prog='ai-council provision', exit_on_error=False)
+    parser = ProvisionArgumentParser(prog='ai-council provision', exit_on_error=False, allow_abbrev=False)
     actions = parser.add_mutually_exclusive_group()
     actions.add_argument('--apply', action='store_true')
     actions.add_argument('--status', action='store_true')
@@ -250,12 +262,12 @@ def compact_journal(journal):
 
 
 def write_journal(root, journal):
+    journal['updatedAt'] = utc_now()
     if len(journal['transitions']) > MAX_TRANSITIONS:
         compact_journal(journal)
     if len(json.dumps(journal, separators=(',', ':'), ensure_ascii=True).encode()) + 1 > MAX_JOURNAL_BYTES:
         compact_journal(journal)
     validate_journal(journal)
-    journal['updatedAt'] = utc_now()
     path = journal_path(root, journal['requestKey'])
     if path.exists() and (path.is_symlink() or not stat.S_ISREG(path.stat().st_mode) or path.stat().st_uid != os.getuid() or stat.S_IMODE(path.stat().st_mode) != 0o600):
         raise ProvisionError('Provisioning journal ownership or permissions are invalid')
@@ -357,11 +369,20 @@ def git_environment():
     return {
         'GIT_TERMINAL_PROMPT': '0', 'GCM_INTERACTIVE': 'never', 'GH_PROMPT_DISABLED': '1',
         'GIT_TRACE': '0', 'GIT_CURL_VERBOSE': '0', 'GIT_TRACE_PERFORMANCE': '0',
+        'GH_HOST': 'github.com', 'GIT_OPTIONAL_LOCKS': '0',
         'GIT_CONFIG_COUNT': '3',
         'GIT_CONFIG_KEY_0': 'credential.helper', 'GIT_CONFIG_VALUE_0': '',
         'GIT_CONFIG_KEY_1': 'credential.helper', 'GIT_CONFIG_VALUE_1': '!gh auth git-credential',
         'GIT_CONFIG_KEY_2': 'credential.useHttpPath', 'GIT_CONFIG_VALUE_2': 'true',
     }
+
+
+def bounded_nodes(connection):
+    nodes = connection.get('nodes', []) if isinstance(connection, dict) else []
+    page = connection.get('pageInfo', {}) if isinstance(connection, dict) else {}
+    if not isinstance(nodes, list) or len(nodes) >= 100 or page.get('hasNextPage') is True:
+        raise ProvisionError('Remote listing is incomplete or exceeds its bounded page')
+    return nodes
 
 
 class GitHubHost:
@@ -371,7 +392,7 @@ class GitHubHost:
     def run(self, arguments, input_data=None, git=False):
         if not isinstance(arguments, list) or not arguments or any(not isinstance(value, str) for value in arguments):
             raise ProvisionError('Host command is invalid')
-        environment = git_environment() if git else {'GH_PROMPT_DISABLED': '1', 'GIT_TERMINAL_PROMPT': '0'}
+        environment = git_environment() if git else {'GH_PROMPT_DISABLED': '1', 'GIT_TERMINAL_PROMPT': '0', 'GH_HOST': 'github.com'}
         try:
             if self.runner is None:
                 result = subprocess.run(arguments, input=input_data, capture_output=True, text=True, timeout=30, env=dict(os.environ, **environment))
@@ -415,6 +436,10 @@ class GitHubHost:
     def owner_view(self, owner):
         owner_data = self.call(['gh', 'api', f'users/{urllib.parse.quote(owner, safe="")}'])
         current = self.call(['gh', 'api', '/user']) if owner_data.get('type') == 'User' else {}
+        if owner_data.get('type') == 'User' and (
+                current.get('node_id') != owner_data.get('node_id')
+                or current.get('login', '').lower() != owner_data.get('login', '').lower()):
+            raise ProvisionError('Requested owner must match the authenticated GitHub user')
         return {**owner_data, 'plan': current.get('plan', {})}
 
     def remote_head(self, repository, branch):
@@ -464,11 +489,11 @@ class GitHubHost:
             raise ProvisionUncertain('Created repository requires exact reconciliation')
         return repository
 
-    def protect_repository(self, repository, identity):
+    def protect_repository(self, repository, identity, template_head):
         branch = repository.get('default_branch')
         if not isinstance(branch, str) or not branch:
             raise ProvisionError('Repository default branch is unavailable')
-        if repository.get('head') != repository.get('templateHead'):
+        if repository.get('head') != template_head:
             raise ProvisionError('Generated repository does not match the preflight template head')
         payload = ruleset_payload(branch, identity)
         self.call(['gh', 'api', '--method', 'POST', f'repos/{repository["full_name"]}/rulesets', '--input', '-'], json.dumps(payload))
@@ -480,6 +505,8 @@ class GitHubHost:
     def find_ruleset(self, repository, identity):
         repository_name = repository['full_name']
         rulesets = self.call(['gh', 'api', f'repos/{repository_name}/rulesets'])
+        if not isinstance(rulesets, list) or len(rulesets) >= 100:
+            raise ProvisionError('Ruleset listing is incomplete or exceeds its bounded page')
         marker = resource_markers(identity)['rulesetName']
         matches = [item for item in rulesets if item.get('name') == marker]
         if len(matches) > 1:
@@ -516,9 +543,12 @@ class GitHubHost:
 
     def find_project(self, request, identity):
         owner = self.owner_view(request['owner'])
-        query = 'query($login:String!){user(login:$login){projectsV2(first:100){nodes{id number title}}}}' if owner['type'] == 'User' else 'query($login:String!){organization(login:$login){projectsV2(first:100){nodes{id number title}}}}'
+        query = 'query($login:String!){user(login:$login){projectsV2(first:100){nodes{id number title} pageInfo{hasNextPage endCursor}}}}' if owner['type'] == 'User' else 'query($login:String!){organization(login:$login){projectsV2(first:100){nodes{id number title} pageInfo{hasNextPage endCursor}}}}'
         data = self.graphql(query, {'login': request['owner']})
-        nodes = data.get('user', data.get('organization', {})).get('projectsV2', {}).get('nodes', [])
+        owner_result = data.get('user', data.get('organization'))
+        if not isinstance(owner_result, dict):
+            raise ProvisionError('Project owner listing is unavailable')
+        nodes = bounded_nodes(owner_result.get('projectsV2', {}))
         marker = request['projectTitle'] + resource_markers(identity)['projectTitle']
         matches = [project for project in nodes if project.get('title') == marker]
         if len(matches) > 1:
@@ -526,11 +556,14 @@ class GitHubHost:
         return matches[0] if matches else None
 
     def project_state(self, project):
-        query = 'query($projectId:ID!,$repositoryId:ID!){node(id:$projectId){... on ProjectV2{fields(first:100){nodes{... on ProjectV2Field{id name dataType} ... on ProjectV2SingleSelectField{id name dataType options{id name}} ... on ProjectV2IterationField{id name dataType configuration{duration}}}}}} repository:node(id:$repositoryId){... on Repository{projectsV2(first:100){nodes{id}}}}}'
+        query = 'query($projectId:ID!,$repositoryId:ID!){node(id:$projectId){... on ProjectV2{fields(first:100){nodes{... on ProjectV2Field{id name dataType} ... on ProjectV2SingleSelectField{id name dataType options{id name}} ... on ProjectV2IterationField{id name dataType configuration{duration}}} pageInfo{hasNextPage endCursor}}}} repository:node(id:$repositoryId){... on Repository{projectsV2(first:100){nodes{id} pageInfo{hasNextPage endCursor}}}}}'
         data = self.graphql(query, {'projectId': project['id'], 'repositoryId': project['repositoryId']})
-        fields = data.get('node', {}).get('fields', {}).get('nodes', [])
+        if not isinstance(data.get('node'), dict) or not isinstance(data.get('repository'), dict):
+            raise ProvisionError('Project or repository response is unavailable')
+        fields = bounded_nodes(data['node'].get('fields', {}))
+        linked_projects = bounded_nodes(data['repository'].get('projectsV2', {}))
         linked = project['id'] in {
-            item.get('id') for item in data.get('repository', {}).get('projectsV2', {}).get('nodes', [])
+            item.get('id') for item in linked_projects
             if isinstance(item, dict)
         }
         if not isinstance(fields, list) or any(not isinstance(field, dict) for field in fields):
@@ -577,6 +610,10 @@ class GitHubHost:
         progress('accepted', 'project-link', True)
         return {'project': project, 'fields': state['fields'], 'linked': True}
 
+    def find_setup_head(self, identity, clone):
+        branch = resource_markers(identity)['setupBranch']
+        return git_output(clone['path'], 'rev-parse', '--verify', f'refs/heads/{branch}')
+
     def find_pull_request(self, request, identity):
         markers = resource_markers(identity)
         fields = 'number,url,title,body,headRefName,baseRefName,headRefOid,state,mergedAt,mergeCommit'
@@ -584,6 +621,8 @@ class GitHubHost:
             'gh', 'pr', 'list', '--repo', request['repository'], '--head', markers['setupBranch'],
             '--base', 'main', '--state', 'all', '--limit', '100', '--json', fields,
         ])
+        if not isinstance(pulls, list) or len(pulls) >= 100:
+            raise ProvisionError('Setup PR listing is incomplete or exceeds its bounded page')
         matches = [pr for pr in pulls if pr.get('title') == markers['prTitle'] and pr.get('body') == f'Provisioning request {identity["requestId"]}']
         if len(matches) > 1:
             raise ProvisionError('Setup PR marker is ambiguous')
@@ -665,11 +704,18 @@ class GitHubHost:
         if head == clone['head'] or git_output(path, 'rev-parse', 'HEAD^') != clone['head']:
             raise ProvisionError('Setup branch must contain exactly one generated configuration commit')
         try:
-            self.run(['git', '-C', str(path), '-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential', '-c', 'credential.useHttpPath=true', 'push', '-u', 'origin', branch], git=True)
-        except ProvisionError as push_error:
-            remote = self.remote_head(request['repository'], branch)
-            if remote != head:
-                raise ProvisionUncertain('Setup push requires exact reconciliation') from push_error
+            remote_before = self.remote_head(request['repository'], branch)
+        except ProvisionNotFound:
+            remote_before = None
+        if remote_before is None:
+            try:
+                self.run(['git', '-C', str(path), '-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential', '-c', 'credential.useHttpPath=true', 'push', '-u', 'origin', branch], git=True)
+            except ProvisionError as push_error:
+                remote = self.remote_head(request['repository'], branch)
+                if remote != head:
+                    raise ProvisionUncertain('Setup push requires exact reconciliation') from push_error
+        elif remote_before != head:
+            raise ProvisionError('Remote setup branch conflicts with the generated head')
         remote = self.remote_head(request['repository'], branch)
         if remote != head:
             raise ProvisionUncertain('Setup push requires exact reconciliation')
@@ -692,14 +738,15 @@ class GitHubHost:
 
 def git_output(path, *arguments):
     try:
-        result = subprocess.run(['git', '-C', str(path), *arguments], check=True, capture_output=True, text=True, timeout=30)
+        result = subprocess.run(['git', '-C', str(path), *arguments], check=True, capture_output=True, text=True, timeout=30, env=dict(os.environ, GIT_OPTIONAL_LOCKS='0'))
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as error:
         raise ProvisionError('Local Git operation failed or conflicts with provisioning') from error
     return result.stdout.strip()
 
 
-def preflight(host, request):
+def preflight(host, request, identity=None):
     validate_request(request)
+    validate_clone_destination(request['path'])
     scopes = host.auth_scopes()
     required = {'project'}
     if request['visibility'] == 'private':
@@ -720,6 +767,8 @@ def preflight(host, request):
     existing = host.repository_view(request['repository'])
     if existing is not None:
         raise ProvisionError('Target repository already exists')
+    if identity is not None and host.find_project(request, identity) is not None:
+        raise ProvisionError('Project marker existed before provisioning')
     return {'owner': owner, 'template': template}
 
 
@@ -999,6 +1048,9 @@ def reconcile_resources(host, request, identity, journal):
     if 'setup-pr' in journal['markerAbsence'] and 'pr' not in journal['accepted']:
         found = host.find_pull_request(request, identity)
         if found is not None:
+            clone = journal['accepted'].get('clone')
+            if clone is None or found.get('headRefOid') != host.find_setup_head(identity, clone):
+                raise ProvisionError('Setup PR head does not match the generated local setup commit')
             adopt_marker(journal, 'setup-pr', identity['requestId'], True)
             advance_journal(journal, 'setup-pr-created', {'pr': accepted_pr(found)})
             advance_journal(journal, 'awaiting-human-merge')
@@ -1010,7 +1062,8 @@ def refresh_setup_status(host, request, identity, journal):
     if accepted is None or journal['phase'] not in ('setup-pr-created', 'awaiting-human-merge', 'complete'):
         return journal
     current = host.find_pull_request(request, identity)
-    if current is None or current.get('number') != accepted.get('number') or current.get('url') != accepted.get('url'):
+    if (current is None or current.get('number') != accepted.get('number') or current.get('url') != accepted.get('url')
+            or current.get('headRefOid') != accepted.get('headRefOid')):
         raise ProvisionError('Setup PR no longer matches the accepted identity')
     journal['accepted']['pr'] = accepted_pr(current)
     if current.get('state') == 'MERGED':
@@ -1051,7 +1104,7 @@ def provision(request, action='preview', host=None, journal_root=None):
             if journal['phase'] in ('awaiting-human-merge', 'complete'):
                 return write_journal(journal_root, journal)
             if journal['phase'] == 'validated' and 'repository' not in journal['accepted']:
-                evidence = preflight(host, request)
+                evidence = preflight(host, request, identity)
                 journal['template'] = {
                     'node_id': evidence['template']['node_id'], 'head': evidence['template']['head'],
                 }
@@ -1059,7 +1112,8 @@ def provision(request, action='preview', host=None, journal_root=None):
                 write_journal(journal_root, journal)
             if 'repository' not in journal['accepted']:
                 repository = host.create_repository(request, identity)
-                repository['templateHead'] = journal['template']['head']
+                if repository.get('head') != journal['template']['head']:
+                    raise ProvisionError('Generated repository does not match the preflight template head')
                 advance_journal(journal, 'repository-created', {'repository': accepted_repository(repository)})
                 write_journal(journal_root, journal)
             repository = journal['accepted'].get('repository')
@@ -1071,7 +1125,7 @@ def provision(request, action='preview', host=None, journal_root=None):
             if repository.get('head') != journal['template']['head']:
                 raise ProvisionError('Generated repository does not match the preflight template head')
             if 'ruleset' not in journal['accepted']:
-                ruleset = host.protect_repository(repository, identity)
+                ruleset = host.protect_repository(repository, identity, journal['template']['head'])
                 advance_journal(journal, 'repository-protected', {'ruleset': selected_fields(ruleset, 'id', 'name')})
                 write_journal(journal_root, journal)
             if 'project' not in journal['accepted']:

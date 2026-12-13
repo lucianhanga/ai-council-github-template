@@ -217,6 +217,7 @@ def execute(root, payload):
         revision = payload.get('revision')
         if not isinstance(revision, str) or not re.fullmatch(r'[a-f0-9]{64}', revision):
             raise HostJobError(400, 'Exact plan revision is required')
+        repository(root)
         return publish_plan(root, apply=True, revision=revision)
     if action == 'pr-create':
         evidence = implementation_evidence(root, payload.get('runId'))

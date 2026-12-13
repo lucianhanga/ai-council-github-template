@@ -2,6 +2,7 @@ import argparse
 import copy
 import hashlib
 import json
+import os
 import pathlib
 import subprocess
 import tempfile
@@ -16,7 +17,7 @@ class ProvisioningCase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.root = pathlib.Path(self.tmp.name)
+        self.root = pathlib.Path(os.path.realpath(self.tmp.name))
         self.journals = self.root / 'journals'
         self.request = {
             'owner': 'alice', 'name': 'demo-app', 'repository': 'alice/demo-app',
@@ -65,6 +66,11 @@ class ProvisioningCase(unittest.TestCase):
         with self.assertRaises(argparse.ArgumentError):
             provision.parse_request([
                 '--owner', 'alice', '--owner', 'other', '--name', 'demo',
+                '--template', 'owner/template', '--path', self.request['path'],
+            ])
+        with self.assertRaises(argparse.ArgumentError):
+            provision.parse_request([
+                '--owner', 'alice', '--own', 'other', '--name', 'demo',
                 '--template', 'owner/template', '--path', self.request['path'],
             ])
 
@@ -140,6 +146,22 @@ class ProvisioningCase(unittest.TestCase):
         for thread in threads:
             thread.join()
         self.assertEqual(maximum, 1)
+
+    def test_timestamp_update_cannot_exceed_journal_bound(self):
+        journal = provision.new_journal(self.identity(), self.request)
+        journal['updatedAt'] = 'x'
+        journal['accepted']['padding'] = ''
+        remaining = provision.MAX_JOURNAL_BYTES - len(json.dumps(journal, separators=(',', ':'), ensure_ascii=True).encode()) - 1
+        journal['accepted']['padding'] = 'x' * remaining
+        body = json.dumps(journal, separators=(',', ':'), ensure_ascii=True).encode() + b'\n'
+        self.assertEqual(len(body), provision.MAX_JOURNAL_BYTES)
+        path = provision.journal_path(self.journals, journal['requestKey'])
+        path.write_bytes(body)
+        path.chmod(0o600)
+        with self.assertRaises(provision.ProvisionError):
+            provision.write_journal(self.journals, journal)
+        self.assertLessEqual(len(path.read_bytes()), provision.MAX_JOURNAL_BYTES)
+        self.assertEqual(path.read_bytes(), body)
 
     def test_locks_reject_symlinked_journal_root_before_writing(self):
         identity = self.identity()
@@ -319,6 +341,58 @@ class HostContractTests(unittest.TestCase):
         with self.assertRaises(provision.ProvisionError):
             host.find_project(self.request, identity)
 
+    def test_owner_must_match_the_authenticated_user(self):
+        def runner(arguments, input_data, timeout, environment):
+            payload = {'type': 'User', 'login': 'alice', 'node_id': 'requested-node'}
+            if arguments[-1] == '/user':
+                payload = {'type': 'User', 'login': 'other', 'node_id': 'authenticated-node'}
+            return subprocess.CompletedProcess(arguments, 0, stdout=json.dumps(payload), stderr='')
+        with self.assertRaises(provision.ProvisionError):
+            provision.GitHubHost(runner=runner).owner_view('alice')
+
+    def test_local_git_reads_disable_optional_locks(self):
+        result = subprocess.CompletedProcess(['git'], 0, stdout='', stderr='')
+        with mock.patch('tools.council_provision.subprocess.run', return_value=result) as run:
+            provision.git_output('/tmp', 'status', '--porcelain')
+        self.assertEqual(run.call_args.kwargs['env']['GIT_OPTIONAL_LOCKS'], '0')
+
+    def test_bounded_remote_reads_fail_closed_on_truncation(self):
+        identity = self.identity()
+        host = provision.GitHubHost()
+        host.owner_view = mock.Mock(return_value={'type': 'User', 'node_id': 'owner-node'})
+        host.graphql = mock.Mock(return_value={'user': {'projectsV2': {'nodes': [], 'pageInfo': {'hasNextPage': True, 'endCursor': 'next'}}}})
+        with self.assertRaises(provision.ProvisionError):
+            host.find_project(self.request, identity)
+        host.graphql = mock.Mock(return_value={
+            'node': {'fields': {'nodes': [], 'pageInfo': {'hasNextPage': True, 'endCursor': 'next'}}},
+            'repository': {'projectsV2': {'nodes': [], 'pageInfo': {'hasNextPage': False, 'endCursor': None}}},
+        })
+        with self.assertRaises(provision.ProvisionError):
+            host.project_state({'id': 'project-node', 'repositoryId': 'repository-node'})
+        host.call = mock.Mock(return_value=[{'id': index, 'name': 'unrelated'} for index in range(100)])
+        with self.assertRaises(provision.ProvisionError):
+            host.find_ruleset({'full_name': 'alice/demo-app', 'default_branch': 'main'}, identity)
+        host.call = mock.Mock(return_value=[{'title': 'unrelated'} for _ in range(100)])
+        with self.assertRaises(provision.ProvisionError):
+            host.find_pull_request(self.request, identity)
+
+    def test_real_host_commands_pin_github_host(self):
+        result = subprocess.CompletedProcess(['gh'], 0, stdout='{}', stderr='')
+        with mock.patch.dict(os.environ, {'GH_HOST': 'attacker.invalid'}), mock.patch('tools.council_provision.subprocess.run', return_value=result) as run:
+            provision.GitHubHost().run(['gh', 'api', '/user'])
+        self.assertEqual(run.call_args.kwargs['env']['GH_HOST'], 'github.com')
+
+    def test_real_host_protection_uses_explicit_journaled_template_head(self):
+        host = provision.GitHubHost()
+        host.call = mock.Mock()
+        host.find_ruleset = mock.Mock(return_value={'id': 'ruleset-node', 'name': 'expected'})
+        repository = {'node_id': 'repository-node', 'full_name': 'alice/demo-app', 'default_branch': 'main', 'head': 'a' * 40}
+        result = host.protect_repository(repository, self.identity(), 'a' * 40)
+        self.assertEqual(result['id'], 'ruleset-node')
+        self.assertEqual(host.call.call_args.args[0][3], 'POST')
+        with self.assertRaises(provision.ProvisionError):
+            host.protect_repository(repository, self.identity(), 'b' * 40)
+
     def test_project_configuration_recovers_lost_field_and_link_without_duplicates(self):
         for failure in (None, 'Priority', 'project-link'):
             with self.subTest(failure=failure):
@@ -434,6 +508,7 @@ class FakeHost:
         self.field_mutations = []
         self.clone = None
         self.pr = None
+        self.setup_head = None
         self.template = {'node_id': 'template-node', 'is_template': True, 'default_branch': 'main', 'head': 'a' * 40}
         self.owner = {'type': 'User', 'node_id': 'owner-node', 'plan': {'name': 'pro'}}
 
@@ -472,7 +547,9 @@ class FakeHost:
         expected = provision.resource_markers(identity)['repositoryDescription']
         return self.repository if self.repository.get('description') == expected else None
 
-    def protect_repository(self, repository, identity):
+    def protect_repository(self, repository, identity, template_head):
+        if repository.get('head') != template_head:
+            raise provision.ProvisionError('Generated repository does not match the preflight template head')
         self.mutations.append('ruleset')
         self.ruleset = {'id': 'ruleset-node', 'name': provision.resource_markers(identity)['rulesetName']}
         self.maybe_fail('repository-protected')
@@ -541,6 +618,8 @@ class FakeHost:
     def clone_repository(self, request, identity):
         self.mutations.append('clone')
         path = pathlib.Path(request['path'])
+        if path.exists() and any(path.iterdir()):
+            raise provision.ProvisionError('Clone path is occupied or unrelated')
         path.mkdir(parents=True, exist_ok=True)
         subprocess.run(['git', 'init', '-q', '-b', 'main', str(path)], check=True)
         subprocess.run(['git', '-C', str(path), 'remote', 'add', 'origin', f"https://github.com/{request['repository']}.git"], check=True)
@@ -553,12 +632,16 @@ class FakeHost:
 
     def setup_pull_request(self, request, identity, clone):
         self.mutations.append('setup-pr')
+        self.setup_head = 'd' * 40
         self.pr = {
             'number': 1, 'url': f"https://github.com/{request['repository']}/pull/1",
-            'headSha': clone['head'], 'base': 'main', 'state': 'OPEN', 'mergeCommit': None,
+            'headSha': clone['head'], 'headRefOid': self.setup_head, 'base': 'main', 'state': 'OPEN', 'mergeCommit': None,
         }
         self.maybe_fail('setup-pr-created')
         return self.pr
+
+    def find_setup_head(self, identity, clone):
+        return self.setup_head
 
     def find_pull_request(self, request, identity):
         if not self.pr:
@@ -584,6 +667,20 @@ class ProvisioningFlowTests(unittest.TestCase):
         self.assertNotIn('permissions', journal['accepted']['repository'])
         self.assertNotIn('html_url', journal['accepted']['repository'])
         self.assertEqual(journal['accepted']['pr']['number'], 1)
+
+    def test_generated_head_mismatch_is_never_accepted_or_protected(self):
+        host = FakeHost()
+        original = host.create_repository
+        def mismatch(request, identity):
+            repository = original(request, identity)
+            repository['head'] = 'b' * 40
+            return repository
+        host.create_repository = mismatch
+        with self.assertRaises(provision.ProvisionError):
+            provision.provision(self.request, 'apply', host=host, journal_root=self.journals)
+        journal = provision.load_journal(self.journals, provision.request_key(self.request))
+        self.assertNotIn('repository', journal['accepted'])
+        self.assertNotIn('ruleset', host.mutations)
 
     def test_repeat_apply_has_no_duplicate_mutation(self):
         host = FakeHost()
@@ -664,6 +761,16 @@ class ProvisioningFlowTests(unittest.TestCase):
         self.assertEqual(result['status'], 'awaiting-human-merge')
         self.assertEqual(host.mutations.count('clone'), 1)
 
+    def test_recovered_pr_must_match_generated_setup_head(self):
+        host = FakeHost(fail_at='setup-pr-created')
+        with self.assertRaises(provision.ProvisionUncertain):
+            provision.provision(self.request, 'apply', host=host, journal_root=self.journals)
+        host.pr['headRefOid'] = 'b' * 40
+        with self.assertRaises(provision.ProvisionError):
+            provision.provision(self.request, 'apply', host=host, journal_root=self.journals)
+        journal = provision.load_journal(self.journals, provision.request_key(self.request))
+        self.assertNotIn('pr', journal['accepted'])
+
     def test_status_and_reconcile_do_not_mutate_remote_or_git(self):
         host = FakeHost()
         provision.provision(self.request, 'apply', host=host, journal_root=self.journals)
@@ -715,7 +822,59 @@ class ProvisioningFlowTests(unittest.TestCase):
         config['delivery'].pop('authStatus')
         (config_root / '.ai/council/project.json').write_text(json.dumps(config))
         self.assertEqual(council_host_jobs.repository(config_root), 'alice/demo-app')
+        with mock.patch.object(council_host_jobs, 'load_delivery_config', return_value={'repository': 'alice/demo-app', 'authStatus': 'pending-app'}), mock.patch.object(council_host_jobs, 'publish_plan') as publish:
+            with self.assertRaises(council_host_jobs.HostJobError):
+                council_host_jobs.execute(config_root, {'action': 'publish', 'revision': 'a' * 64})
+            publish.assert_not_called()
 
+
+    def test_occupied_path_fails_before_any_remote_mutation(self):
+        path = pathlib.Path(self.request['path'])
+        path.mkdir()
+        (path / 'unrelated.txt').write_text('preserve')
+        host = FakeHost()
+        with self.assertRaises(provision.ProvisionError):
+            provision.provision(self.request, 'apply', host=host, journal_root=self.journals)
+        self.assertEqual(host.mutations, [])
+        self.assertEqual((path / 'unrelated.txt').read_text(), 'preserve')
+
+    def test_preexisting_project_marker_conflicts_before_any_create(self):
+        host = FakeHost()
+        identity = self.identity()
+        host.project = {'id': 'preexisting', 'number': 99, 'title': provision.resource_markers(identity)['projectTitle']}
+        with self.assertRaises(provision.ProvisionError):
+            provision.provision(self.request, 'apply', host=host, journal_root=self.journals)
+        self.assertEqual(host.mutations, [])
+        self.assertEqual(host.project['id'], 'preexisting')
+
+    def test_symlink_parent_aliases_share_one_path_lock(self):
+        real = self.root / 'real'
+        real.mkdir()
+        (self.root / 'alias').symlink_to(real, target_is_directory=True)
+        first = dict(self.request, path=str(real / 'clone'))
+        second = dict(self.request, name='other', repository='alice/other', path=str(self.root / 'alias/clone'), projectTitle='Other')
+        provision.validate_request(first)
+        provision.validate_request(second)
+        active = 0
+        maximum = 0
+        guard = threading.Lock()
+        def worker(request):
+            nonlocal active, maximum
+            identity = provision.identity_for_request(request, self.journals)
+            with provision.target_locks(self.journals, identity, request):
+                with guard:
+                    active += 1
+                    maximum = max(maximum, active)
+                threading.Event().wait(0.02)
+                with guard:
+                    active -= 1
+        threads = [threading.Thread(target=worker, args=(request,)) for request in (first, second)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(first['path'], second['path'])
+        self.assertEqual(maximum, 1)
 
     def test_concurrent_different_requests_cannot_both_create_target_repository(self):
         first = dict(self.request, name='shared-repo', repository='alice/shared-repo')
@@ -818,8 +977,12 @@ class ProvisioningFlowTests(unittest.TestCase):
         clone = {'path': str(clone_path), 'head': subprocess.check_output(['git', '-C', str(clone_path), 'rev-parse', 'HEAD'], text=True).strip(), 'defaultBranch': 'main'}
         provision.write_delivery_config(clone, {'version': 1})
         calls = []
+        push_calls = []
         def runner(arguments, input_data, timeout, environment):
             calls.append((arguments, environment))
+            if 'push' in arguments:
+                push_calls.append(arguments)
+                return subprocess.CompletedProcess(arguments, 0, stdout='', stderr='')
             if arguments[:2] == ['gh', 'pr']:
                 if '--json' in arguments:
                     url = next(value for value in arguments if value.startswith('https://github.com/'))
@@ -830,6 +993,8 @@ class ProvisioningFlowTests(unittest.TestCase):
             if 'rulesets' in arguments[-1]:
                 return subprocess.CompletedProcess(arguments, 0, stdout='[{"id":"ruleset-node"}]', stderr='')
             if 'git/ref' in arguments[-1]:
+                if not push_calls:
+                    raise subprocess.CalledProcessError(1, arguments, stderr='HTTP 404')
                 return subprocess.CompletedProcess(arguments, 0, stdout=json.dumps({'object': {'sha': subprocess.check_output(['git', '-C', str(clone_path), 'rev-parse', 'HEAD'], text=True).strip()}}), stderr='')
             return subprocess.CompletedProcess(arguments, 0, stdout='{}', stderr='')
         host.runner = runner
@@ -853,10 +1018,16 @@ class ProvisioningFlowTests(unittest.TestCase):
         clone = {'path': str(clone_path), 'head': subprocess.check_output(['git', '-C', str(clone_path), 'rev-parse', 'HEAD'], text=True).strip(), 'defaultBranch': 'main'}
         provision.write_delivery_config(clone, {'version': 1})
         create_calls = []
+        push_calls = []
         def runner(arguments, input_data, timeout, environment):
             if 'git/ref' in arguments[-1]:
+                if not push_calls:
+                    raise subprocess.CalledProcessError(1, arguments, stderr='HTTP 404')
                 head = subprocess.check_output(['git', '-C', str(clone_path), 'rev-parse', 'HEAD'], text=True).strip()
                 return subprocess.CompletedProcess(arguments, 0, stdout=json.dumps({'object': {'sha': head}}), stderr='')
+            if 'push' in arguments:
+                push_calls.append(arguments)
+                return subprocess.CompletedProcess(arguments, 0, stdout='', stderr='')
             if arguments[:3] == ['gh', 'pr', 'create']:
                 create_calls.append(arguments)
                 if len(create_calls) == 1:
@@ -875,6 +1046,7 @@ class ProvisioningFlowTests(unittest.TestCase):
         self.assertEqual(result['number'], 9)
         self.assertEqual(subprocess.check_output(['git', '-C', str(clone_path), 'rev-parse', 'HEAD'], text=True).strip(), first_head)
         self.assertEqual(len(create_calls), 2)
+        self.assertEqual(len(push_calls), 1)
 
     def test_lost_setup_push_reconciles_remote_head_before_pr_creation(self):
         host = provision.GitHubHost()
@@ -889,12 +1061,17 @@ class ProvisioningFlowTests(unittest.TestCase):
         clone = {'path': str(clone_path), 'head': subprocess.check_output(['git', '-C', str(clone_path), 'rev-parse', 'HEAD'], text=True).strip(), 'defaultBranch': 'main'}
         provision.write_delivery_config(clone, {'version': 1})
         calls = []
+        push_attempts = []
         def runner(arguments, input_data, timeout, environment):
             calls.append(arguments)
-            if 'push' in arguments and not any(item.startswith('already-failed') for item in calls[:-1]):
-                calls.append('already-failed')
-                raise subprocess.CalledProcessError(1, arguments, stderr='lost push response')
+            if 'push' in arguments:
+                push_attempts.append(arguments)
+                if len(push_attempts) == 1:
+                    raise subprocess.CalledProcessError(1, arguments, stderr='lost push response')
+                return subprocess.CompletedProcess(arguments, 0, stdout='', stderr='')
             if 'git/ref' in arguments[-1]:
+                if not push_attempts:
+                    raise subprocess.CalledProcessError(1, arguments, stderr='HTTP 404')
                 return subprocess.CompletedProcess(arguments, 0, stdout=json.dumps({'object': {'sha': subprocess.check_output(['git', '-C', str(clone_path), 'rev-parse', 'HEAD'], text=True).strip()}}), stderr='')
             if arguments[:2] == ['gh', 'pr']:
                 if '--json' in arguments:
