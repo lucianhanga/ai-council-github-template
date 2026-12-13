@@ -449,6 +449,13 @@ class GitHubHost:
             raise ProvisionError('Remote branch head is invalid')
         return head
 
+    def remote_tree(self, repository, head):
+        payload = self.call(['gh', 'api', f'repos/{repository}/git/commits/{head}'])
+        tree = payload.get('tree', {}).get('sha')
+        if not isinstance(tree, str) or not HEX40.fullmatch(tree):
+            raise ProvisionError('Remote commit tree is invalid')
+        return tree
+
     def repository_view(self, repository):
         try:
             payload = self.call(['gh', 'api', f'repos/{repository}'])
@@ -459,6 +466,7 @@ class GitHubHost:
         branch = payload.get('default_branch')
         if isinstance(branch, str) and branch:
             payload['head'] = self.remote_head(repository, branch)
+            payload['tree'] = self.remote_tree(repository, payload['head'])
         return payload
 
     def template_view(self, template):
@@ -476,7 +484,8 @@ class GitHubHost:
                 or repository.get('description') != expected
                 or not isinstance(repository.get('node_id'), str)
                 or repository.get('default_branch') != 'main'
-                or not HEX40.fullmatch(repository.get('head', ''))):
+                or not HEX40.fullmatch(repository.get('head', ''))
+                or not HEX40.fullmatch(repository.get('tree', ''))):
             raise ProvisionError('Existing repository identity conflicts with the request')
         return repository
 
@@ -489,12 +498,12 @@ class GitHubHost:
             raise ProvisionUncertain('Created repository requires exact reconciliation')
         return repository
 
-    def protect_repository(self, repository, identity, template_head):
+    def protect_repository(self, repository, identity, template):
         branch = repository.get('default_branch')
         if not isinstance(branch, str) or not branch:
             raise ProvisionError('Repository default branch is unavailable')
-        if repository.get('head') != template_head:
-            raise ProvisionError('Generated repository does not match the preflight template head')
+        if repository.get('tree') != template['tree']:
+            raise ProvisionError('Generated repository does not match the preflight template tree')
         payload = ruleset_payload(branch, identity)
         self.call(['gh', 'api', '--method', 'POST', f'repos/{repository["full_name"]}/rulesets', '--input', '-'], json.dumps(payload))
         found = self.find_ruleset(repository, identity)
@@ -761,6 +770,8 @@ def preflight(host, request, identity=None):
         raise ProvisionError('Source repository is not an exact GitHub template')
     if not isinstance(template.get('head'), str) or not HEX40.fullmatch(template['head']):
         raise ProvisionError('Template head is unavailable')
+    if not isinstance(template.get('tree'), str) or not HEX40.fullmatch(template['tree']):
+        raise ProvisionError('Template tree is unavailable')
     plan = owner.get('plan', {}).get('name', '')
     if request['visibility'] == 'private' and plan.lower() not in ('pro', 'team', 'enterprise', 'enterprise cloud'):
         raise ProvisionError('Private repository rulesets require a supported GitHub plan')
@@ -937,7 +948,7 @@ def selected_fields(value, *names):
 
 
 def accepted_repository(repository):
-    return selected_fields(repository, 'node_id', 'full_name', 'default_branch', 'head', 'description')
+    return selected_fields(repository, 'node_id', 'full_name', 'default_branch', 'head', 'tree', 'description')
 
 
 def accepted_project(project):
@@ -1021,11 +1032,32 @@ def reconcile_project_configuration(host, request, identity, journal):
     return journal
 
 
+def backfill_tree_ids(host, request, journal):
+    template = journal.get('template')
+    if isinstance(template, dict) and HEX40.fullmatch(template.get('head', '')):
+        if template.get('tree') is None:
+            template['tree'] = host.remote_tree(request['template'], template['head'])
+        if not HEX40.fullmatch(template.get('tree', '')):
+            raise ProvisionError('Journaled template tree is invalid')
+    repository = journal['accepted'].get('repository')
+    if isinstance(repository, dict) and HEX40.fullmatch(repository.get('head', '')):
+        if repository.get('tree') is None:
+            repository['tree'] = host.remote_tree(request['repository'], repository['head'])
+        if not HEX40.fullmatch(repository.get('tree', '')):
+            raise ProvisionError('Journaled repository tree is invalid')
+    if isinstance(template, dict) and isinstance(repository, dict) and template.get('tree') != repository.get('tree'):
+        raise ProvisionError('Accepted repository tree differs from the reviewed template tree')
+    return journal
+
+
 def reconcile_resources(host, request, identity, journal):
+    journal = backfill_tree_ids(host, request, journal)
     markers = resource_markers(identity)
     if 'repository' in journal['markerAbsence'] and 'repository' not in journal['accepted']:
         found = host.find_repository(request, identity)
         if found is not None:
+            if found.get('tree') != journal['template']['tree']:
+                raise ProvisionError('Recovered repository tree differs from the reviewed template tree')
             adopt_marker(journal, 'repository', identity['requestId'], True)
             advance_journal(journal, 'repository-created', {'repository': accepted_repository(found)})
     if 'ruleset' in journal['markerAbsence'] and 'repository' in journal['accepted'] and 'ruleset' not in journal['accepted']:
@@ -1041,7 +1073,7 @@ def reconcile_resources(host, request, identity, journal):
             advance_journal(journal, 'project-created', {'project': accepted_project(found)})
     journal = reconcile_project_configuration(host, request, identity, journal)
     if 'clone' in journal['markerAbsence'] and 'clone' not in journal['accepted'] and 'projectConfig' in journal['accepted']:
-        found = host.find_clone(request, journal['template']['head'])
+        found = host.find_clone(request, journal['accepted']['repository']['head'])
         if found is not None:
             adopt_marker(journal, 'clone', identity['requestId'], True)
             advance_journal(journal, 'cloned', {'clone': selected_fields(found, 'path', 'head', 'remote', 'defaultBranch')})
@@ -1106,14 +1138,14 @@ def provision(request, action='preview', host=None, journal_root=None):
             if journal['phase'] == 'validated' and 'repository' not in journal['accepted']:
                 evidence = preflight(host, request, identity)
                 journal['template'] = {
-                    'node_id': evidence['template']['node_id'], 'head': evidence['template']['head'],
+                    'node_id': evidence['template']['node_id'], 'head': evidence['template']['head'], 'tree': evidence['template']['tree'],
                 }
                 journal['markerAbsence'] = ['repository', 'ruleset', 'project', 'clone', 'setup-pr']
                 write_journal(journal_root, journal)
             if 'repository' not in journal['accepted']:
                 repository = host.create_repository(request, identity)
-                if repository.get('head') != journal['template']['head']:
-                    raise ProvisionError('Generated repository does not match the preflight template head')
+                if repository.get('tree') != journal['template']['tree']:
+                    raise ProvisionError('Generated repository does not match the preflight template tree')
                 advance_journal(journal, 'repository-created', {'repository': accepted_repository(repository)})
                 write_journal(journal_root, journal)
             repository = journal['accepted'].get('repository')
@@ -1122,10 +1154,10 @@ def provision(request, action='preview', host=None, journal_root=None):
                 repository = journal['accepted'].get('repository')
             if repository is None:
                 raise ProvisionUncertain('Repository creation requires reconciliation')
-            if repository.get('head') != journal['template']['head']:
-                raise ProvisionError('Generated repository does not match the preflight template head')
+            if repository.get('tree') != journal['template']['tree']:
+                raise ProvisionError('Generated repository does not match the preflight template tree')
             if 'ruleset' not in journal['accepted']:
-                ruleset = host.protect_repository(repository, identity, journal['template']['head'])
+                ruleset = host.protect_repository(repository, identity, journal['template'])
                 advance_journal(journal, 'repository-protected', {'ruleset': selected_fields(ruleset, 'id', 'name')})
                 write_journal(journal_root, journal)
             if 'project' not in journal['accepted']:

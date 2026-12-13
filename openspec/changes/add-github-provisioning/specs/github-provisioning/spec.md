@@ -142,3 +142,17 @@ Provisioning SHALL have deterministic validation, transport, Git, recovery, and 
 
 - **WHEN** an owner resolves to an organization before explicit organization support is enabled
 - **THEN** provisioning rejects the request as unsupported before any remote mutation or local clone
+
+### Requirement: Template-generated content identity
+
+Provisioning SHALL verify that the generated default-branch commit's Git tree equals the reviewed template commit's tree. GitHub MAY create a new root commit with a different commit OID; both commit identities SHALL be preserved without rewriting the generated branch.
+
+#### Scenario: GitHub creates a new root commit from the template
+
+- **WHEN** the generated default-branch commit OID differs from the template commit OID but its Git tree is identical
+- **THEN** provisioning accepts the generated commit identity without rewriting it and continues with protection
+
+#### Scenario: Generated content differs from the template
+
+- **WHEN** the generated default-branch commit has a different Git tree from the reviewed template commit
+- **THEN** provisioning refuses to accept the generated repository as the expected template result
