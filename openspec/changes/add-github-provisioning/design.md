@@ -79,7 +79,7 @@ Use the full request ID in non-secret remote markers:
 
 Persist marker absence and expected target identities before every create. After an uncertain create, reconcile requires owner, marker, remote metadata, and the persisted prior absence. A preexisting or ambiguous marker fails closed for manual recovery; marker text alone is never adoption evidence.
 
-Journal the template node ID and reviewed template head OID, generated repository node ID and default-branch head OID, ruleset ID/name, Project node ID/number, exact field/option IDs, local path, setup base/head SHAs, PR number, and merge commit when observed. A name or owner alone is insufficient.
+Journal the template node ID plus reviewed template head OID and tree ID, the generated repository node ID plus generated default-branch head OID and tree ID, ruleset ID/name, Project node ID/number, exact field/option IDs, local path, setup base/head SHAs, PR number, and merge commit when observed. A name or owner alone is insufficient.
 
 Acquire interprocess locks for both the canonical target repository and canonical local path before absence preflight, using stable host lock files, fixed acquisition order, and no-follow 0600 files. Different request IDs targeting either the same repository or same local path therefore cannot both pass an absence preflight. Locks protect the local provisioning controller; remote uniqueness still requires marker/identity reconciliation.
 
@@ -93,7 +93,7 @@ When transition history approaches its byte/record bound, deterministically comp
 
 ## Protected repository and setup Git transport
 
-Preflight verifies `is_template` on the exact source and refuses an unrelated existing target. Create the repository from the template, read its exact node ID/default branch, and require the generated default-branch head to equal the preflight template head. A mismatch is a conflict/uncertain outcome that is never adopted as the expected generation. The explicit template request establishes operator trust; no separate human-reviewed-head claim is made. Create the deterministic active ruleset targeting that branch with pull requests, resolved review threads, required `quality-gate`, zero required approvals only for existing solo-development parity, non-fast-forward protection, and deletion protection. No bypass actor or automatic merge is configured.
+Preflight verifies `is_template` on the exact source and refuses an unrelated existing target. Create the repository from the template, read its exact node ID/default branch, and require the generated default-branch commit's Git tree to equal the preflight template commit's tree. GitHub may generate a new root commit with a different OID; record both commit identities and never rewrite the generated branch to force OID equality. A tree mismatch is a conflict/uncertain outcome that is never adopted as the expected generation. The explicit template request establishes operator trust; no separate human-reviewed-head claim is made. Create the deterministic active ruleset targeting that branch with pull requests, resolved review threads, required `quality-gate`, zero required approvals only for existing solo-development parity, non-fast-forward protection, and deletion protection. No bypass actor or automatic merge is configured.
 
 Clone through host `gh repo clone` into the explicit path using the canonical HTTPS remote with no embedded credential. Every clone, fetch, and push uses the same command-scoped Git controls: clear ambient helpers, select only `!gh auth git-credential`, enable `credential.useHttpPath`, disable interactive prompting and tracing/credential debugging, and never persist helper configuration. The controller does not read the helper's returned credential.
 
@@ -132,7 +132,7 @@ The provisioner does not start the host publication/PR broker for the new clone.
 
 | Threat | Required control |
 |---|---|
-| Malicious or changed template | Record exact template node/head, require human-reviewed source, do not execute product code during provisioning, and use no-follow configuration writes |
+| Malicious or changed template | Record exact template node/head/tree and generated head/tree, require human-reviewed source, do not execute product code during provisioning, and use no-follow configuration writes |
 | Untrusted owner/Project/path text | Bounded canonical JSON, fixed argv/API routes, escaped terminal output, and no arbitrary host/endpoint selection |
 | Credential theft from host or provider | Never inspect the `gh` token; use host-only key store, memory-only installation tokens, no secret command arguments/logs/Git config, and provider/container exclusion |
 | Cross-repository access | Exact remote node IDs, selected App installations, token `repository_ids`, and repository/path locks; no fleet credential API |

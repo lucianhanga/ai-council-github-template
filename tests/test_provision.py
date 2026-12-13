@@ -225,7 +225,7 @@ class HostContractTests(unittest.TestCase):
         host.owner_view.return_value = {'type': 'User', 'node_id': 'owner-node', 'plan': {'name': 'pro'}}
         host.template_view.return_value = {
             'node_id': 'template-node', 'is_template': True,
-            'default_branch': 'main', 'head': 'a' * 40,
+            'default_branch': 'main', 'head': 'a' * 40, 'tree': 'e' * 40,
         }
         host.repository_view.return_value = None
         result = provision.preflight(host, self.request)
@@ -248,7 +248,7 @@ class HostContractTests(unittest.TestCase):
         host = mock.Mock()
         host.auth_scopes.return_value = {'repo', 'project'}
         host.owner_view.return_value = {'type': 'User', 'node_id': 'owner-node', 'plan': {'name': 'free'}}
-        host.template_view.return_value = {'node_id': 'template-node', 'is_template': True, 'default_branch': 'main', 'head': 'a' * 40}
+        host.template_view.return_value = {'node_id': 'template-node', 'is_template': True, 'default_branch': 'main', 'head': 'a' * 40, 'tree': 'e' * 40}
         host.repository_view.return_value = None
         with self.assertRaises(provision.ProvisionError):
             provision.preflight(host, self.request)
@@ -325,6 +325,8 @@ class HostContractTests(unittest.TestCase):
                 return subprocess.CompletedProcess(arguments, 0, stdout=json.dumps(repository), stderr='')
             if route.endswith('/git/ref/heads/main'):
                 return subprocess.CompletedProcess(arguments, 0, stdout=json.dumps({'object': {'sha': 'a' * 40}}), stderr='')
+            if route == 'repos/alice/demo-app/git/commits/' + 'a' * 40:
+                return subprocess.CompletedProcess(arguments, 0, stdout=json.dumps({'tree': {'sha': 'e' * 40}}), stderr='')
             if route == 'repos/alice/demo-app/rulesets':
                 return subprocess.CompletedProcess(arguments, 0, stdout=json.dumps([{'id': 'ruleset-node', 'name': markers['rulesetName']}]), stderr='')
             if route == 'repos/alice/demo-app/rulesets/ruleset-node':
@@ -334,6 +336,7 @@ class HostContractTests(unittest.TestCase):
         found_repository = host.find_repository(self.request, identity)
         self.assertEqual(found_repository['node_id'], 'repository-node')
         self.assertEqual(found_repository['head'], 'a' * 40)
+        self.assertEqual(found_repository['tree'], 'e' * 40)
         self.assertEqual(host.find_ruleset(found_repository, identity)['id'], 'ruleset-node')
         self.assertEqual(host.find_pull_request(self.request, identity)['number'], 7)
         self.assertTrue(any(arguments[:3] == ['gh', 'pr', 'list'] for arguments in calls))
@@ -391,16 +394,16 @@ class HostContractTests(unittest.TestCase):
             provision.GitHubHost().run(['gh', 'api', '/user'])
         self.assertEqual(run.call_args.kwargs['env']['GH_HOST'], 'github.com')
 
-    def test_real_host_protection_uses_explicit_journaled_template_head(self):
+    def test_real_host_protection_uses_journaled_template_tree(self):
         host = provision.GitHubHost()
         host.call = mock.Mock()
         host.find_ruleset = mock.Mock(return_value={'id': 'ruleset-node', 'name': 'expected'})
-        repository = {'node_id': 'repository-node', 'full_name': 'alice/demo-app', 'default_branch': 'main', 'head': 'a' * 40}
-        result = host.protect_repository(repository, self.identity(), 'a' * 40)
+        repository = {'node_id': 'repository-node', 'full_name': 'alice/demo-app', 'default_branch': 'main', 'head': 'a' * 40, 'tree': 'e' * 40}
+        result = host.protect_repository(repository, self.identity(), {'head': 'b' * 40, 'tree': 'e' * 40})
         self.assertEqual(result['id'], 'ruleset-node')
         self.assertEqual(host.call.call_args.args[0][3], 'POST')
         with self.assertRaises(provision.ProvisionError):
-            host.protect_repository(repository, self.identity(), 'b' * 40)
+            host.protect_repository(repository, self.identity(), {'head': 'a' * 40, 'tree': 'f' * 40})
 
     def test_project_configuration_recovers_lost_field_and_link_without_duplicates(self):
         for failure in (None, 'Priority', 'project-link'):
@@ -516,9 +519,10 @@ class FakeHost:
         self.linked = False
         self.field_mutations = []
         self.clone = None
+        self.clone_expected = None
         self.pr = None
         self.setup_head = None
-        self.template = {'node_id': 'template-node', 'is_template': True, 'default_branch': 'main', 'head': 'a' * 40}
+        self.template = {'node_id': 'template-node', 'is_template': True, 'default_branch': 'main', 'head': 'a' * 40, 'tree': 'e' * 40}
         self.owner = {'type': 'User', 'node_id': 'owner-node', 'plan': {'name': 'pro'}}
 
     def auth_scopes(self):
@@ -542,7 +546,7 @@ class FakeHost:
     def create_repository(self, request, identity):
         self.mutations.append('repository')
         self.repository = {
-            'node_id': 'repository-node', 'full_name': request['repository'], 'default_branch': 'main', 'head': 'a' * 40,
+            'node_id': 'repository-node', 'full_name': request['repository'], 'default_branch': 'main', 'head': 'a' * 40, 'tree': 'e' * 40,
             'description': provision.resource_markers(identity)['repositoryDescription'],
             'html_url': f"https://github.com/{request['repository']}",
             'permissions': {'admin': True},
@@ -556,9 +560,9 @@ class FakeHost:
         expected = provision.resource_markers(identity)['repositoryDescription']
         return self.repository if self.repository.get('description') == expected else None
 
-    def protect_repository(self, repository, identity, template_head):
-        if repository.get('head') != template_head:
-            raise provision.ProvisionError('Generated repository does not match the preflight template head')
+    def protect_repository(self, repository, identity, template):
+        if repository.get('tree') != template['tree']:
+            raise provision.ProvisionError('Generated repository does not match the preflight template tree')
         self.mutations.append('ruleset')
         self.ruleset = {'id': 'ruleset-node', 'name': provision.resource_markers(identity)['rulesetName']}
         self.maybe_fail('repository-protected')
@@ -621,7 +625,13 @@ class FakeHost:
             'repository': {'projectsV2': {'nodes': [{'id': 'project-node'}] if self.linked else []}},
         }
 
+    def remote_tree(self, repository, head):
+        if repository == 'lucianhanga/ai-council-github-template':
+            return self.template['tree']
+        return self.repository.get('tree', 'e' * 40)
+
     def find_clone(self, request, expected_head):
+        self.clone_expected = expected_head
         return provision.GitHubHost.find_clone(self, request, self.clone['head'] if self.clone else expected_head)
 
     def clone_repository(self, request, identity):
@@ -677,12 +687,26 @@ class ProvisioningFlowTests(unittest.TestCase):
         self.assertNotIn('html_url', journal['accepted']['repository'])
         self.assertEqual(journal['accepted']['pr']['number'], 1)
 
-    def test_generated_head_mismatch_is_never_accepted_or_protected(self):
+    def test_generated_new_root_commit_with_equal_tree_is_accepted(self):
+        host = FakeHost()
+        original = host.create_repository
+        def new_root(request, identity):
+            repository = original(request, identity)
+            repository['head'] = 'b' * 40
+            return repository
+        host.create_repository = new_root
+        result = provision.provision(self.request, 'apply', host=host, journal_root=self.journals)
+        self.assertEqual(result['status'], 'awaiting-human-merge')
+        self.assertEqual(result['template']['head'], 'a' * 40)
+        self.assertEqual(result['accepted']['repository']['head'], 'b' * 40)
+        self.assertEqual(result['accepted']['repository']['tree'], 'e' * 40)
+
+    def test_generated_tree_mismatch_is_never_accepted_or_protected(self):
         host = FakeHost()
         original = host.create_repository
         def mismatch(request, identity):
             repository = original(request, identity)
-            repository['head'] = 'b' * 40
+            repository['tree'] = 'f' * 40
             return repository
         host.create_repository = mismatch
         with self.assertRaises(provision.ProvisionError):
@@ -690,6 +714,45 @@ class ProvisioningFlowTests(unittest.TestCase):
         journal = provision.load_journal(self.journals, provision.request_key(self.request))
         self.assertNotIn('repository', journal['accepted'])
         self.assertNotIn('ruleset', host.mutations)
+
+    def test_reconcile_rejects_repository_tree_mismatch(self):
+        host = FakeHost(fail_at='repository-created')
+        with self.assertRaises(provision.ProvisionUncertain):
+            provision.provision(self.request, 'apply', host=host, journal_root=self.journals)
+        host.repository['tree'] = 'f' * 40
+        with self.assertRaises(provision.ProvisionError):
+            provision.provision(self.request, 'reconcile', host=host, journal_root=self.journals)
+        journal = provision.load_journal(self.journals, provision.request_key(self.request))
+        self.assertNotIn('repository', journal['accepted'])
+
+    def test_clone_recovery_uses_generated_commit_not_template_commit(self):
+        host = FakeHost(fail_at='cloned')
+        original = host.create_repository
+        def generated_root(request, identity):
+            repository = original(request, identity)
+            repository['head'] = 'b' * 40
+            return repository
+        host.create_repository = generated_root
+        with self.assertRaises(provision.ProvisionUncertain):
+            provision.provision(self.request, 'apply', host=host, journal_root=self.journals)
+        result = provision.provision(self.request, 'apply', host=host, journal_root=self.journals)
+        self.assertEqual(result['status'], 'awaiting-human-merge')
+        self.assertEqual(host.clone_expected, 'b' * 40)
+
+    def test_pre_tree_journal_recovers_ids_from_journaled_commits(self):
+        host = FakeHost()
+        identity = self.identity()
+        journal = provision.new_journal(identity, self.request)
+        journal['template'] = {'node_id': 'template-node', 'head': 'a' * 40}
+        repository = host.create_repository(self.request, identity)
+        repository.pop('tree')
+        provision.advance_journal(journal, 'repository-created', {'repository': repository})
+        provision.write_journal(self.journals, journal)
+        result = provision.provision(self.request, 'apply', host=host, journal_root=self.journals)
+        self.assertEqual(result['status'], 'awaiting-human-merge')
+        self.assertEqual(result['template']['tree'], 'e' * 40)
+        self.assertEqual(result['accepted']['repository']['tree'], 'e' * 40)
+        self.assertEqual(host.mutations.count('repository'), 1)
 
     def test_repeat_apply_has_no_duplicate_mutation(self):
         host = FakeHost()

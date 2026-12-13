@@ -18,7 +18,7 @@
 ## 4. Acceptance and integration
 
 - [x] 4.1 Run the focused real-Chrome regression three consecutive times and the full quality gate on the final tree; obtain independent code/security review, fix verified Critical/Important findings, and rerun affected checks.
-- [ ] 4.2 Open a protected PR, require a green GitHub quality-gate, merge after review, clean up the task worktree/branch, and verify issue #109 evidence before closing it.
+- [x] 4.2 Open a protected PR, require a green GitHub quality-gate, merge after review, clean up the task worktree/branch, and verify issue #109 evidence before closing it.
 
 ## Workflow follow-up
 

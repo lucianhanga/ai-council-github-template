@@ -9,7 +9,7 @@
 ## 2. Protected repository and setup integration
 
 - [x] 2.1 Add failing fake-transport tests for fixed bounded `gh` calls, exact template node/head verification, account type, scope (`repo`/`project`), organization role/SSO/policy, private-plan/ruleset support, Project permission, rate-limit classification, and permission denial; implement host preflight and verify no host token is read or exposed.
-- [x] 2.2 Add failing real-Git/fake-GitHub tests for the exact protected-main ruleset, exact preflight-template/generated-head equality, canonical HTTPS remote, command-scoped `gh auth git-credential` helper for clone/fetch/push with prompting/tracing disabled, no persisted Git credential/config change, lost-push head reconciliation, isolated setup branch/commit, exact setup PR, and awaiting-human-merge state; implement repository/setup integration and verify focused tests pass.
+- [x] 2.2 Add failing real-Git/fake-GitHub tests for the exact protected-main ruleset, exact preflight-template/generated-tree equality with distinct generated commit IDs, canonical HTTPS remote, command-scoped `gh auth git-credential` helper for clone/fetch/push with prompting/tracing disabled, no persisted Git credential/config change, lost-push head reconciliation, isolated setup branch/commit, exact setup PR, and awaiting-human-merge state; implement repository/setup integration and verify focused tests pass.
 - [x] 2.3 Add failing tests proving an M1-generated `pending-app` configuration disables ambient host publication/PR operations until M2 or a distinct approved ongoing credential while preserving existing repositories; implement that guard and document the interim boundary.
 
 ## 3. Projects, clone, and orchestration
@@ -24,7 +24,7 @@
 - [x] 4.2 Run strict OpenSpec validation and the full quality gate; complete independent architecture/security review of the permission matrix, rulesets, Projects, key/token custody, Git helper, clone paths, target locks, and recovery, fix every verified critical or major finding, and rerun affected checks.
 - [ ] 4.3 With separately authorized disposable `lucianhanga` user resources, exercise provision, repeat/reconcile, interrupted/partial recovery, rate-limit/permission denial, secret inspection, and setup-PR integration; record organization support as disabled/unverified unless a separate authorized enablement change adds it, record unverified external cases honestly, and remove generated test artifacts without automatic remote deletion.
 
-  Acceptance note: no separately authorized disposable live resource was supplied in this iteration, so no live repository or Project was created. Local preview, fake-transport/real-Git recovery, read-only GitHub schema/ruleset introspection, and native provider smoke checks do not satisfy this live-acceptance task. Organization support remains disabled.
+  Acceptance note: separately authorized public live acceptance is in progress. Repository `lucianhanga/ai-council-live-20261213t104348z` was created and recovered after its initial read failed. GitHub created root commit `73f4d509f92b61336428897a106bf08323698ed1` with the exact reviewed template tree `7c032752b76660bab4d94d87500de875d1accc57`; this prompted the approved tree-identity correction. No resources are deleted automatically. Organization support remains disabled.
 
 ## Workflow follow-up
 
