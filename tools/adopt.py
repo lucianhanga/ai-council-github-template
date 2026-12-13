@@ -88,6 +88,8 @@ MANAGED = (
     'tests/test_provision.py',
     'tests/test_browser_regressions.py',
     'tests/browser_regressions.mjs',
+    'tests/browser_cdp.mjs',
+    'tests/browser_polling_regression.mjs',
     'tests/fixtures/github/valid.json',
     'tests/fixtures/github/no-iteration.json',
     'tests/fixtures/github/mixed-repository.json',

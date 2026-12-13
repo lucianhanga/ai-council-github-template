@@ -1,91 +1,10 @@
 import assert from 'node:assert/strict';
 
-const dashboard = process.env.DASHBOARD_URL;
+import { createBrowser } from './browser_cdp.mjs';
+
+const browser = await createBrowser();
+const { evaluate, navigate, waitFor, waitForNextRequest, waitForNextResponse, sleep, send } = browser;
 const upstream = process.env.UPSTREAM_URL;
-const debugPort = process.env.CHROME_DEBUG_PORT;
-let target;
-for (let attempt = 0; attempt < 400; attempt++) {
-  try {
-    target = await fetch(`http://127.0.0.1:${debugPort}/json/new?about:blank`, { method: 'PUT' }).then((response) => response.json());
-    break;
-  } catch {
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
-}
-if (!target) throw new Error('Chrome DevTools endpoint did not become ready');
-const socket = new WebSocket(target.webSocketDebuggerUrl);
-await new Promise((resolve, reject) => {
-  socket.addEventListener('open', resolve, { once: true });
-  socket.addEventListener('error', reject, { once: true });
-});
-let nextId = 0;
-const pending = new Map();
-const listeners = new Map();
-socket.addEventListener('message', (event) => {
-  const message = JSON.parse(event.data);
-  if (message.id) {
-    const entry = pending.get(message.id);
-    if (!entry) return;
-    pending.delete(message.id);
-    if (message.error) entry.reject(new Error(JSON.stringify(message.error)));
-    else entry.resolve(message.result);
-  } else {
-    for (const resolve of listeners.get(message.method) || []) resolve(message.params);
-    listeners.delete(message.method);
-  }
-});
-function send(method, params = {}) {
-  const id = ++nextId;
-  return new Promise((resolve, reject) => {
-    pending.set(id, { resolve, reject });
-    socket.send(JSON.stringify({ id, method, params }));
-  });
-}
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-async function evaluate(expression) {
-  const response = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
-  if (response.exceptionDetails) throw new Error(JSON.stringify(response.exceptionDetails));
-  return response.result.value;
-}
-async function navigate(hash) {
-  const url = `${dashboard}/${hash}`;
-  const sameDocument = await evaluate(`location.href.split('#')[0] === ${JSON.stringify(url.split('#')[0])}`);
-  if (sameDocument) {
-    await send('Page.navigate', { url });
-    await sleep(500);
-    return;
-  }
-  const loaded = new Promise((resolve) => listeners.set('Page.loadEventFired', [resolve]));
-  await send('Page.navigate', { url });
-  await Promise.race([loaded, sleep(5000).then(() => { throw new Error('Browser regression page load timeout'); })]);
-  await sleep(700);
-}
-async function waitFor(expression, description = expression) {
-  for (let attempt = 0; attempt < 300; attempt++) {
-    if (await evaluate(expression)) return;
-    await sleep(100);
-  }
-  const diagnostic = await evaluate(`({
-    connection: document.getElementById('connection-status')?.textContent,
-    workflow: document.getElementById('workflow-status')?.textContent,
-    workflowNodes: document.querySelectorAll('#workflow-stages .workflow-node').length,
-    workflowCalls: window.e2eWorkflowCalls,
-    workflowFixture: window.e2eWorkflow,
-    agents: document.getElementById('agents-status')?.textContent,
-    bootstrap: document.getElementById('bootstrap-status')?.textContent,
-    create: document.getElementById('plan-create-status')?.textContent,
-    plan: document.getElementById('plan-status')?.textContent,
-    initialized: document.getElementById('plan-create-form')?.dataset.initialized,
-    cards: document.querySelectorAll('.plan-card').length,
-    visibility: document.visibilityState,
-    history: document.getElementById('history-status')?.textContent,
-    historyErrors: document.getElementById('history-errors')?.textContent,
-    historyTable: document.getElementById('history-table')?.textContent,
-    activityCards: [...document.querySelectorAll('.activity-card')].map((card) => ({identity: card.dataset.identity, text: card.textContent, paused: card.querySelector('.activity-pause')?.getAttribute('aria-pressed')})),
-    activityRangeCalls: window.activityRangeCalls,
-  })`);
-  throw new Error(`Timed out waiting for ${description}: ${JSON.stringify(diagnostic)}`);
-}
 async function control(payload) {
   const response = await fetch(`${upstream}/control`, {
     method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload),
@@ -96,8 +15,6 @@ async function posts() {
   return fetch(`${upstream}/control`).then((response) => response.json()).then((state) => state.posts);
 }
 
-await send('Page.enable');
-await send('Runtime.enable');
 await navigate('#agents');
 await waitFor(`document.getElementById('agents-status').textContent.includes('1 current')`, 'initial current agent readiness');
 let state = await evaluate(`({status: document.getElementById('agents-status').textContent, text: document.getElementById('current-runs').textContent})`);
@@ -112,20 +29,21 @@ for (const [mode, output, expected] of [
   ['full', '[PARTIAL RESPONSE]\nliteral rolling text', /rolling buffer; older output may be truncated/],
 ]) {
   await control({state: {output_mode: mode, output_text: output}});
-  await sleep(3800);
+  await waitForNextRequest('/api/terminals/abc12345/output');
+  await waitFor(`${expected}.test(document.querySelector('#terminals [data-role="output-state"]').textContent)`, 'CAO output mode update');
   state = await evaluate(`document.querySelector('#terminals [data-role="output-state"]').textContent`);
   assert.match(state, expected);
 }
 await control({state: {output_mode: 'unknown-mode', output_text: 'received but unclassified'}});
-await sleep(3800);
+await waitFor(`document.querySelector('#terminals [data-role="output-state"]').textContent.includes('received, but its mode and completeness are unknown')`, 'unknown output mode update');
 state = await evaluate(`({label: document.querySelector('#terminals [data-role="output-state"]').textContent, output: document.querySelector('#terminals pre code').textContent})`);
 assert.match(state.label, /received, but its mode and completeness are unknown/);
 assert.equal(state.output, 'received but unclassified');
 
 await control({state: {output_mode: 'last', output_text: 'cached answer'}});
-await sleep(3800);
+await waitFor(`document.querySelector('#terminals pre code').textContent === 'cached answer'`, 'cacheable output');
 await control({fail_output: true});
-await sleep(3800);
+await waitFor(`document.querySelector('#terminals [data-role="output-state"]').textContent.includes('showing the last successful read')`, 'cached output after read failure');
 state = await evaluate(`({label: document.querySelector('#terminals [data-role="output-state"]').textContent, output: document.querySelector('#terminals pre code').textContent})`);
 assert.match(state.label, /showing the last successful read/);
 assert.equal(state.output, 'cached answer');
@@ -158,7 +76,7 @@ for (const link of state.delivery) {
 console.log('PASS GitHub links open new tab with opener/referrer protection');
 
 await navigate('#progress');
-await sleep(4000);
+await waitFor(`document.getElementById('delivery-status').textContent.length > 0`, 'initial delivery render');
 await evaluate(`(() => {
   window.deliveryMutations = {delivery: 0, backlog: 0};
   window.deliveryObservers = [
@@ -170,6 +88,7 @@ await evaluate(`(() => {
     return observer;
   });
 })()`);
+// Deliberate negative observation: unchanged content must not announce a mutation.
 await sleep(6500);
 state = await evaluate(`window.deliveryMutations`);
 assert.equal(state.delivery, 0);
@@ -184,6 +103,7 @@ await waitFor(`document.getElementById('delivery-status').textContent.includes('
 state = await evaluate(`({mutations: window.deliveryMutations, text: document.getElementById('delivery-status').textContent})`);
 assert.ok(state.mutations.delivery > 0);
 const failureMutations = state.mutations.delivery;
+// Deliberate negative observation: an unchanged failure must not be re-announced.
 await sleep(3800);
 assert.equal(await evaluate(`window.deliveryMutations.delivery`), failureMutations);
 await evaluate(`window.fetch = window.deliveryOriginalFetch`);
@@ -227,7 +147,8 @@ await evaluate(`(() => {
 await send('Input.dispatchKeyEvent', {type: 'keyDown', key: ' ', code: 'Space', windowsVirtualKeyCode: 32, text: ' '});
 await send('Input.dispatchKeyEvent', {type: 'keyUp', key: ' ', code: 'Space', windowsVirtualKeyCode: 32});
 assert.equal(await evaluate(`document.querySelector('#review-list .review-card').open`), true);
-await sleep(3800);
+await waitForNextResponse('/api/reviews');
+await waitFor(`document.activeElement === document.querySelector('#review-list .review-card summary')`, 'review focus after polling');
 assert.equal(await evaluate(`document.activeElement === document.querySelector('#review-list .review-card summary')`), true);
 assert.equal(await evaluate(`document.querySelector('#review-list .review-card').open`), true);
 await send('Emulation.setDeviceMetricsOverride', {width: 375, height: 812, deviceScaleFactor: 1, mobile: true});
@@ -245,7 +166,8 @@ await evaluate(`(() => {
   selection.addRange(range);
   window.reviewExpectedSelection = selection.toString();
 })()`);
-await sleep(3800);
+await waitForNextResponse('/api/reviews');
+await waitFor(`document.querySelector('[data-review-current="true"] > div') === window.reviewStableBody`, 'review body remains stable');
 assert.equal(await evaluate(`document.querySelector('[data-review-current="true"] > div') === window.reviewStableBody`), true);
 assert.equal(await evaluate(`window.getSelection().toString()`), await evaluate('window.reviewExpectedSelection'));
 await evaluate(`(() => {
@@ -270,7 +192,8 @@ assert.equal(await evaluate(`document.documentElement.scrollWidth <= window.inne
 await send('Emulation.clearDeviceMetricsOverride');
 await evaluate(`document.querySelector('[data-review-current="false"] .artifact-details').open = true`);
 await waitFor(`document.querySelector('[data-review-current="false"] .artifact-status')?.textContent.includes('stale')`, 'stale artifact error');
-await sleep(3800);
+await waitForNextResponse('/api/reviews');
+await waitFor(`document.querySelector('[data-review-current="true"] .artifact-details').open`, 'current artifact remains open after polling');
 assert.equal(await evaluate(`document.querySelector('[data-review-current="true"] .artifact-details').open`), true);
 assert.match(await evaluate(`document.querySelector('[data-review-current="true"] .artifact-content').textContent`), /Browser architecture fixture/);
 console.log('PASS artifact inspection and stable review polling');
@@ -370,6 +293,7 @@ await evaluate(`(async () => {
   const { renderReviews } = await import('/review.js');
   renderReviews({schema: 1, errors: [], reviews: [window.reviewA]});
 })()`);
+await waitFor(`document.querySelector('[data-review-id="${'a'.repeat(64)}"] > summary') === document.activeElement`, 'review focus restored after removal');
 assert.equal(await evaluate(`document.querySelector('[data-review-id="${'a'.repeat(64)}"] > div') === window.reviewReorderedBody`), true);
 assert.equal(await evaluate(`document.querySelector('[data-review-id="${'a'.repeat(64)}"] > summary') === document.activeElement`), true);
 assert.equal(await evaluate(`window.getSelection().toString()`), await evaluate('window.reviewReorderedSelection'));
@@ -381,31 +305,31 @@ await evaluate(`(() => {
     ? Promise.reject(new Error('forced review read failure'))
     : window.reviewOriginalFetch(input, options);
 })()`);
-await sleep(3800);
+await waitFor(`document.getElementById('review-status').textContent.toLowerCase().includes('unavailable')`, 'review failure is isolated');
 state = await evaluate(`({review: document.getElementById('review-status').textContent, agents: document.getElementById('agents-status').textContent})`);
 assert.match(state.review, /unavailable/i);
 assert.match(state.agents, /1 current/);
 await evaluate(`window.fetch = window.reviewOriginalFetch`);
-await sleep(3800);
+await waitFor(`!document.getElementById('review-status').textContent.toLowerCase().includes('unavailable')`, 'review polling recovery');
 assert.doesNotMatch(await evaluate(`document.getElementById('review-status').textContent`), /unavailable/i);
 console.log('PASS review polling isolation');
 
 await control({fail_sessions: true});
-await sleep(3800);
+await waitFor(`document.getElementById('agents-status').textContent.includes('identities unverified')`, 'total CAO outage');
 state = await evaluate(`document.getElementById('agents-status').textContent`);
 assert.match(state, /identities unverified/);
 assert.match(state, /0 current/);
 console.log('PASS total CAO outage marks identities unverified');
 await control({fail_sessions: false});
-await sleep(3800);
+await waitFor(`document.getElementById('agents-status').textContent.includes('1 current')`, 'CAO recovery after session outage');
 assert.match(await evaluate(`document.getElementById('agents-status').textContent`), /1 current/);
 
 await control({fail_terminal: true});
-await sleep(3800);
+await waitFor(`document.getElementById('agents-status').textContent.includes('identities unverified')`, 'partial CAO outage');
 assert.match(await evaluate(`document.getElementById('agents-status').textContent`), /identities unverified/);
 console.log('PASS partial CAO outage does not publish stale identity');
 await control({fail_terminal: false});
-await sleep(3800);
+await waitFor(`document.getElementById('agents-status').textContent.includes('1 current')`, 'CAO recovery after terminal outage');
 
 await navigate('#workflow');
 await control({mode: '409'});
@@ -415,7 +339,7 @@ await evaluate(`(() => {
   text.dispatchEvent(new Event('input', {bubbles: true}));
   document.querySelector('#terminals form').requestSubmit();
 })()`);
-await sleep(600);
+await waitFor(`document.querySelector('#terminals .form-status').dataset.state === 'uncertain'`, 'uncertain upstream response');
 state = await evaluate(`({state: document.querySelector('#terminals .form-status').dataset.state, disabled: document.querySelector('#terminals button').disabled})`);
 assert.equal(state.state, 'uncertain');
 assert.equal(state.disabled, true);
@@ -428,6 +352,7 @@ await evaluate(`(() => {
   text.dispatchEvent(new Event('input', {bubbles: true}));
   document.querySelector('#terminals form').requestSubmit();
 })()`);
+// Deliberate negative observation: an unacknowledged uncertain result must not retry.
 await sleep(300);
 assert.equal(await evaluate(`document.querySelector('#terminals .form-status').dataset.state`), 'uncertain');
 assert.equal(await posts(), 1);
@@ -439,11 +364,12 @@ await evaluate(`(() => {
 assert.equal(await evaluate(`document.querySelector('#terminals button').disabled`), false);
 await control({mode: 'normal'});
 await evaluate(`document.querySelector('#terminals form').requestSubmit()`);
-await sleep(600);
+await waitFor(`document.querySelector('#terminals .form-status').dataset.state === 'accepted'`, 'accepted reconciled retry');
 assert.equal(await evaluate(`document.querySelector('#terminals .form-status').dataset.state`), 'accepted');
 assert.equal(await posts(), 2);
 console.log('PASS reconciliation gates retry until explicitly acknowledged');
 
+try {
 await evaluate(`(async () => {
   window.activityOriginalFetch = window.fetch;
   window.activityIdentity = {id: 'abc12345', sessionName: 'cao-demo', session_incarnation_id: 'inc-1', provider: 'kimi_cli', worktree: '/workspace', status: 'processing'};
@@ -459,6 +385,18 @@ await evaluate(`(async () => {
   window.fetch = (input, options = {}) => {
     const path = String(input);
     const {worktree, working_directory, ...requestedIdentity} = window.activityIdentity;
+    if (path === '/api/sessions') {
+      return new Promise((resolve, reject) => {
+        window.activityMainRelease = () => {
+          window.activityMainRelease = null;
+          resolve(new Response('[]', {status: 200, headers: {'Content-Type': 'application/json'}}));
+        };
+        options.signal?.addEventListener('abort', () => {
+          window.activityMainRelease = null;
+          reject(options.signal.reason);
+        }, {once: true});
+      });
+    }
     if (path === '/api/terminals/abc12345/working-directory') {
       return Promise.resolve(new Response(JSON.stringify({working_directory: window.activityIdentity.worktree}), {status: 200}));
     }
@@ -483,6 +421,7 @@ await evaluate(`(async () => {
   window.activityOpen = openActivityTerminal;
   renderActivity([window.activityIdentity]);
 })()`);
+await waitFor(`typeof window.activityMainRelease === 'function'`, 'application CAO polling paused for direct Activity fixtures');
 await navigate('#activity');
 state = await evaluate(`({href: document.getElementById('activity-workflow-link').getAttribute('href'), text: document.getElementById('activity-workflow-link').textContent})`);
 assert.equal(state.href, '#workflow');
@@ -507,6 +446,7 @@ await evaluate(`(() => {
   window.activityReleaseTerminal();
 })()`);
 assert.equal(await evaluate(`document.querySelector('[data-activity-id="abc12345"] .activity-pause').getAttribute('aria-pressed')`), 'true');
+// Deliberate negative observation: paused output must not trigger a range read.
 await sleep(400);
 assert.equal(await evaluate(`document.querySelector('[data-activity-id="abc12345"] pre').textContent.includes('next')`), false);
 assert.equal(await evaluate(`window.activityRangeCalls.length`), await evaluate(`window.activityRangeCallsBeforePause`));
@@ -577,7 +517,7 @@ await evaluate(`(() => {
   window.activityRender([]);
   window.activityReleaseTerminal();
 })()`);
-await sleep(300);
+await waitFor(`document.querySelector('[data-activity-id="abc12345"]').textContent.toLowerCase().includes('unavailable')`, 'delayed unavailable terminal');
 state = await evaluate(`document.querySelector('[data-activity-id="abc12345"]').textContent`);
 assert.match(state, /unavailable/i);
 assert.doesNotMatch(state, /stale unavailable output/);
@@ -614,7 +554,7 @@ await evaluate(`(() => {
   window.activityRender([window.activityIdentity]);
   window.activityOpen('abc12345');
 })()`);
-await sleep(600);
+await waitFor(`document.querySelector('[data-activity-id="abc12345"]').textContent.toLowerCase().includes('terminal identity changed')`, 'identity change after range response');
 state = await evaluate(`document.querySelector('[data-activity-id="abc12345"]').textContent`);
 assert.doesNotMatch(state, /server-side replacement bytes/);
 assert.match(state, /identity changed|race-new/i);
@@ -631,6 +571,7 @@ await evaluate(`(() => {
   window.activityRender([window.activityIdentity]);
   window.activityOpen('abc12345');
 })()`);
+// Deliberate negative observation: incomplete identity must not trigger an output read.
 await sleep(400);
 assert.equal(await evaluate(`window.activityRangeCalls.length`), 0);
 assert.match(await evaluate(`document.querySelector('[data-activity-id="abc12345"] .activity-state').textContent`), /incomplete terminal identity/i);
@@ -675,8 +616,18 @@ assert.equal(await evaluate(`document.documentElement.scrollWidth <= window.inne
 await send('Emulation.clearDeviceMetricsOverride');
 console.log('PASS live activity chunks, pause/resume, follow scrolling, identity replacement, and accessibility');
 await evaluate(`window.fetch = window.activityOriginalFetch`);
+} finally {
+  await evaluate(`(() => {
+    window.activityHold = '';
+    if (window.activityReleaseTerminal) window.activityReleaseTerminal();
+    if (window.activityReleaseRange) window.activityReleaseRange();
+    if (window.activityMainRelease) window.activityMainRelease();
+    if (window.activityOriginalFetch) window.fetch = window.activityOriginalFetch;
+  })()`).catch(() => {});
+}
 await navigate('#workflow');
 
+try {
 await evaluate(`(() => {
   window.lifecycleOriginalFetch = window.fetch;
   window.e2eBootstrapModel = {schema: 1, stage: 'not-started', status: 'not-started', error: null, name: '', artifacts: {}, sessions: {}, runs: {}};
@@ -819,6 +770,9 @@ assert.deepEqual(state, [
 ]);
 console.log('PASS implementation and review UI lifecycle');
 await evaluate(`window.fetch = window.lifecycleOriginalFetch`);
+} finally {
+  await evaluate(`if (window.lifecycleOriginalFetch) window.fetch = window.lifecycleOriginalFetch`).catch(() => {});
+}
 
 await waitFor(`document.getElementById('bootstrap-status')?.textContent.includes('awaiting-approval')`, 'bootstrap status card');
 assert.match(await evaluate(`document.getElementById('bootstrap-status').textContent`), /waiting-approval/);
@@ -831,6 +785,7 @@ await send('Emulation.clearDeviceMetricsOverride');
 console.log('PASS bootstrap status card');
 
 await navigate('#workflow');
+try {
 await evaluate(`(() => {
   window.e2eOriginalFetch = window.fetch;
   window.e2eWorkflowCalls = 0;
@@ -880,8 +835,44 @@ await waitFor(`document.querySelectorAll('#workflow-stages .workflow-node').leng
 assert.equal(await evaluate(`document.querySelector('[data-workflow-key="stage-D1"]').open`), false);
 assert.equal(await evaluate(`document.querySelector('[data-workflow-key="stage-D0"]') === window.e2eSurvivingNode`), true);
 assert.equal(await evaluate(`document.activeElement === window.e2eSurvivingNode.querySelector('summary')`), true);
-await evaluate(`window.fetch = window.e2eOriginalFetch`);
 console.log('PASS workflow pruning and surviving focus');
+
+await evaluate(`(() => {
+  window.caoHoldOriginalFetch = window.fetch;
+  window.caoHoldActive = true;
+  window.fetch = (input, options) => {
+    if (String(input) === '/api/terminals/abc12345' && window.caoHoldActive) {
+      return new Promise((resolve) => {
+        window.caoHoldRelease = () => resolve(new Response(JSON.stringify({
+          id: 'abc12345', status: 'completed', provider: 'kimi_cli', session_name: 'cao-demo',
+          session_incarnation_id: 'follow-final', status_generation: 7, output_generation: 3,
+        }), {status: 200, headers: {'Content-Type': 'application/json'}}));
+      });
+    }
+    return window.caoHoldOriginalFetch(input, options);
+  };
+  window.e2eWorkflow.stages.push({id: 'D2', kind: 'planning', status: 'pending', owner: 'council', artifacts: [], dependsOn: ['D1']});
+})()`);
+await waitFor(`typeof window.caoHoldRelease === 'function'`, 'held CAO terminal request');
+await waitFor(`document.querySelectorAll('#workflow-stages .workflow-node').length === 3`, 'workflow first update while CAO terminal is pending');
+await evaluate(`window.e2eWorkflow.stages.push({id: 'D3', kind: 'implementation', status: 'pending', owner: 'council', artifacts: [], dependsOn: ['D2']})`);
+await waitFor(`document.querySelectorAll('#workflow-stages .workflow-node').length === 4`, 'workflow second update while the same CAO terminal remains pending');
+await evaluate(`(() => {
+  window.caoHoldActive = false;
+  window.caoHoldRelease();
+  window.fetch = window.caoHoldOriginalFetch;
+  window.e2eWorkflow.stages = window.e2eWorkflow.stages.slice(0, 2);
+})()`);
+await waitFor(`document.querySelectorAll('#workflow-stages .workflow-node').length === 2`, 'workflow recovers after held CAO request');
+await evaluate(`window.fetch = window.e2eOriginalFetch`);
+console.log('PASS workflow polling remains independent of pending CAO reads');
+} finally {
+  await evaluate(`(() => {
+    window.caoHoldActive = false;
+    if (typeof window.caoHoldRelease === 'function') window.caoHoldRelease();
+    if (window.e2eOriginalFetch) window.fetch = window.e2eOriginalFetch;
+  })()`).catch(() => {});
+}
 
 await navigate('#plan');
 state = await evaluate(`({
@@ -970,7 +961,7 @@ await evaluate(`(async () => {
     }}),
   });
 })()`);
-await sleep(3500);
+await waitFor(`document.querySelector('[data-milestone-key="RELEASE-001"] .plan-form-status').textContent.toLowerCase().includes('changed elsewhere')`, 'remote milestone edit is observed');
 assert.equal(await evaluate(`document.querySelector('[data-milestone-key="RELEASE-001"] [data-field="description"]').value`), 'Unsaved milestone draft');
 assert.match(await evaluate(`document.querySelector('[data-milestone-key="RELEASE-001"] .plan-form-status').textContent`), /changed elsewhere/i);
 await evaluate(`document.querySelector('[data-milestone-key="RELEASE-001"] [data-action="reset"]').click()`);
@@ -996,11 +987,13 @@ await waitFor(`document.querySelector('[data-plan-key="DOC-001"] .plan-form-stat
 
 await evaluate(`(() => {
   window.staleGetStarted = false;
+  window.staleGetFinished = false;
   window.staleGetOriginalFetch = window.fetch;
   window.fetch = (input, options) => {
     if (String(input) === '/api/plan') {
       window.staleGetStarted = true;
-      return new Promise((resolve) => setTimeout(() => resolve(window.staleGetOriginalFetch(input, options)), 800));
+      return new Promise((resolve) => setTimeout(() => resolve(window.staleGetOriginalFetch(input, options)), 800))
+        .finally(() => { window.staleGetFinished = true; });
     }
     return window.staleGetOriginalFetch(input, options);
   };
@@ -1013,21 +1006,26 @@ await evaluate(`(() => {
   document.querySelector('[data-plan-key="DOC-001"] .plan-editor').requestSubmit();
 })()`);
 await waitFor(`document.querySelector('[data-plan-key="DOC-001"] .plan-form-status').textContent === 'Saved.'`, 'save during delayed read');
-await sleep(900);
+await waitFor(`window.staleGetFinished === true && document.querySelector('[data-plan-key="DOC-001"] [data-field="title"]').value === 'Newest revision after delayed read'`, 'delayed read cannot replace newer draft');
 assert.equal(await evaluate(`document.querySelector('[data-plan-key="DOC-001"] [data-field="title"]').value`), 'Newest revision after delayed read');
 await evaluate(`window.fetch = window.staleGetOriginalFetch`);
 
 await evaluate(`(() => {
   window.saveOriginalFetch = window.fetch;
-  window.fetch = (input, options) => String(input).endsWith('/api/plan/items/DOC-001') && options?.method === 'PATCH'
-    ? new Promise((resolve) => setTimeout(() => resolve(window.saveOriginalFetch(input, options)), 600))
-    : window.saveOriginalFetch(input, options);
+  window.saveStarted = false;
+  window.fetch = (input, options) => {
+    if (String(input).endsWith('/api/plan/items/DOC-001') && options?.method === 'PATCH') {
+      window.saveStarted = true;
+      return new Promise((resolve) => setTimeout(() => resolve(window.saveOriginalFetch(input, options)), 600));
+    }
+    return window.saveOriginalFetch(input, options);
+  };
   const input = document.querySelector('[data-plan-key="DOC-001"] [data-field="title"]');
   input.value = 'Earlier submitted title';
   input.dispatchEvent(new Event('input', {bubbles: true}));
   document.querySelector('[data-plan-key="DOC-001"] .plan-editor').requestSubmit();
 })()`);
-await sleep(50);
+await waitFor(`window.saveStarted === true`, 'delayed save has started');
 await evaluate(`(() => {
   const input = document.querySelector('[data-plan-key="DOC-001"] [data-field="title"]');
   input.value = 'Unsaved local draft';
@@ -1047,7 +1045,7 @@ await evaluate(`(async () => {
     }}),
   });
 })()`);
-await sleep(3500);
+await waitFor(`document.querySelector('[data-plan-key="DOC-001"] .plan-form-status').textContent.toLowerCase().includes('changed elsewhere')`, 'external plan edit is observed');
 assert.equal(await evaluate(`document.querySelector('[data-plan-key="DOC-001"] [data-field="title"]').value`), 'Unsaved local draft');
 assert.match(await evaluate(`document.querySelector('[data-plan-key="DOC-001"] .plan-form-status').textContent`), /changed elsewhere/i);
 await evaluate(`document.querySelector('[data-plan-key="DOC-001"] .plan-editor').requestSubmit()`);
@@ -1076,9 +1074,14 @@ await waitFor(`!document.querySelector('[data-plan-key="DOC-003"]')`, 'acknowled
 
 await evaluate(`(() => {
   window.createOriginalFetch = window.fetch;
-  window.fetch = (input, options) => String(input).endsWith('/api/plan/items') && options?.method === 'POST'
-    ? new Promise((resolve) => setTimeout(() => resolve(window.createOriginalFetch(input, options)), 600))
-    : window.createOriginalFetch(input, options);
+  window.createStarted = false;
+  window.fetch = (input, options) => {
+    if (String(input).endsWith('/api/plan/items') && options?.method === 'POST') {
+      window.createStarted = true;
+      return new Promise((resolve) => setTimeout(() => resolve(window.createOriginalFetch(input, options)), 600));
+    }
+    return window.createOriginalFetch(input, options);
+  };
   const form = document.getElementById('plan-create-form');
   form.elements.key.value = 'DOC-003';
   form.elements.title.value = 'Earlier create title';
@@ -1089,7 +1092,7 @@ await evaluate(`(() => {
   form.elements.dependsOn.value = '';
   form.requestSubmit();
 })()`);
-await sleep(50);
+await waitFor(`window.createStarted === true`, 'delayed create has started');
 await evaluate(`(() => {
   const input = document.getElementById('plan-create-form').elements.title;
   input.value = 'Newer create draft';
@@ -1219,7 +1222,7 @@ await evaluate(`(async () => {
     body: JSON.stringify({baseRevision: changed.revision}),
   });
 })()`);
-await sleep(3500);
+await waitFor(`document.querySelector('[data-plan-key="DOC-001"] .plan-form-status').textContent.toLowerCase().includes('changed elsewhere')`, 'deleted milestone is observed without overwriting local choice');
 assert.equal(await evaluate(`document.querySelector('[data-plan-key="DOC-001"] [data-field="milestone"]').value`), 'RELEASE-001');
 assert.match(await evaluate(`document.querySelector('[data-plan-key="DOC-001"] [data-field="milestone"]').selectedOptions[0].textContent`), /deleted|unavailable/i);
 assert.match(await evaluate(`document.querySelector('[data-plan-key="DOC-001"] .plan-form-status').textContent`), /changed elsewhere/i);
@@ -1298,7 +1301,8 @@ await evaluate(`(() => {
   select.dispatchEvent(new Event('change', {bubbles: true}));
   select.focus();
 })()`);
-await sleep(3500);
+await waitForNextResponse('/api/history');
+await waitFor(`document.activeElement.id === 'history-iteration'`, 'history selection focus survives polling');
 assert.equal(await evaluate(`document.activeElement.id`), 'history-iteration');
 assert.equal(await evaluate(`document.getElementById('history-iteration').value`), 'iter-1');
 await send('Emulation.setDeviceMetricsOverride', {width: 375, height: 812, deviceScaleFactor: 1, mobile: true});
@@ -1371,5 +1375,4 @@ await evaluate(`window.fetch = window.statisticsOriginalFetch`);
 await waitFor(`!document.getElementById('statistics-status').textContent.includes('unavailable')`, 'statistics recovery');
 console.log('PASS statistics polling isolation');
 
-await fetch(`http://127.0.0.1:${debugPort}/json/close/${target.id}`);
-socket.close();
+await browser.close();

@@ -113,6 +113,8 @@ class AdoptionTests(unittest.TestCase):
             'tests/test_runs.py',
             'tests/test_browser_regressions.py',
             'tests/browser_regressions.mjs',
+            'tests/browser_cdp.mjs',
+            'tests/browser_polling_regression.mjs',
             'tools/council_runs.py',
             'tools/council_review.py',
             'tools/council_planning.py',
