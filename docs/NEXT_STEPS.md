@@ -29,7 +29,7 @@ Epic [#102](https://github.com/lucianhanga/ai-council-github-template/issues/102
 
 ### Roadmap and deferred implementation topics are complete
 
-M1–M5 and CR1–CR4 are integrated and archived, epics #14/#32 are closed, and all previously deferred implementation topics through PR #98 are complete. Current active work is the GitHub provisioning epic above; completed dashboard polling recovery is ready to archive.
+M1–M5 and CR1–CR4 are integrated and archived, epics #14/#32 are closed, and all previously deferred implementation topics through PR #98 are complete. Current active work is the GitHub provisioning epic above; the completed M1 and dashboard polling changes are included in the current archive integration.
 
 - Live agent observability merged in PR #89 and archived in PR #90.
 - Native structured reviewer JSON recovery for #85 merged in PR #92 and archived in PR #93.
