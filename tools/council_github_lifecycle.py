@@ -9,6 +9,8 @@ import re
 import stat
 
 from tools import council_automation
+from tools import council_github_app
+from tools import council_publish
 from tools.council_github import atomic_write
 from tools.council_publish import publication_lock as publication_lock_context
 from tools.council_workflow import safe_path
@@ -124,8 +126,9 @@ def secure_directory(path):
     if path.is_symlink() or not path.is_dir():
         raise LifecycleError('Lifecycle runtime directory is unsafe')
     details = path.stat()
-    if details.st_uid != os.getuid() or stat.S_IMODE(details.st_mode) != 0o700:
-        raise LifecycleError('Lifecycle runtime directory permissions are unsafe')
+    if details.st_uid != os.getuid():
+        raise LifecycleError('Lifecycle runtime directory ownership is unsafe')
+    path.chmod(0o700)
     return path
 
 
@@ -333,3 +336,193 @@ def load_lifecycle_journal(root, repository_name, key):
     if not isinstance(record, dict) or record.get('repository') != repository_name or record.get('stableKey') != key:
         raise LifecycleError('Lifecycle journal identity is invalid')
     return validate_lifecycle_journal(record)
+
+
+def issue_credential(factory, repository_name, operation, key_root=None, journal_root=None):
+    factory = factory or council_github_app.issue_credential
+    credential = factory(repository_name, operation, key_root=key_root, journal_root=journal_root)
+    if not isinstance(credential, dict) or not isinstance(credential.get('value'), str) or not credential['value']:
+        raise LifecycleError('Issue credential is unavailable')
+    return credential['value']
+
+
+def issue_api(transport, method, path, payload, credential):
+    try:
+        result = council_github_app.call_api(transport, method, path, payload, credential)
+    except council_github_app.AppNotFound as error:
+        raise LifecycleConflict('Issue resource is unavailable') from error
+    if not isinstance(result, (dict, list)):
+        raise LifecycleError('Issue API response is malformed')
+    return result
+
+
+def read_issue(repository_name, number, credential, transport):
+    result = issue_api(transport, 'GET', f'/repos/{repository_name}/issues/{number}', None, credential)
+    if not isinstance(result, dict):
+        raise LifecycleError('Issue response is malformed')
+    try:
+        identity = council_publish.issue_identity(result)
+    except council_publish.PublicationError as error:
+        raise LifecycleError('Issue identity is malformed') from error
+    return result, identity
+
+
+def accepted_issue_identity(record):
+    return record['accepted'].get('issueLifecycle') or record['accepted']['publication']['issue']
+
+
+def assert_issue_unchanged(expected, current):
+    for field in ('number', 'id', 'nodeId', 'url', 'contentHash', 'milestoneNumber'):
+        if expected.get(field) != current.get(field):
+            raise LifecycleConflict('Issue identity or content changed outside the accepted lifecycle')
+
+
+def issue_labels(issue):
+    labels = issue.get('labels')
+    if not isinstance(labels, list) or any(not isinstance(label, dict) or not isinstance(label.get('name'), str) for label in labels):
+        raise LifecycleError('Issue labels are malformed')
+    return {label['name'] for label in labels}
+
+
+def validate_issue_mutation(operation, payload, before, response, current_identity):
+    if not isinstance(response, dict):
+        raise LifecycleError('Issue mutation response is malformed')
+    _, identity = read_issue_from_payload(response)
+    identity['state'] = response['state']
+    for field in ('number', 'id', 'nodeId', 'url'):
+        if identity[field] != current_identity[field]:
+            raise LifecycleConflict('Issue mutation returned a different identity')
+    if response.get('title') != before.get('title') or response.get('body') != before.get('body'):
+        raise LifecycleConflict('Issue mutation changed unexpected content')
+    if operation == 'issue-close' and identity['contentHash'] == current_identity['contentHash']:
+        raise LifecycleConflict('Issue close was not accepted')
+    if operation == 'issue-reopen' and identity['contentHash'] == current_identity['contentHash']:
+        raise LifecycleConflict('Issue reopen was not accepted')
+    if operation == 'issue-close' and response.get('state') != 'closed':
+        raise LifecycleConflict('Issue close response state is invalid')
+    if operation == 'issue-reopen' and response.get('state') != 'open':
+        raise LifecycleConflict('Issue reopen response state is invalid')
+    if operation == 'issue-labels' and issue_labels(response) != set(payload['labels']):
+        raise LifecycleConflict('Issue label response differs from the approved labels')
+    if operation == 'issue-milestone' and identity['milestoneNumber'] != payload['milestone']:
+        raise LifecycleConflict('Issue milestone response differs from the approved milestone')
+    return identity
+
+
+def read_issue_from_payload(response):
+    if not isinstance(response, dict):
+        raise LifecycleError('Issue response is malformed')
+    try:
+        return response, council_publish.issue_identity(response)
+    except council_publish.PublicationError as error:
+        raise LifecycleError('Issue identity is malformed') from error
+
+
+def validate_comment(response, repository_name, issue_number, body):
+    if (not isinstance(response, dict) or type(response.get('id')) is not int or response['id'] < 1
+            or not isinstance(response.get('node_id'), str) or not response['node_id']
+            or response.get('body') != body
+            or response.get('html_url') != f'https://github.com/{repository_name}/issues/{issue_number}#issuecomment-{response["id"]}'):
+        raise LifecycleError('Issue comment response is invalid')
+    return {
+        'id': response['id'], 'nodeId': response['node_id'], 'url': response['html_url'],
+        'bodyHash': hashlib.sha256(body.encode()).hexdigest(),
+    }
+
+
+def accept_issue_result(root, record, identity, operation, comment=None):
+    record['accepted']['issueLifecycle'] = identity
+    if comment is not None:
+        record['accepted']['comment'] = comment
+    record['accepted']['lastOperation'] = operation
+    record['updatedAt'] = utc_now()
+    write_lifecycle_journal(root, record)
+    result = {
+        'action': 'issue-operation', 'operation': operation,
+        'issue': identity['number'], 'state': identity.get('state', 'open'),
+        'milestoneNumber': identity.get('milestoneNumber'),
+    }
+    if comment is not None:
+        result['id'] = comment['id']
+    return result
+
+
+def execute_issue_operation(root, repository_name, key, operation, payload, configured_repository=None, key_root=None, journal_root=None, transport=None, handoff_loader=None, credential_factory=None):
+    validate_operation(repository_name, operation, payload, configured_repository=configured_repository or repository_name)
+    if operation not in ('issue-close', 'issue-reopen', 'issue-comment', 'issue-labels', 'issue-milestone'):
+        raise LifecycleError('Lifecycle issue operation is invalid')
+    with lifecycle_locks(root, repository_name, key):
+        handoff = verify_publication_handoff(root, repository_name, key, loader=handoff_loader)
+        try:
+            record = load_lifecycle_journal(root, repository_name, key)
+            if record['publicationRevision'] != handoff['publicationRevision'] or record['accepted']['publication']['issue'] != handoff['issue']:
+                raise LifecycleConflict('Lifecycle publication identity changed')
+            if record['status'] in ('complete', 'awaiting-human-merge'):
+                raise LifecycleConflict('Lifecycle issue operation is not available in its current state')
+            if record['status'] in ('failed', 'uncertain', 'conflict'):
+                raise LifecycleConflict('Lifecycle requires explicit recovery before another mutation')
+        except LifecycleError as error:
+            if 'unavailable' not in str(error):
+                raise
+            record = new_lifecycle_journal(handoff)
+        if record['phase'] == 'planned':
+            advance_lifecycle_journal(record, 'publication-verified')
+            write_lifecycle_journal(root, record)
+        number = handoff['issue']['number']
+        read_value = issue_credential(credential_factory, repository_name, 'issue-read', key_root, journal_root)
+        before, current_identity = read_issue(repository_name, number, read_value, transport)
+        assert_issue_unchanged(accepted_issue_identity(record), current_identity)
+        if operation == 'issue-close' and before['state'] == 'closed':
+            return accept_issue_result(root, record, current_identity, operation)
+        if operation == 'issue-reopen' and before['state'] == 'open':
+            raise LifecycleConflict('Issue reopen requires a closed issue')
+        if operation == 'issue-close' and before['state'] != 'open':
+            raise LifecycleConflict('Issue close requires an open issue')
+        if operation == 'issue-reopen' and before['state'] != 'closed':
+            raise LifecycleConflict('Issue reopen requires a closed issue')
+        if operation in ('issue-labels', 'issue-milestone') and before['state'] != 'open':
+            raise LifecycleConflict('Issue operation requires an open issue')
+        if operation == 'issue-comment':
+            existing = issue_api(transport, 'GET', f'/repos/{repository_name}/issues/{number}/comments?per_page=100&page=1', None, read_value)
+            if not isinstance(existing, list):
+                raise LifecycleError('Issue comments response is malformed')
+            matches = [comment for comment in existing if isinstance(comment, dict) and comment.get('body') == payload['body']]
+            if len(matches) > 1:
+                raise LifecycleConflict('Issue comment identity is ambiguous')
+            if len(matches) == 1:
+                comment = validate_comment(matches[0], repository_name, number, payload['body'])
+                return accept_issue_result(root, record, current_identity, operation, comment)
+        write_value = issue_credential(credential_factory, repository_name, 'issue-write', key_root, journal_root)
+        if operation == 'issue-comment':
+            method, path, mutation = 'POST', f'/repos/{repository_name}/issues/{number}/comments', {'body': payload['body']}
+        else:
+            method, path = 'PATCH', f'/repos/{repository_name}/issues/{number}'
+            if operation in ('issue-close', 'issue-reopen'):
+                mutation = {'state': 'closed' if operation == 'issue-close' else 'open'}
+            elif operation == 'issue-labels':
+                mutation = {'labels': payload['labels']}
+            else:
+                mutation = {'milestone': payload['milestone']}
+        try:
+            response = issue_api(transport, method, path, mutation, write_value)
+            if operation == 'issue-comment':
+                comment = validate_comment(response, repository_name, number, payload['body'])
+                return accept_issue_result(root, record, current_identity, operation, comment)
+            identity = validate_issue_mutation(operation, payload, before, response, current_identity)
+            return accept_issue_result(root, record, identity, operation)
+        except (council_github_app.AppError, LifecycleError, LifecycleConflict) as error:
+            try:
+                if operation == 'issue-comment':
+                    existing = issue_api(transport, 'GET', f'/repos/{repository_name}/issues/{number}/comments?per_page=100&page=1', None, read_value)
+                    matches = [comment for comment in existing if isinstance(comment, dict) and comment.get('body') == payload['body']]
+                    if len(matches) != 1:
+                        raise LifecycleUncertain('Issue comment outcome is uncertain')
+                    comment = validate_comment(matches[0], repository_name, number, payload['body'])
+                    return accept_issue_result(root, record, current_identity, operation, comment)
+                after, _ = read_issue(repository_name, number, read_value, transport)
+                identity = validate_issue_mutation(operation, payload, before, after, current_identity)
+                return accept_issue_result(root, record, identity, operation)
+            except (council_github_app.AppError, LifecycleError, LifecycleConflict, LifecycleUncertain) as reconciliation_error:
+                record_lifecycle_error(record, 'uncertain', 'transport-uncertain')
+                write_lifecycle_journal(root, record)
+                raise LifecycleUncertain('Issue operation outcome is uncertain') from reconciliation_error

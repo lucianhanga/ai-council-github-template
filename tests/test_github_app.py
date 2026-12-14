@@ -487,6 +487,8 @@ class TokenBrokerTests(unittest.TestCase):
 
     def test_closed_operation_maps_and_token_scope_are_exact(self):
         expected = {
+            'issue-read': {'metadata': 'read', 'contents': 'read', 'issues': 'read'},
+            'issue-write': {'metadata': 'read', 'contents': 'read', 'issues': 'write'},
             'delivery-read': {'metadata': 'read', 'contents': 'read', 'organization_projects': 'read'},
             'publication-read': {'metadata': 'read', 'contents': 'read', 'issues': 'read', 'organization_projects': 'read'},
             'publication-write': {'metadata': 'read', 'contents': 'read', 'issues': 'write', 'organization_projects': 'write'},

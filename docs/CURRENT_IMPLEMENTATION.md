@@ -57,7 +57,7 @@ Authorized live acceptance adopted App `6207742` for only `lucianhanga/ai-counci
 
 ### M3 lifecycle foundation
 
-`tools/council_github_lifecycle.py` implements fixed lifecycle operation/scope validation, complete-publication handoff with bounded lock ordering, repository/item interprocess locks, ordered publication/review/lifecycle transitions, and bounded atomic 0600 journals with deterministic compaction and sanitized recovery. It does not create a second publication journal or expose merge authority. The authorized GitHub App user-token spike returned `FORBIDDEN` for the exact user-owned Project despite valid user/expiry evidence, so that credential path is unsupported; Project adapters, activation, and full M3 acceptance remain blocked pending a separately approved supported model.
+`tools/council_github_lifecycle.py` implements fixed lifecycle operation/scope validation, complete-publication handoff with bounded lock ordering, repository/item interprocess locks, ordered publication/review/lifecycle transitions, and bounded atomic 0600 journals with deterministic compaction and sanitized recovery. It does not create a second publication journal or expose merge authority. Subsequent issue close/reopen, comments, labels, and milestone changes use separate repository-only `issue-read`/`issue-write` broker operations, exact identity/content checks, and lost-response reconciliation without duplicate mutations. The authorized GitHub App user-token spike returned `FORBIDDEN` for the exact user-owned Project despite valid user/expiry evidence, so that credential path is unsupported; Project adapters, activation, and full M3 acceptance remain blocked pending a separately approved supported model.
 
 ## 3. Implemented component map
 

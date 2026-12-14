@@ -161,5 +161,139 @@ class LifecycleTestCase(unittest.TestCase):
         self.assertEqual(oct(path.parent.stat().st_mode & 0o777), '0o700')
 
 
+class FakeIssueTransport:
+    def __init__(self, issue):
+        self.issue = json.loads(json.dumps(issue))
+        self.comments = []
+        self.calls = []
+        self.fail_once = False
+
+    def __call__(self, method, path, payload=None, credential=None):
+        if credential != 'ghs_issue_test':
+            raise AssertionError('Unexpected credential')
+        self.calls.append((method, path, payload))
+        issue_path = '/repos/owner/name/issues/7'
+        if path == issue_path and method == 'GET':
+            return json.loads(json.dumps(self.issue))
+        if path == issue_path and method == 'PATCH':
+            changes = json.loads(json.dumps(payload))
+            if 'labels' in changes:
+                changes['labels'] = [{'name': label} for label in changes['labels']]
+            if changes.get('milestone') is not None:
+                changes['milestone'] = {'number': changes['milestone']}
+            self.issue.update(changes)
+            if self.fail_once:
+                self.fail_once = False
+                from tools import council_github_app
+                raise council_github_app.AppError('lost mutation response')
+            return json.loads(json.dumps(self.issue))
+        if path == '/repos/owner/name/issues/7/comments' and method == 'POST':
+            comment = {
+                'id': 700 + len(self.comments) + 1,
+                'node_id': f'IC_{len(self.comments) + 1}',
+                'body': payload['body'],
+                'html_url': f'https://github.com/owner/name/issues/7#issuecomment-{700 + len(self.comments) + 1}',
+            }
+            self.comments.append(comment)
+            if self.fail_once:
+                self.fail_once = False
+                from tools import council_github_app
+                raise council_github_app.AppError('lost comment response')
+            return dict(comment)
+        if path.startswith('/repos/owner/name/issues/7/comments?') and method == 'GET':
+            return json.loads(json.dumps(self.comments))
+        raise AssertionError((method, path))
+
+
+class IssueLifecycleTests(LifecycleTestCase):
+    def setUp(self):
+        super().setUp()
+        self.remote = {
+            'id': 70, 'number': 7, 'node_id': 'I_7', 'title': 'Feature one',
+            'state': 'open', 'html_url': 'https://github.com/owner/name/issues/7',
+            'body': 'Approved body', 'labels': [], 'milestone': None,
+        }
+        from tools import council_publish
+        self.identity = council_publish.issue_identity(self.remote)
+        self.plan = {'revision': 'a' * 64}
+        self.publication = {'status': 'complete', 'revision': 'a' * 64, 'items': {self.stable_key: dict(self.identity)}}
+        self.loader = lambda *args: (self.plan, self.publication)
+        self.transport = FakeIssueTransport(self.remote)
+        self.credential_operations = []
+
+    def factory(self, repository, operation, **kwargs):
+        self.credential_operations.append(operation)
+        return {'value': 'ghs_issue_test', 'repository': repository}
+
+    def execute(self, operation, payload):
+        return lifecycle.execute_issue_operation(
+            self.root, self.repository, self.stable_key, operation, payload,
+            transport=self.transport, handoff_loader=self.loader, credential_factory=self.factory,
+        )
+
+    def test_close_reopen_comment_labels_and_milestone_are_recoverable(self):
+        closed = self.execute('issue-close', {'issue': 7})
+        self.assertEqual(closed['state'], 'closed')
+        self.execute('issue-close', {'issue': 7})
+        self.assertEqual(len([call for call in self.transport.calls if call[0] == 'PATCH']), 1)
+        self.execute('issue-reopen', {'issue': 7})
+        self.execute('issue-comment', {'issue': 7, 'body': 'Approved progress'})
+        self.execute('issue-labels', {'issue': 7, 'labels': ['council', 'feature']})
+        result = self.execute('issue-milestone', {'issue': 7, 'milestone': 3})
+        self.assertEqual(result['milestoneNumber'], 3)
+        self.assertEqual(self.credential_operations.count('issue-read'), 6)
+        self.assertEqual(self.credential_operations.count('issue-write'), 5)
+        record = lifecycle.load_lifecycle_journal(self.root, self.repository, self.stable_key)
+        self.assertEqual(record['phase'], 'publication-verified')
+        self.assertEqual(record['accepted']['issueLifecycle']['milestoneNumber'], 3)
+        self.assertEqual(record['accepted']['comment']['id'], 701)
+
+    def test_human_edit_recreated_and_later_publication_conflict_stop_mutation(self):
+        self.transport.issue['id'] = 999
+        with self.assertRaises(lifecycle.LifecycleConflict):
+            self.execute('issue-close', {'issue': 7})
+        self.transport.issue['id'] = 70
+        self.transport.issue['title'] = 'Human edited title'
+        with self.assertRaises(lifecycle.LifecycleConflict):
+            self.execute('issue-close', {'issue': 7})
+        self.publication['revision'] = 'b' * 64
+        with self.assertRaises(lifecycle.LifecycleConflict):
+            self.execute('issue-close', {'issue': 7})
+        self.assertFalse([call for call in self.transport.calls if call[0] in ('PATCH', 'POST')])
+        self.assertEqual(self.credential_operations, ['issue-read', 'issue-read'])
+
+    def test_lost_close_and_comment_responses_reconcile_without_duplicates(self):
+        self.transport.fail_once = True
+        result = self.execute('issue-close', {'issue': 7})
+        self.assertEqual(result['state'], 'closed')
+        self.transport.fail_once = True
+        comment = self.execute('issue-comment', {'issue': 7, 'body': 'Exactly once'})
+        self.assertEqual(comment['id'], 701)
+        self.assertEqual(len([call for call in self.transport.calls if call[0] == 'PATCH']), 1)
+        self.assertEqual(len([call for call in self.transport.calls if call[0] == 'POST']), 1)
+        self.assertEqual(len(self.transport.comments), 1)
+
+    def test_reopen_requires_closed_issue_and_invalid_scope_precedes_transport(self):
+        with self.assertRaises(lifecycle.LifecycleConflict):
+            self.execute('issue-reopen', {'issue': 7})
+        with self.assertRaises(lifecycle.LifecycleError):
+            lifecycle.execute_issue_operation(
+                self.root, 'owner/other', self.stable_key, 'issue-close', {'issue': 7},
+                configured_repository=self.repository, transport=self.transport,
+                handoff_loader=self.loader, credential_factory=self.factory,
+            )
+        self.assertEqual(self.credential_operations, ['issue-read'])
+        self.assertEqual(len(self.transport.calls), 1)
+
+    def test_malformed_remote_response_fails_sanitized(self):
+        def malformed(method, path, payload=None, credential=None):
+            return []
+        with self.assertRaises(lifecycle.LifecycleError):
+            lifecycle.execute_issue_operation(
+                self.root, self.repository, self.stable_key, 'issue-close', {'issue': 7},
+                transport=malformed, handoff_loader=self.loader, credential_factory=self.factory,
+            )
+
+
 if __name__ == '__main__':
     unittest.main()

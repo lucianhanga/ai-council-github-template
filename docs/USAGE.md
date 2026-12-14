@@ -69,6 +69,8 @@ For a user-account installation, GitHub can omit `organization_projects` from bo
 
 `tools/council_github_lifecycle.py` provides fixed operation validation, publication-journal handoff, repository/item locks, and bounded secret-free lifecycle journals. Its ordered states are `planned` → `publication-verified` → `project-verified` → `run-linked` → `implementation-committed` → `review-approved` → `pushed` → `pr-created` → `awaiting-human-merge` → `complete`. Uncertain, failed, and conflict states require explicit reconciliation; no merge operation is exposed.
 
+`execute_issue_operation` supports subsequent issue close/reopen, comments, labels, and milestone changes after exact publication verification. It uses separate repository-only `issue-read` and `issue-write` credentials, checks exact issue identity and human edits before mutation, and reconciles lost responses without duplicating issues or comments.
+
 The authorized GitHub App user-token spike verified the expected user and eight-hour expiry but returned `FORBIDDEN` for the disposable user-owned Project. That interactive credential path is unsupported. Repository-side lifecycle work may continue, but Project reads/mutations, activation, and full M3 acceptance remain blocked until a supported credential model is separately approved.
 
 The login command opens a container shell. Authenticate with the tools you use:

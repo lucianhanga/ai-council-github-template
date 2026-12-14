@@ -43,6 +43,8 @@ APP_PERMISSIONS = {
 }
 PAT_READ_PERMISSIONS = {'metadata': 'read', 'contents': 'read', 'issues': 'read', 'organization_projects': 'read'}
 OPERATION_PERMISSIONS = {
+    'issue-read': {'metadata': 'read', 'contents': 'read', 'issues': 'read'},
+    'issue-write': {'metadata': 'read', 'contents': 'read', 'issues': 'write'},
     'delivery-read': {'metadata': 'read', 'contents': 'read', 'organization_projects': 'read'},
     'publication-read': {'metadata': 'read', 'contents': 'read', 'issues': 'read', 'organization_projects': 'read'},
     'publication-write': {'metadata': 'read', 'contents': 'read', 'issues': 'write', 'organization_projects': 'write'},

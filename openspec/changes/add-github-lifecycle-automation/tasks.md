@@ -9,7 +9,7 @@
 
 ## 2. Issue and Project lifecycle
 
-- [ ] 2.1 Add failing fake-transport tests for complete-publication verification followed by issue close/reopen, comments, labels, milestone changes, exact stable-key/integer/node identity reconciliation, later-revision/human-edit/recreated/closed conflicts, and lost-response recovery; implement the subsequent-lifecycle adapter without duplicating publisher create/edit ownership, update operator guidance, and verify focused issue and journal tests pass without duplicate mutations.
+- [x] 2.1 Add failing fake-transport tests for complete-publication verification followed by issue close/reopen, comments, labels, milestone changes, exact stable-key/integer/node identity reconciliation, later-revision/human-edit/recreated/closed conflicts, and lost-response recovery; implement the subsequent-lifecycle adapter without duplicating publisher create/edit ownership, update operator guidance, and verify focused issue and journal tests pass without duplicate mutations.
 - [ ] 2.2 Add failing fake-transport tests for exact Project credential evidence and fresh per-transition authorization, unsupported user-installation refusal, delivery collection, publisher insertion, lifecycle membership/fields/options/status/iteration/priority/native dependencies, changed configuration, existing items, human edits, expiry, and retries; implement only the credential path supported by task 1.1, document unsupported combinations, and verify fresh snapshots, publisher integration, no refresh-token persistence, and no duplicate Project items.
 
 ## 3. Exact commits, pushes, and supervised PRs
