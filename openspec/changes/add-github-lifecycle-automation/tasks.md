@@ -15,7 +15,7 @@
 ## 3. Exact commits, pushes, and supervised PRs
 
 - [x] 3.1 Add failing real-Git tests for exact implementer run/baseline/branch binding, changed-path and commit/tree-hash recording, unrelated pre-existing or symlinked content refusal, command-scoped task-branch pushes, protected-main/force-push denial, lost-push reconciliation, and no persistent credential helper; implement commit/push operations and operator guidance, then verify focused real-Git tests pass.
-- [ ] 3.2 Add failing real-Git/fake-transport tests for exact-commit independent review and quality gates, review-fix cycles and stale approval, deterministic PR create/update/check recovery, exact head/base/run/required-check evidence, closed/recreated PR conflicts, awaiting-human-merge status, exact merged-commit verification, and merge-request refusal; implement review-gated PR operations and end-to-end correlation, update usage/roadmap guidance, and verify focused lifecycle tests pass without a merge route.
+- [x] 3.2 Add failing real-Git/fake-transport tests for exact-commit independent review and quality gates, review-fix cycles and stale approval, deterministic PR create/update/check recovery, exact head/base/run/required-check evidence, closed/recreated PR conflicts, awaiting-human-merge status, exact merged-commit verification, and merge-request refusal; implement review-gated PR operations and end-to-end correlation, update usage/roadmap guidance, and verify focused lifecycle tests pass without a merge route.
 
 ## 4. Integration, review, and live acceptance
 
