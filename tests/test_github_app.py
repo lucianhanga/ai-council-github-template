@@ -220,11 +220,17 @@ class OnboardingTests(unittest.TestCase):
         if path == '/app-manifests/code/conversions':
             return {**self.remote, 'pem': self.source.read_text()}
         if path == '/app':
+            self.assertEqual(method, 'GET')
+            self.assertTrue(credential)
             return self.remote
         if path == '/repos/owner/name':
+            self.assertEqual(method, 'GET')
+            self.assertIsNone(credential)
             return {'id': 4242, 'node_id': 'R_test', 'full_name': 'owner/name'}
         if path == '/apps/ai-council-test':
-            return self.remote
+            self.assertEqual(method, 'GET')
+            self.assertIsNone(credential)
+            raise app.AppNotFound()
         raise AssertionError(path)
 
     def test_manifest_states_are_unique_private_and_inactive(self):
@@ -275,12 +281,13 @@ class OnboardingTests(unittest.TestCase):
         for visibility in (False, None):
             remote = {**self.remote, 'public': visibility}
             self.assertEqual(app.verified_app_identity(remote, 'owner/name', repository_data)['appId'], '12345')
+        missing = {name: value for name, value in self.remote.items() if name != 'public'}
+        with self.assertRaises(app.AppError):
+            app.verified_app_identity(missing, 'owner/name', repository_data)
         original = self.remote
-        for index, change in enumerate(({}, {'public': True}, {'public': 'false'}, {'public': 0}, {'public': 1}, {'public': []}, {'public': {}})):
+        for index, change in enumerate(({'public': True}, {'public': 'false'}, {'public': 0}, {'public': 1}, {'public': []}, {'public': {}})):
             with self.subTest(change=change):
                 remote = {**original, **change}
-                if 'public' not in change:
-                    remote.pop('public')
                 self.remote = remote
                 keys = pathlib.Path(self.temporary.name) / f'visibility-keys-{index}'
                 journals = pathlib.Path(self.temporary.name) / f'visibility-journals-{index}'
@@ -288,6 +295,38 @@ class OnboardingTests(unittest.TestCase):
                     app.adopt_app('owner/name', '12345', 'ai-council-test', self.source, keys, journals, self.transport)
                 self.assertFalse((keys / '12345' / 'private-key.pem').exists())
         self.remote = original
+
+    def test_adoption_requires_independent_private_visibility_evidence(self):
+        self.remote.pop('public')
+        result = app.adopt_app('owner/name', '12345', 'ai-council-test', self.source, self.keys, self.journals, self.transport)
+        self.assertEqual(result['appId'], '12345')
+        for visibility in ('missing', None):
+            with self.subTest(visibility=visibility):
+                remote = dict(self.remote)
+                if visibility is not None:
+                    remote['public'] = visibility
+                self.remote = remote
+                def public_transport(method, path, payload=None, credential=None):
+                    if path == '/apps/ai-council-test':
+                        self.assertEqual(method, 'GET')
+                        self.assertIsNone(credential)
+                        return remote
+                    return self.transport(method, path, payload, credential)
+                keys = pathlib.Path(self.temporary.name) / f'public-keys-{visibility}'
+                journals = pathlib.Path(self.temporary.name) / f'public-journals-{visibility}'
+                with self.assertRaises(app.AppError):
+                    app.adopt_app('owner/name', '12345', 'ai-council-test', self.source, keys, journals, public_transport)
+                self.assertFalse((keys / '12345' / 'private-key.pem').exists())
+        def unavailable_transport(method, path, payload=None, credential=None):
+            if path == '/apps/ai-council-test':
+                raise app.AppError('visibility outcome is uncertain')
+            return self.transport(method, path, payload, credential)
+        self.remote.pop('public', None)
+        keys = pathlib.Path(self.temporary.name) / 'unavailable-keys'
+        journals = pathlib.Path(self.temporary.name) / 'unavailable-journals'
+        with self.assertRaises(app.AppError) as caught:
+            app.adopt_app('owner/name', '12345', 'ai-council-test', self.source, keys, journals, unavailable_transport)
+        self.assertEqual(str(caught.exception), 'visibility outcome is uncertain')
 
     def test_register_dispatch_uses_hidden_code_and_never_prints_it(self):
         arguments = app.parse_command(['register', '--repository', 'owner/name', '--state', '0123456789abcdef0123456789abcdef', '--apply'])
@@ -558,7 +597,13 @@ class LifecycleAndPATTests(unittest.TestCase):
                 'repositories': [{'id': 4242, 'node_id': 'R_test', 'full_name': 'owner/name'}],
             }
         if path == '/app':
+            self.assertEqual(method, 'GET')
+            self.assertTrue(credential)
             return self.remote_app()
+        if path == '/apps/ai-council-test':
+            self.assertEqual(method, 'GET')
+            self.assertIsNone(credential)
+            raise app.AppNotFound()
         raise AssertionError(path)
 
     def test_rotation_verifies_replacement_and_preserves_old_key_on_failure(self):
@@ -570,6 +615,15 @@ class LifecycleAndPATTests(unittest.TestCase):
         def rejected(method, path, payload=None, credential=None):
             if path == '/app':
                 return {**self.remote_app(), 'id': 999}
+            return self.installation_transport(method, path, payload, credential)
+        with self.assertRaises(app.AppError):
+            app.rotate_key('owner/name', self.new_key, self.keys, self.journals, rejected, now=self.now)
+        self.assertEqual(app.verified_private_key(self.keys, '12345').read_bytes(), self.old_key.read_bytes())
+
+    def test_rotation_rejects_malformed_app_response_and_preserves_old_key(self):
+        def rejected(method, path, payload=None, credential=None):
+            if path == '/app':
+                return []
             return self.installation_transport(method, path, payload, credential)
         with self.assertRaises(app.AppError):
             app.rotate_key('owner/name', self.new_key, self.keys, self.journals, rejected, now=self.now)
