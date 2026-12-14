@@ -657,11 +657,28 @@ def repository_identity(repository_name, transport=None, credential=None):
     return remote
 
 
-def private_app_visibility(remote):
-    return 'public' in remote and (remote['public'] is False or remote['public'] is None)
+def private_app_visibility(remote, allow_missing=False):
+    if 'public' not in remote:
+        return allow_missing
+    return remote['public'] is False or remote['public'] is None
 
 
-def verified_app_identity(remote, repository_name, repository_data, expected_id=None, expected_slug=None, expected_name=None):
+def verify_private_app_visibility(remote, transport):
+    if not isinstance(remote, dict):
+        raise AppError('GitHub App response is invalid')
+    if not private_app_visibility(remote, allow_missing=True):
+        raise AppError('GitHub App is not private')
+    slug = remote.get('slug')
+    if not isinstance(slug, str) or not re.fullmatch(r'[a-z0-9][a-z0-9-]{0,99}', slug):
+        raise AppError('GitHub App slug is invalid')
+    try:
+        call_api(transport, 'GET', f'/apps/{slug}')
+    except AppNotFound:
+        return
+    raise AppError('GitHub App is not private')
+
+
+def verified_app_identity(remote, repository_name, repository_data, expected_id=None, expected_slug=None, expected_name=None, allow_missing_public=False):
     if not isinstance(remote, dict) or type(remote.get('id')) is not int or remote['id'] <= 0:
         raise AppError('GitHub App identity is invalid')
     identifier = str(remote['id'])
@@ -669,7 +686,7 @@ def verified_app_identity(remote, repository_name, repository_data, expected_id=
     if (expected_id is not None and identifier != app_id(expected_id)
             or expected_slug is not None and remote.get('slug') != expected_slug
             or expected_name is not None and remote.get('name') != expected_name
-            or not private_app_visibility(remote)
+            or not private_app_visibility(remote, allow_missing_public)
             or not isinstance(owner, str) or owner.lower() != repository_name.split('/', 1)[0].lower()
             or remote.get('permissions') != APP_PERMISSIONS):
         raise AppError('GitHub App identity or permissions conflict with the request')
@@ -811,12 +828,12 @@ def onboard_app(remote, repository_name, key_bytes, key_root, journal_root, tran
         current = call_api(transport, 'GET', '/app', credential=credential)
         # Validate the proposed credential before any repository or key replacement.
         if (current.get('id') != remote.get('id') or current.get('slug') != remote.get('slug')
-                or current.get('name') != remote.get('name') or current.get('permissions') != APP_PERMISSIONS
-                or not private_app_visibility(current)):
+                or current.get('name') != remote.get('name') or current.get('permissions') != APP_PERMISSIONS):
             raise AppError('Proposed GitHub App key does not authenticate the exact App')
+        verify_private_app_visibility(current, transport)
         if repository_data is None:
-            repository_data = repository_identity(repository_name, transport, credential=credential)
-        identity = verified_app_identity(current, repository_name, repository_data, expected_id, expected_slug, expected_name)
+            repository_data = repository_identity(repository_name, transport)
+        identity = verified_app_identity(current, repository_name, repository_data, expected_id, expected_slug, expected_name, allow_missing_public=True)
         current_path = private_key_path(key_root, identifier, create=True)
         if current_path.exists():
             verified_private_key(key_root, identifier)
@@ -867,8 +884,9 @@ def read_key_input(path):
 def adopt_app(repository_name, expected_id, slug, key_source, key_root=None, journal_root=None, transport=None):
     key_root = key_root or default_key_root()
     journal_root = journal_root or default_journal_root()
-    remote = call_api(transport, 'GET', f'/apps/{slug}')
     key_bytes = read_key_input(key_source)
+    credential = sign_jwt_path(key_source, expected_id)
+    remote = call_api(transport, 'GET', '/app', credential=credential)
     identity, record = onboard_app(
         remote, repository_name, key_bytes, key_root, journal_root, transport,
         expected_id=expected_id, expected_slug=slug,
@@ -1047,9 +1065,10 @@ def rotate_key(repository_name, replacement_source, key_root=None, journal_root=
     try:
         credential = sign_jwt_path(replacement, identity['appId'], now=now)
         remote = call_api(transport, 'GET', '/app', credential=credential)
+        verify_private_app_visibility(remote, transport)
         verified_app_identity(remote, identity['repository'], {
             'node_id': identity['repositoryId'], 'id': identity['repositoryNumericId'],
-        }, identity['appId'], identity['slug'])
+        }, identity['appId'], identity['slug'], allow_missing_public=True)
         current = verified_private_key(key_root, identity['appId'])
         os.replace(replacement, current)
         current.chmod(0o600)
