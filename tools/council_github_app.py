@@ -39,13 +39,13 @@ APP_PERMISSIONS = {
     'pull_requests': 'write',
     'checks': 'read',
     'actions': 'read',
-    'projects': 'write',
+    'organization_projects': 'write',
 }
-PAT_READ_PERMISSIONS = {'metadata': 'read', 'contents': 'read', 'issues': 'read', 'projects': 'read'}
+PAT_READ_PERMISSIONS = {'metadata': 'read', 'contents': 'read', 'issues': 'read', 'organization_projects': 'read'}
 OPERATION_PERMISSIONS = {
-    'delivery-read': {'metadata': 'read', 'contents': 'read', 'projects': 'read'},
-    'publication-read': {'metadata': 'read', 'contents': 'read', 'issues': 'read', 'projects': 'read'},
-    'publication-write': {'metadata': 'read', 'contents': 'read', 'issues': 'write', 'projects': 'write'},
+    'delivery-read': {'metadata': 'read', 'contents': 'read', 'organization_projects': 'read'},
+    'publication-read': {'metadata': 'read', 'contents': 'read', 'issues': 'read', 'organization_projects': 'read'},
+    'publication-write': {'metadata': 'read', 'contents': 'read', 'issues': 'write', 'organization_projects': 'write'},
     'pr-read': {'metadata': 'read', 'contents': 'read', 'pull_requests': 'read', 'checks': 'read', 'actions': 'read'},
     'pr-write': {'metadata': 'read', 'contents': 'write', 'pull_requests': 'write', 'checks': 'read', 'actions': 'read'},
     'activation-write': {'metadata': 'read', 'contents': 'write', 'pull_requests': 'write'},
@@ -140,14 +140,15 @@ def preview(arguments):
         'action': 'preview',
         'repository': arguments.repository,
         'operations': ['register-or-adopt', 'verify-installation', 'activate-through-human-pr'],
+        'state': secrets.token_hex(16),
         'manifest': {
             'name': arguments.app_name,
             'url': f'https://github.com/{arguments.repository}',
             'public': False,
             'default_events': [],
             'default_permissions': APP_PERMISSIONS,
-            'hook_attributes': {'active': False},
-            'state': secrets.token_hex(16),
+            'hook_attributes': {'url': 'https://example.invalid/ai-council', 'active': False},
+            'redirect_url': 'https://example.invalid/ai-council/redirect',
         },
         'mutation': 'not-attempted',
     }
@@ -656,6 +657,10 @@ def repository_identity(repository_name, transport=None, credential=None):
     return remote
 
 
+def private_app_visibility(remote):
+    return 'public' in remote and (remote['public'] is False or remote['public'] is None)
+
+
 def verified_app_identity(remote, repository_name, repository_data, expected_id=None, expected_slug=None, expected_name=None):
     if not isinstance(remote, dict) or type(remote.get('id')) is not int or remote['id'] <= 0:
         raise AppError('GitHub App identity is invalid')
@@ -664,7 +669,7 @@ def verified_app_identity(remote, repository_name, repository_data, expected_id=
     if (expected_id is not None and identifier != app_id(expected_id)
             or expected_slug is not None and remote.get('slug') != expected_slug
             or expected_name is not None and remote.get('name') != expected_name
-            or remote.get('public') is not False
+            or not private_app_visibility(remote)
             or not isinstance(owner, str) or owner.lower() != repository_name.split('/', 1)[0].lower()
             or remote.get('permissions') != APP_PERMISSIONS):
         raise AppError('GitHub App identity or permissions conflict with the request')
@@ -697,7 +702,7 @@ def manifest_state_path(root, repository_name):
 
 def store_manifest_preview_result(result, state_root=None, now=None):
     app_name = result['manifest']['name']
-    state = result['manifest']['state']
+    state = result['state']
     if not isinstance(app_name, str) or not 1 <= len(app_name) <= 100 or any(ord(character) < 32 or ord(character) == 127 for character in app_name):
         raise AppError('GitHub App name is invalid')
     record = {
@@ -738,7 +743,7 @@ def load_manifest_preview(root, repository_name, app_name, state, now=None):
             or record['schema'] != 1 or record['repository'] != repository_name
             or record['appName'] != app_name or record['state'] != state
             or type(record['createdAt']) is not int
-            or not 0 <= clock_seconds(now) - record['createdAt'] <= 600):
+            or not 0 <= clock_seconds(now) - record['createdAt'] <= 3600):
         raise AppError('GitHub App registration does not match an active preview')
     return record
 
@@ -795,7 +800,7 @@ def stage_private_key(root, app_identifier, key_bytes):
     return path
 
 
-def onboard_app(remote, repository_name, key_bytes, key_root, journal_root, transport, expected_id=None, expected_slug=None, expected_name=None, now=None):
+def onboard_app(remote, repository_name, key_bytes, key_root, journal_root, transport, expected_id=None, expected_slug=None, expected_name=None, now=None, repository_data=None):
     if not isinstance(remote, dict):
         raise AppError('GitHub App response is invalid')
     identifier = app_id(str(remote.get('id')))
@@ -807,9 +812,10 @@ def onboard_app(remote, repository_name, key_bytes, key_root, journal_root, tran
         # Validate the proposed credential before any repository or key replacement.
         if (current.get('id') != remote.get('id') or current.get('slug') != remote.get('slug')
                 or current.get('name') != remote.get('name') or current.get('permissions') != APP_PERMISSIONS
-                or current.get('public') is not False):
+                or not private_app_visibility(current)):
             raise AppError('Proposed GitHub App key does not authenticate the exact App')
-        repository_data = repository_identity(repository_name, transport, credential=credential)
+        if repository_data is None:
+            repository_data = repository_identity(repository_name, transport, credential=credential)
         identity = verified_app_identity(current, repository_name, repository_data, expected_id, expected_slug, expected_name)
         current_path = private_key_path(key_root, identifier, create=True)
         if current_path.exists():
@@ -908,19 +914,23 @@ def request_installation_token(identity, installation_identifier, permissions, j
         expiry = datetime.datetime.fromisoformat(expires_at.replace('Z', '+00:00')).timestamp()
     except (AttributeError, ValueError) as error:
         raise AppError('GitHub App token expiry is invalid') from error
+    if repositories is not None and (
+            not isinstance(repositories, list) or not repositories or len(repositories) > 100
+            or any(not isinstance(repository, dict) for repository in repositories)
+            or len({repository.get('node_id') for repository in repositories}) != len(repositories)):
+        raise AppError('GitHub App token scope, repository, or expiry is invalid')
+    def expected_repository(repository):
+        return (
+            repository.get('id') == identity['repositoryNumericId']
+            and repository.get('node_id') == identity['repositoryId']
+            and repository.get('full_name', '').lower() == identity['repository'].lower()
+        )
     if (not isinstance(token, str) or not token.startswith('ghs_') or len(token) > 4096
             or expiry - clock_seconds(now) < 300
             or response.get('permissions') != permissions
-            or not isinstance(repositories, list) or not repositories or len(repositories) > 100
-            or any(not isinstance(repository, dict) for repository in repositories)
-            or len({repository.get('node_id') for repository in repositories}) != len(repositories)
-            or narrow and len(repositories) != 1
-            or not any(
-                repository.get('id') == identity['repositoryNumericId']
-                and repository.get('node_id') == identity['repositoryId']
-                and repository.get('full_name', '').lower() == identity['repository'].lower()
-                for repository in repositories
-            )):
+            or narrow and (not isinstance(repositories, list) or len(repositories) != 1)
+            or not narrow and response.get('repository_selection') != 'selected'
+            or repositories is not None and not any(expected_repository(repository) for repository in repositories)):
         raise AppError('GitHub App token scope, repository, or expiry is invalid')
     result = {
         'value': token,
@@ -928,7 +938,7 @@ def request_installation_token(identity, installation_identifier, permissions, j
         'repository': identity['repository'],
         'expiresAt': expires_at,
     }
-    if not narrow:
+    if not narrow and repositories is not None:
         result['repositoryEvidence'] = repositories
     return result
 
@@ -944,14 +954,17 @@ def verify_installation(identity, installation_identifier, key_root=None, journa
     }, credential, transport, now=now, narrow=False)
     repositories = call_api(transport, 'GET', '/installation/repositories', credential=verification_credential['value'])
     selected = repositories.get('repositories')
+    expected_permissions = dict(APP_PERMISSIONS)
+    if (installation.get('account') or {}).get('type') == 'User':
+        expected_permissions.pop('organization_projects')
     if (installation.get('id') != expected_id
             or installation.get('app_id') != int(identity['appId'])
             or (installation.get('account') or {}).get('login') != identity['owner']
             or installation.get('repository_selection') != 'selected'
-            or installation.get('permissions') != APP_PERMISSIONS
+            or installation.get('permissions') != expected_permissions
             or repositories.get('repository_selection') != 'selected'
             or repositories.get('total_count') != 1
-            or verification_credential.get('repositoryEvidence') != selected
+            or verification_credential.get('repositoryEvidence', selected) != selected
             or not isinstance(selected, list) or len(selected) != 1
             or selected[0].get('id') != identity['repositoryNumericId']
             or selected[0].get('node_id') != identity['repositoryId']
@@ -962,7 +975,7 @@ def verify_installation(identity, installation_identifier, key_root=None, journa
             'id': expected_id,
             'appId': identity['appId'],
             'repositoryId': identity['repositoryId'],
-            'permissions': dict(APP_PERMISSIONS),
+            'permissions': dict(expected_permissions),
         },
     }
     record = load_app_journal(journal_root, app_journal_key(identity))
@@ -982,7 +995,7 @@ def verify_installation(identity, installation_identifier, key_root=None, journa
         'appId': identity['appId'],
         'installationId': expected_id,
         'repository': identity['repository'],
-        'permissions': dict(APP_PERMISSIONS),
+        'permissions': dict(expected_permissions),
         'status': 'verified',
     }
 

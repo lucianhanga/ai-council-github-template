@@ -211,7 +211,7 @@ class OnboardingTests(unittest.TestCase):
         subprocess.run(['openssl', 'genpkey', '-algorithm', 'RSA', '-pkeyopt', 'rsa_keygen_bits:2048', '-out', str(self.source)], check=True, capture_output=True)
         self.source.chmod(0o600)
         self.remote = {
-            'id': 12345, 'slug': 'ai-council-test', 'name': 'AI Council', 'public': False,
+            'id': 12345, 'slug': 'ai-council-test', 'name': 'AI Council', 'public': None,
             'owner': {'login': 'owner', 'type': 'User'},
             'permissions': dict(app.APP_PERMISSIONS),
         }
@@ -230,14 +230,25 @@ class OnboardingTests(unittest.TestCase):
     def test_manifest_states_are_unique_private_and_inactive(self):
         first = app.preview(app.parse_command(['preview', '--repository', 'owner/name']))
         second = app.preview(app.parse_command(['preview', '--repository', 'owner/name']))
-        self.assertNotEqual(first['manifest']['state'], second['manifest']['state'])
+        self.assertNotEqual(first['state'], second['state'])
+        self.assertNotIn('state', first['manifest'])
         self.assertFalse(first['manifest']['public'])
         self.assertFalse(first['manifest']['hook_attributes']['active'])
+
+    def test_preview_expiration_matches_github_one_hour_window(self):
+        arguments = app.parse_command(['preview', '--repository', 'owner/name'])
+        preview = app.preview(arguments)
+        preview['state'] = '0123456789abcdef0123456789abcdef'
+        app.store_manifest_preview_result(preview, self.state, now=1700000000)
+        record = app.load_manifest_preview(self.state, 'owner/name', 'AI Council', preview['state'], now=1700003599)
+        self.assertEqual(record['state'], preview['state'])
+        with self.assertRaises(app.AppError):
+            app.load_manifest_preview(self.state, 'owner/name', 'AI Council', preview['state'], now=1700003601)
 
     def test_registration_stores_key_and_journal_without_secrets(self):
         arguments = app.parse_command(['preview', '--repository', 'owner/name'])
         preview = app.preview(arguments)
-        preview['manifest']['state'] = '0123456789abcdef0123456789abcdef'
+        preview['state'] = '0123456789abcdef0123456789abcdef'
         app.store_manifest_preview_result(preview, self.state)
         result = app.register_app('owner/name', 'AI Council', '0123456789abcdef0123456789abcdef', 'code', self.keys, self.journals, self.transport, state_root=self.state)
         self.assertEqual(result['appId'], '12345')
@@ -258,6 +269,25 @@ class OnboardingTests(unittest.TestCase):
             remote = {**self.remote, **change}
             with self.assertRaises(app.AppError):
                 app.adopt_app('owner/name', '12345', 'ai-council-test', self.source, self.keys, self.journals, lambda *args: remote)
+
+    def test_private_app_visibility_requires_explicit_github_value(self):
+        repository_data = {'id': 4242, 'node_id': 'R_test', 'full_name': 'owner/name'}
+        for visibility in (False, None):
+            remote = {**self.remote, 'public': visibility}
+            self.assertEqual(app.verified_app_identity(remote, 'owner/name', repository_data)['appId'], '12345')
+        original = self.remote
+        for index, change in enumerate(({}, {'public': True}, {'public': 'false'}, {'public': 0}, {'public': 1}, {'public': []}, {'public': {}})):
+            with self.subTest(change=change):
+                remote = {**original, **change}
+                if 'public' not in change:
+                    remote.pop('public')
+                self.remote = remote
+                keys = pathlib.Path(self.temporary.name) / f'visibility-keys-{index}'
+                journals = pathlib.Path(self.temporary.name) / f'visibility-journals-{index}'
+                with self.assertRaises(app.AppError):
+                    app.adopt_app('owner/name', '12345', 'ai-council-test', self.source, keys, journals, self.transport)
+                self.assertFalse((keys / '12345' / 'private-key.pem').exists())
+        self.remote = original
 
     def test_register_dispatch_uses_hidden_code_and_never_prints_it(self):
         arguments = app.parse_command(['register', '--repository', 'owner/name', '--state', '0123456789abcdef0123456789abcdef', '--apply'])
@@ -297,6 +327,7 @@ class InstallationTests(unittest.TestCase):
             'repository_selection': 'selected', 'total_count': 1,
             'repositories': [{'id': 4242, 'node_id': 'R_test', 'name': 'name', 'full_name': 'owner/name'}],
         }
+        self.token_repository_selection = 'selected'
 
     def transport(self, method, path, payload=None, credential=None):
         self.last_credential = credential
@@ -308,7 +339,7 @@ class InstallationTests(unittest.TestCase):
                 'token': 'ghs_verification_test',
                 'expires_at': (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=1)).isoformat().replace('+00:00', 'Z'),
                 'permissions': payload['permissions'],
-                'repositories': self.repositories['repositories'],
+                'repository_selection': self.token_repository_selection,
             }
         if path == '/installation/repositories':
             self.assertTrue(credential.startswith('ghs_'))
@@ -328,6 +359,21 @@ class InstallationTests(unittest.TestCase):
         self.assertNotIn('token', json.dumps(doctor).lower())
         self.assertNotIn('PRIVATE KEY', json.dumps(doctor))
 
+    def test_installation_wide_token_requires_selected_repository_scope(self):
+        self.token_repository_selection = 'all'
+        with self.assertRaises(app.AppError):
+            app.verify_installation(self.identity, '777', self.keys, self.journals, self.transport, now=1700000000)
+
+    def test_user_installation_requires_exact_repository_permission_ceiling(self):
+        repository_permissions = {name: value for name, value in app.APP_PERMISSIONS.items() if name != 'organization_projects'}
+        self.installation['account']['type'] = 'User'
+        self.installation['permissions'] = dict(repository_permissions)
+        result = app.verify_installation(self.identity, '777', self.keys, self.journals, self.transport, now=1700000000)
+        self.assertEqual(result['permissions'], repository_permissions)
+        self.installation['permissions'].pop('contents')
+        with self.assertRaises(app.AppError):
+            app.verify_installation(self.identity, '777', self.keys, self.journals, self.transport, now=1700000000)
+
     def test_wrong_installation_repository_or_permissions_fail_closed(self):
         original = json.dumps(self.identity, sort_keys=True)
         for installation, repositories in (
@@ -339,8 +385,15 @@ class InstallationTests(unittest.TestCase):
             (self.installation, {**self.repositories, 'repositories': [*self.repositories['repositories'], {'id': 'other', 'node_id': 'other', 'full_name': 'owner/other'}]}),
         ):
             with self.subTest(installation=installation, repositories=repositories):
-                with self.assertRaises(app.AppError):
-                    app.verify_installation(self.identity, '777', self.keys, self.journals, lambda *args: installation if args[1] == '/app/installations/777' else repositories, now=1700000000)
+                def transport(method, path, payload=None, credential=None):
+                    if path == '/app/installations/777':
+                        return installation
+                    if path == '/installation/repositories':
+                        return repositories
+                    return self.transport(method, path, payload, credential)
+                with self.assertRaises(app.AppError) as caught:
+                    app.verify_installation(self.identity, '777', self.keys, self.journals, transport, now=1700000000)
+                self.assertEqual(str(caught.exception), 'GitHub App installation identity, repository, or permissions are invalid')
         self.assertEqual(json.dumps(self.identity, sort_keys=True), original)
 
 
@@ -388,15 +441,16 @@ class TokenBrokerTests(unittest.TestCase):
                 'token': 'ghs_abcdefghijklmnopqrstuvwxyz',
                 'expires_at': self.valid_expiry,
                 'permissions': payload['permissions'],
+                'repository_selection': 'selected',
                 'repositories': self.repositories['repositories'],
             }
         raise AssertionError(path)
 
     def test_closed_operation_maps_and_token_scope_are_exact(self):
         expected = {
-            'delivery-read': {'metadata': 'read', 'contents': 'read', 'projects': 'read'},
-            'publication-read': {'metadata': 'read', 'contents': 'read', 'issues': 'read', 'projects': 'read'},
-            'publication-write': {'metadata': 'read', 'contents': 'read', 'issues': 'write', 'projects': 'write'},
+            'delivery-read': {'metadata': 'read', 'contents': 'read', 'organization_projects': 'read'},
+            'publication-read': {'metadata': 'read', 'contents': 'read', 'issues': 'read', 'organization_projects': 'read'},
+            'publication-write': {'metadata': 'read', 'contents': 'read', 'issues': 'write', 'organization_projects': 'write'},
             'pr-read': {'metadata': 'read', 'contents': 'read', 'pull_requests': 'read', 'checks': 'read', 'actions': 'read'},
             'pr-write': {'metadata': 'read', 'contents': 'write', 'pull_requests': 'write', 'checks': 'read', 'actions': 'read'},
             'activation-write': {'metadata': 'read', 'contents': 'write', 'pull_requests': 'write'},
@@ -475,7 +529,7 @@ class LifecycleAndPATTests(unittest.TestCase):
 
     def remote_app(self):
         return {
-            'id': 12345, 'slug': 'ai-council-test', 'name': 'AI Council', 'public': False,
+            'id': 12345, 'slug': 'ai-council-test', 'name': 'AI Council', 'public': None,
             'owner': {'login': 'owner', 'type': 'User'}, 'permissions': dict(app.APP_PERMISSIONS),
         }
 
@@ -495,6 +549,7 @@ class LifecycleAndPATTests(unittest.TestCase):
                 'token': 'ghs_lifecycle_test',
                 'expires_at': datetime.datetime.fromtimestamp(self.now + 3600, datetime.timezone.utc).isoformat().replace('+00:00', 'Z'),
                 'permissions': payload['permissions'],
+                'repository_selection': 'selected',
                 'repositories': [{'id': 4242, 'node_id': 'R_test', 'full_name': 'owner/name'}],
             }
         if path == '/installation/repositories':
@@ -683,6 +738,7 @@ class ActivationTests(unittest.TestCase):
                 'token': 'ghs_activation_test',
                 'expires_at': (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=1)).isoformat().replace('+00:00', 'Z'),
                 'permissions': payload['permissions'],
+                'repository_selection': 'selected',
                 'repositories': [{'id': 4242, 'node_id': 'R_test', 'full_name': 'owner/name'}],
             }
         if path == '/repos/owner/name/git/ref/heads/main':
@@ -803,6 +859,7 @@ class ActivationTests(unittest.TestCase):
                     'token': 'ghs_reinstall_test',
                     'expires_at': (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=1)).isoformat().replace('+00:00', 'Z'),
                     'permissions': payload['permissions'],
+                    'repository_selection': 'selected',
                     'repositories': [{'id': 4242, 'node_id': 'R_test', 'full_name': 'owner/name'}],
                 }
             if path == '/repos/owner/name/pulls' and method == 'POST':

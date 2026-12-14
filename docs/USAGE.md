@@ -63,6 +63,8 @@ After protected activation, existing delivery `discover`, `check`, and `sync` co
 
 Rotation verifies a replacement key before activating it; revoking the old App key remains an explicit operator action where GitHub does not provide a supported API. `revoke` and `reinstall` reconcile the exact installation and never silently adopt a replacement. PAT preview uses a 30-day default and 90-day maximum expiration with manual single-repository selection. PAT acceptance requires positive repository, permission, fine-grained type, and expiry evidence; if the host cannot verify that complete scope, it rejects the credential rather than using a successful request as proof. PAT removal reports when remote revocation still requires an explicit GitHub action.
 
+For a user-account installation, GitHub can omit `organization_projects` from both the installation and installation-token responses even when the App registration requests it. The broker verifies the exact repository-permission ceiling for that account type, but delivery, publication, and activation still fail closed when their required Projects grant is absent. A user-owned Project is therefore not activated through an installation token unless GitHub returns the required grant; choose a separately verified account/Project authentication combination rather than treating the App settings checkbox as sufficient evidence.
+
 The login command opens a container shell. Authenticate with the tools you use:
 
 ```text

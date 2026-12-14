@@ -61,9 +61,11 @@ Ticket: [#105](https://github.com/lucianhanga/ai-council-github-template/issues/
 
 Depends on #104.
 
-- [ ] Register/adopt and install the least-privilege App; verify exact installation/repository.
-- [ ] Keep App keys in approved host storage and mint repository/permission-narrowed short-lived tokens for fixed operations.
-- [ ] Integrate existing read/publish/PR host jobs, add doctor/rotation/revocation/reinstall and PAT fallback, and prove no secret exposure.
+- [x] Register/adopt and install the least-privilege App; verify exact installation/repository.
+- [x] Keep App keys in approved host storage and mint repository/permission-narrowed short-lived tokens for fixed operations.
+- [x] Integrate existing read/publish/PR host jobs, add doctor/rotation/revocation/reinstall and PAT fallback, and prove no secret exposure.
+
+Live acceptance verified repository-only PR operations, revocation, reinstall, and rotation. GitHub omitted `organization_projects` from the authorized user installation and its tokens, so user-owned Project delivery/publication and activation failed closed and remain unsupported for that credential combination; no live activation success is claimed.
 
 ### M3 — Managed development lifecycle
 
