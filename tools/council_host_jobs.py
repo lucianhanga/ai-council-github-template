@@ -1,5 +1,6 @@
 import argparse
 import fcntl
+import fnmatch
 import hashlib
 import hmac
 import json
@@ -15,6 +16,7 @@ import threading
 if __package__ in (None, ''):
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
+from tools import council_github_app
 from tools.council_github import atomic_write
 from tools.council_automation import git_output, load_automation_records
 from tools.council_jobs import JobError, recover_jobs, submit_job, transition_job
@@ -86,9 +88,32 @@ def read_host_metadata(root):
     return payload
 
 
-def run_gh(arguments, allow_404=False):
+def run_gh(arguments, allow_404=False, root=None, operation=None):
+    environment = os.environ.copy()
+    if root is not None:
+        config = load_delivery_config(root)
+        status = config.get('authStatus') if isinstance(config, dict) else None
+        if status == 'pending-app':
+            raise HostJobError(409, 'Host publication and PR operations require activation or a distinct approved ongoing credential')
+        if status == 'app-ready':
+            if operation not in ('pr-read', 'pr-write'):
+                raise HostJobError(400, 'GitHub App host-job operation is invalid')
+            try:
+                expected_app, expected_installation = council_github_app.configured_app_identity(config)
+                credential = council_github_app.issue_credential(
+                    repository(root), operation,
+                    expected_app=expected_app, expected_installation=expected_installation,
+                )
+            except council_github_app.AppError as error:
+                raise HostJobError(503, 'GitHub App host-job credential is unavailable') from error
+            environment.update({
+                'GH_TOKEN': credential['value'], 'GH_HOST': 'github.com',
+                'GH_PROMPT_DISABLED': '1', 'GIT_TERMINAL_PROMPT': '0',
+                'GIT_TRACE': '0', 'GIT_CURL_VERBOSE': '0', 'GIT_TRACE_PERFORMANCE': '0',
+            })
+            environment.pop('GH_DEBUG', None)
     try:
-        result = subprocess.run(arguments, capture_output=True, text=True, timeout=30)
+        result = subprocess.run(arguments, capture_output=True, text=True, timeout=30, env=environment)
     except (OSError, subprocess.TimeoutExpired) as error:
         raise HostJobError(503, 'GitHub CLI outcome is uncertain') from error
     if allow_404 and result.returncode == 1 and '404' in result.stderr:
@@ -100,8 +125,8 @@ def run_gh(arguments, allow_404=False):
     return result
 
 
-def json_gh(arguments, allow_404=False, allow_list=False):
-    result = run_gh(arguments, allow_404=allow_404)
+def json_gh(arguments, allow_404=False, allow_list=False, root=None, operation=None):
+    result = run_gh(arguments, allow_404=allow_404, root=root, operation=operation)
     if result is None:
         return None
     try:
@@ -152,7 +177,7 @@ def implementation_evidence(root, run_id):
 
 
 def pr_view(root, number, fields):
-    return json_gh(['gh', 'pr', 'view', str(number), '--repo', repository(root), '--json', fields])
+    return json_gh(['gh', 'pr', 'view', str(number), '--repo', repository(root), '--json', fields], root=root, operation='pr-read')
 
 
 def require_pr_url(root, current, number):
@@ -165,7 +190,7 @@ def find_open_pr(root, evidence):
     matches = json_gh([
         'gh', 'pr', 'list', '--repo', repository(root), '--head', evidence['branch'], '--base', evidence['base'],
         '--state', 'open', '--json', 'number,url,headRefName,baseRefName,headRefOid,state',
-    ], allow_list=True)
+    ], allow_list=True, root=root, operation='pr-read')
     exact = [item for item in matches if (
         item.get('state') == 'OPEN' and item.get('headRefName') == evidence['branch']
         and item.get('baseRefName') == evidence['base'] and item.get('headRefOid') == evidence['headSha']
@@ -186,6 +211,72 @@ def requested_implementation(root, payload):
     return evidence
 
 
+def required_check_contexts(root, base):
+    config = load_delivery_config(root)
+    if not isinstance(config, dict) or config.get('authStatus') != 'app-ready':
+        required = json_gh(['gh', 'api', f'repos/{repository(root)}/branches/{base}/protection/required_status_checks'], allow_404=True)
+        if required is None:
+            raise HostJobError(503, 'Required check metadata is unavailable')
+        contexts = required.get('contexts')
+        if not isinstance(contexts, list) or any(not isinstance(context, str) or not context for context in contexts):
+            raise HostJobError(503, 'Required check contexts are invalid')
+        return [{'context': context, 'integrationId': None} for context in contexts]
+    rulesets = []
+    for page in range(1, 11):
+        current = json_gh([
+            'gh', 'api', '--method', 'GET', f'repos/{repository(root)}/rulesets',
+            '-f', 'per_page=100', '-f', f'page={page}',
+        ], allow_list=True, root=root, operation='pr-read')
+        if not isinstance(current, list):
+            raise HostJobError(503, 'Required ruleset metadata is invalid')
+        rulesets.extend(current)
+        if len(current) < 100:
+            break
+        if page == 10:
+            raise HostJobError(503, 'Required ruleset listing exceeds its bound')
+    checks = []
+    target = f'refs/heads/{base}'
+    default_base = config.get('baseBranch', 'main')
+    def matches(pattern):
+        if pattern == '~ALL':
+            return True
+        if pattern == '~DEFAULT_BRANCH':
+            return base == default_base
+        if pattern.startswith('~'):
+            raise HostJobError(503, 'Ruleset condition is unsupported')
+        return fnmatch.fnmatchcase(target, pattern)
+    for summary in rulesets:
+        identifier = summary.get('id') if isinstance(summary, dict) else None
+        if isinstance(identifier, bool) or not isinstance(identifier, (str, int)):
+            raise HostJobError(503, 'Required ruleset identity is invalid')
+        found = json_gh(['gh', 'api', f'repos/{repository(root)}/rulesets/{identifier}'], root=root, operation='pr-read')
+        conditions = found.get('conditions', {}).get('ref_name', {})
+        includes = conditions.get('include', [])
+        excludes = conditions.get('exclude', [])
+        if (not isinstance(includes, list) or not isinstance(excludes, list)
+                or any(not isinstance(pattern, str) or not pattern for pattern in [*includes, *excludes])):
+            raise HostJobError(503, 'Required ruleset conditions are invalid')
+        if found.get('enforcement') != 'active' or any(matches(pattern) for pattern in excludes) or not any(matches(pattern) for pattern in includes):
+            continue
+        rules = found.get('rules', [])
+        if not isinstance(rules, list):
+            raise HostJobError(503, 'Required ruleset rules are invalid')
+        for rule in rules:
+            if rule.get('type') != 'required_status_checks':
+                continue
+            required = rule.get('parameters', {}).get('required_status_checks')
+            if not isinstance(required, list):
+                raise HostJobError(503, 'Required ruleset checks are invalid')
+            for check in required:
+                context = check.get('context') if isinstance(check, dict) else None
+                integration = check.get('integration_id') if isinstance(check, dict) else None
+                if (not isinstance(context, str) or not context
+                        or integration is not None and (isinstance(integration, bool) or not isinstance(integration, int))):
+                    raise HostJobError(503, 'Required ruleset checks are invalid')
+                checks.append({'context': context, 'integrationId': integration})
+    return sorted(checks, key=lambda check: (check['context'], check['integrationId'] or 0))
+
+
 def check_green(root, number, head_sha):
     current = pr_view(root, number, 'number,headRefName,baseRefName,headRefOid,statusCheckRollup,url,state,mergeCommit')
     if current.get('state') != 'OPEN':
@@ -198,14 +289,16 @@ def check_green(root, number, head_sha):
         raise HostJobError(409, 'Required PR checks are unavailable')
     if any((item.get('conclusion') or item.get('state')) != 'SUCCESS' for item in checks):
         raise HostJobError(409, 'Required PR checks are not green')
-    required = json_gh(['gh', 'api', f'repos/{repository(root)}/branches/{current["baseRefName"]}/protection/required_status_checks'], allow_404=True)
-    if required is None:
-        raise HostJobError(503, 'Required check metadata is unavailable')
-    contexts = required.get('contexts')
-    if not isinstance(contexts, list):
-        raise HostJobError(503, 'Required check contexts are invalid')
-    for context in contexts:
+    contexts = required_check_contexts(root, current['baseRefName'])
+    for required in contexts:
+        context = required['context']
+        integration = required['integrationId']
         matching = [item for item in checks if item.get('context') == context or item.get('name') == context]
+        if integration is not None:
+            matching = [item for item in matching if (
+                item.get('app', {}).get('id') == integration
+                or item.get('checkSuite', {}).get('app', {}).get('id') == integration
+            )]
         if not matching or any((item.get('conclusion') or item.get('state')) != 'SUCCESS' for item in matching):
             raise HostJobError(409, f'Required check is not green: {context}')
     return current
@@ -232,7 +325,7 @@ def execute(root, payload):
         existing = find_open_pr(root, evidence)
         if existing is not None:
             return {'number': existing['number'], 'url': existing['url'], 'state': 'OPEN', 'headSha': evidence['headSha'], 'runId': evidence['runId']}
-        result = run_gh(['gh', 'pr', 'create', '--repo', repository(root), '--base', base, '--head', branch, '--title', title, '--body', body])
+        result = run_gh(['gh', 'pr', 'create', '--repo', repository(root), '--base', base, '--head', branch, '--title', title, '--body', body], root=root, operation='pr-write')
         url = result.stdout.strip()
         match = re.fullmatch(r'https://github.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/([1-9][0-9]*)', url)
         if not match:
@@ -240,7 +333,7 @@ def execute(root, payload):
         number = int(match.group(1))
         if url != f'https://github.com/{repository(root)}/pull/{number}':
             raise HostJobError(409, 'PR creation returned a different repository')
-        created = json_gh(['gh', 'pr', 'view', url, '--json', 'number,url,headRefName,baseRefName,headRefOid,state'])
+        created = json_gh(['gh', 'pr', 'view', url, '--json', 'number,url,headRefName,baseRefName,headRefOid,state'], root=root, operation='pr-write')
         if created.get('number') != number or created.get('state') != 'OPEN' or created.get('headRefName') != branch or created.get('baseRefName') != base or created.get('headRefOid') != evidence['headSha']:
             raise HostJobError(409, 'PR evidence differs from the implementation run')
         return {'number': number, 'url': created['url'], 'state': 'OPEN', 'headSha': evidence['headSha'], 'runId': evidence['runId']}
@@ -281,7 +374,7 @@ def execute(root, payload):
             return {'number': number, 'url': current['url'], 'state': 'MERGED', 'mergeCommit': merge_commit['oid'], 'runId': evidence['runId']}
         check_green(root, number, head_sha)
         check_green(root, number, head_sha)
-        run_gh(['gh', 'pr', 'merge', str(number), '--merge', '--repo', repository(root)])
+        run_gh(['gh', 'pr', 'merge', str(number), '--merge', '--repo', repository(root)], root=root, operation='pr-write')
         merged = pr_view(root, number, 'state,mergeCommit,headRefOid,url')
         require_pr_url(root, merged, number)
         if merged.get('state') != 'MERGED' or not isinstance(merged.get('mergeCommit'), dict) or not merged['mergeCommit'].get('oid') or merged.get('headRefOid') != head_sha:

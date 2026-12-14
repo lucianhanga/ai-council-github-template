@@ -218,6 +218,25 @@ fi
             self.assertIn(action, calls)
         self.assertEqual(self.calls.read_text(), '')
 
+    def test_github_app_command_delegates_all_actions_to_host_controller(self):
+        python = self.bin / 'python3'
+        log = self.tmp.name + '/github-app-python-calls'
+        python.write_text('#!/usr/bin/env bash\nprintf \'%s\n\' "$*" >> "$PYTHON_LOG"\n')
+        python.chmod(0o755)
+        self.env['PYTHON_LOG'] = log
+        for action in (
+            'preview', 'register', 'adopt', 'install', 'doctor', 'activate',
+            'rotate', 'revoke', 'reinstall', 'pat-preview', 'pat-accept', 'pat-revoke',
+        ):
+            with self.subTest(action=action):
+                result = self.run_launcher('github-app', action, '--repository', 'owner/name')
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        calls = pathlib.Path(log).read_text()
+        self.assertEqual(calls.count('tools/council_github_app.py'), 12)
+        for action in ('preview', 'register', 'adopt', 'install', 'doctor', 'activate', 'rotate', 'revoke', 'reinstall', 'pat-preview', 'pat-accept', 'pat-revoke'):
+            self.assertIn(action, calls)
+        self.assertEqual(self.calls.read_text(), '')
+
     def test_bootstrap_command_delegates_to_the_bootstrap_module(self):
         python = self.bin / 'python3'
         log = self.tmp.name + '/bootstrap-python-calls'

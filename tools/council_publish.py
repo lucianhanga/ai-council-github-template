@@ -18,6 +18,7 @@ import sys
 if __package__ in (None, ''):
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
+from tools import council_github_app
 from tools.council_github import atomic_write, read_token as read_token_file_value
 from tools.council_planning import KEY, load_plan, preview_from_plan, preview_plan
 from tools.council_delivery import load_delivery_config
@@ -72,6 +73,20 @@ def read_write_token(path=None):
         return token
     except OSError:
         raise PublicationError('Write token file is unavailable')
+
+
+def app_operation_credential(repository, operation, app_config=None):
+    try:
+        expected_app, expected_installation = council_github_app.configured_app_identity({'app': app_config})
+        credential = council_github_app.issue_credential(
+            repository, operation,
+            expected_app=expected_app, expected_installation=expected_installation,
+        )
+    except council_github_app.AppError as error:
+        raise PublicationError(f'GitHub App {operation} credential is unavailable') from error
+    if not isinstance(credential, dict) or not isinstance(credential.get('value'), str) or not credential['value']:
+        raise PublicationError(f'GitHub App {operation} credential is invalid')
+    return credential['value']
 
 
 def ensure_distinct_credentials(read_value, write_value, read_path=None, write_path=None):
@@ -535,11 +550,13 @@ def publish_plan(root, apply=False, revision=None, repository=None, project_id=N
     if plan['approvalStatus'] != 'approved' or not revision or plan['approval']['revision'] != revision or plan['revision'] != revision:
         raise PublicationError('Publication requires the exact current human-approved plan revision')
     config_path = safe_path(root, '.ai/council/project.json')
+    app_ready = False
     if config_path.exists() or repository is None:
         config = load_delivery_config(root)
         if not isinstance(config, dict):
             raise PublicationError('Delivery configuration is required')
         configured_repository = config.get('repository')
+        app_ready = config.get('authStatus') == 'app-ready'
         if repository is not None and configured_repository != repository:
             raise PublicationConflict('Explicit repository differs from configured repository')
         repository = configured_repository
@@ -554,6 +571,10 @@ def publish_plan(root, apply=False, revision=None, repository=None, project_id=N
     write_path = os.environ.get('AI_COUNCIL_GITHUB_WRITE_TOKEN_FILE') or str(pathlib.Path.home() / '.config/ai-council/github-write-token')
     if pathlib.Path(read_path).resolve() == pathlib.Path(write_path).resolve():
         raise PublicationError('Read and write credential files must be separate')
+    if app_ready and read_token is None:
+        read_token = app_operation_credential(repository, 'publication-read', config.get('app'))
+    if app_ready and write_token is None:
+        write_token = app_operation_credential(repository, 'publication-write', config.get('app'))
     if read_token is None:
         read_token = read_token_file_value(read_path)
     if write_token is None:

@@ -11,6 +11,8 @@ import time
 import unittest
 from unittest import mock
 
+from tools import council_github_app
+
 
 class FakeGitHub:
     def __init__(self):
@@ -361,6 +363,38 @@ class PublicationTests(unittest.TestCase):
         linked.symlink_to(path)
         with self.assertRaises(ValueError):
             self.publisher.read_write_token(linked)
+
+    def test_app_ready_publication_acquires_separate_operation_credentials(self):
+        plan = self.approved_plan()
+        self.write_app_config('app-ready')
+        with mock.patch('tools.council_publish.council_github_app.issue_credential', side_effect=[
+            {'value': 'read-token'}, {'value': 'write-token'},
+        ]) as issue:
+            result = self.publish(plan['revision'], read_token=None, write_token=None)
+        self.assertEqual(result['status'], 'complete')
+        self.assertEqual(issue.call_args_list, [
+            mock.call('owner/name', 'publication-read', expected_app='12345', expected_installation=777),
+            mock.call('owner/name', 'publication-write', expected_app='12345', expected_installation=777),
+        ])
+
+    def test_app_write_credential_failure_prevents_remote_mutation(self):
+        plan = self.approved_plan()
+        self.write_app_config('app-ready')
+        with mock.patch('tools.council_publish.council_github_app.issue_credential', side_effect=[
+            {'value': 'read-token'}, council_github_app.AppError('write unavailable'),
+        ]):
+            with self.assertRaises(self.publisher.PublicationError):
+                self.publish(plan['revision'], read_token=None, write_token=None)
+        self.assertEqual(self.fake.calls, [])
+
+    def write_app_config(self, status):
+        path = self.root / '.ai/council/project.json'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({'delivery': {
+            'version': 1, 'repository': 'owner/name', 'authStatus': status,
+            'app': {'appId': '12345', 'installationId': 777},
+            'project': {'ownerType': 'user', 'owner': 'owner', 'number': 1, 'id': 'PVT_test'},
+        }}))
 
     def test_redirects_and_unexpected_statuses_are_not_success(self):
         plan = self.approved_plan()

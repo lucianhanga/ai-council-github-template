@@ -1,6 +1,6 @@
 # Next steps
 
-Last updated: 2026-12-13.
+Last updated: 2026-12-14.
 
 ## Current position
 
@@ -22,7 +22,8 @@ Epic [#102](https://github.com/lucianhanga/ai-council-github-template/issues/102
 - Full proposed design: [GitHub provisioning design](superpowers/specs/2026-12-12-github-provisioning-design.md).
 - Execution roadmap and reboot handoff: [GitHub provisioning roadmap](superpowers/plans/2026-12-12-github-provisioning-roadmap.md).
 - [#103](https://github.com/lucianhanga/ai-council-github-template/issues/103) M0 security/permission design and independent planning review are complete in `add-github-provisioning`.
-- [#104](https://github.com/lucianhanga/ai-council-github-template/issues/104) M1 implements the host `provision` workflow, protected repository/Project setup, recoverable journals, confined Git transport, and setup PR. Independent review, the 468-test full gate, and authorized public disposable-live acceptance are complete. The disposable setup PR has green CI and awaits its intentional human merge; M1 archive/integration follows the schema-fix PR.
+- [#104](https://github.com/lucianhanga/ai-council-github-template/issues/104) M1 implements the host `provision` workflow, protected repository/Project setup, recoverable journals, confined Git transport, and setup PR. Independent review, the 468-test full gate, and authorized public disposable-live acceptance are complete. The disposable setup PR merged and provisioning status is `complete`.
+- [#105](https://github.com/lucianhanga/ai-council-github-template/issues/105) M2 implements host-only App onboarding, protected keys, per-operation tokens, existing host-operation adapters, and activation through a human-reviewed migration PR. Authorized live adoption, selected-installation verification, repository-only PR operations, cross-repository denial, confinement, revocation, reinstall, and replacement-key rotation are complete. GitHub's user installation omitted the Projects grant, so user-owned Project delivery/publication and activation failed closed and remain unsupported for that credential combination. The change is in final review and archive integration; #106 follows separately without delegated-merge authority.
 - Continue through #104 → #105 → #106 → #107. M1–M3 keep supervised human merges; M4 requires an explicit policy change. M1-generated `pending-app` clones do not gain ongoing publication/PR authority, and ruleset-aware host-job check discovery belongs to M2/M3.
 
 ## Recommended order

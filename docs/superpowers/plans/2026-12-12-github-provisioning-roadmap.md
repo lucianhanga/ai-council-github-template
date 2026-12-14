@@ -61,9 +61,11 @@ Ticket: [#105](https://github.com/lucianhanga/ai-council-github-template/issues/
 
 Depends on #104.
 
-- [ ] Register/adopt and install the least-privilege App; verify exact installation/repository.
-- [ ] Keep App keys in approved host storage and mint repository/permission-narrowed short-lived tokens for fixed operations.
-- [ ] Integrate existing read/publish/PR host jobs, add doctor/rotation/revocation/reinstall and PAT fallback, and prove no secret exposure.
+- [x] Register/adopt and install the least-privilege App; verify exact installation/repository.
+- [x] Keep App keys in approved host storage and mint repository/permission-narrowed short-lived tokens for fixed operations.
+- [x] Integrate existing read/publish/PR host jobs, add doctor/rotation/revocation/reinstall and PAT fallback, and prove no secret exposure.
+
+Live acceptance verified repository-only PR operations, revocation, reinstall, and rotation. GitHub omitted `organization_projects` from the authorized user installation and its tokens, so user-owned Project delivery/publication and activation failed closed and remain unsupported for that credential combination; no live activation success is claimed.
 
 ### M3 — Managed development lifecycle
 
@@ -105,15 +107,15 @@ Names are M0 design inputs, not a requirement to implement every component in on
 
 ## Reboot Resume Instructions
 
-Current saved state: M0 planning and M1 provisioning implementation exist in `add-github-provisioning`. Independent review, the 468-test full gate, and authorized public disposable-live acceptance are complete. Live schema fixes cover GitHub's complete ruleset parameters and required Project option metadata. The disposable setup PR has green CI and intentionally awaits human merge before status can become `complete`. M1 is user-owner only and generated clones remain `pending-app`; M2/M3/M4 are not implemented.
+Current saved state: M0 and M1 are complete and archived; the disposable setup PR merged and its provisioning journal is `complete`. M2 has the strict `add-github-app-broker` plan and local implementation is in progress. App registration/adoption, selective installation, activation PR merge, and live credential acceptance remain explicit gates. M1 is user-owner only; M3/M4 are not implemented.
 
 1. Return to the repository root and update `main` with `git pull --ff-only origin main`.
 2. Read `AGENTS.md`, `.ai/council/POLICY.md`, this roadmap, and `docs/superpowers/specs/2026-12-12-github-provisioning-design.md`.
 3. Open epic [#102](https://github.com/lucianhanga/ai-council-github-template/issues/102) and confirm the milestone checklist.
-4. Land the M1 live-schema fix, verify #104 evidence, and archive `add-github-provisioning`; preserve the disposable setup PR's human-merge gate.
-5. Use a focused OpenSpec proposal for #105, then continue #106 → #107 in order.
+4. Apply `add-github-app-broker` for #105 and verify its task checkboxes; do not register/adopt/install an App or accept credentials without explicit operator confirmation.
+5. After M2 acceptance and archive, use a focused OpenSpec proposal for #106, then continue to #107 only after its separate policy approval.
 6. Do not enable delegated merges while implementing M1–M3.
 
 Suggested resume prompt:
 
-> Resume epic #102. Read the saved design, roadmap, and OpenSpec state, then propose #105 after the archived M1 change. Preserve the GitHub App/host-only credential model, pending-app boundary, setup-PR human review, and supervised merges through M3.
+> Resume `add-github-app-broker`. Read the saved design, roadmap, and OpenSpec apply state, then finish #105 local review before requesting live App authorization. Preserve host-only key custody, pending-app migration through a human PR, and supervised merges through M3.

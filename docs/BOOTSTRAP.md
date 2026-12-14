@@ -10,6 +10,8 @@
 
 Provisioning stores only sanitized identities in `$HOME/.config/ai-council/provisioning/` and never copies host credentials into the clone. Its `pending-app` configuration disables ambient host publication/PR operations until the separate M2 App broker or a distinct approved ongoing credential exists. M3 lifecycle automation, M4 delegated merges, organization support, automatic remote deletion, and ruleset-aware host-job check discovery are not part of M1. See [Usage](USAGE.md#create-or-adopt-a-project) for the complete contract.
 
+After the M1 setup PR merges, use `./ai-council github-app preview --repository OWNER/NAME` and follow [Usage](USAGE.md#github-app-credential-broker) for explicit App registration/adoption and selective installation. Activation creates a separate migration PR and remains `pending-app` on main until human merge; no key or installation token is handed to the clone or provider container.
+
 ## Existing repository
 1. Clone the existing repo and create a new branch; do not replace its existing files.
 2. `python3 /path/to/ai-council-template/tools/adopt.py /path/to/existing-repo` (preview).

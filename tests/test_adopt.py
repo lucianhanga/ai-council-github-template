@@ -111,6 +111,7 @@ class AdoptionTests(unittest.TestCase):
             'tests/test_delivery.py',
             'tests/test_github.py',
             'tests/test_runs.py',
+            'tests/test_github_app.py',
             'tests/test_browser_regressions.py',
             'tests/browser_regressions.mjs',
             'tests/browser_cdp.mjs',
