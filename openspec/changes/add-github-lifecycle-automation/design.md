@@ -39,6 +39,12 @@ The first implementation task is a separately authorized, read-only user-Project
 
 Alternatives: organization-owned Projects fit the existing installation-permission model but require separately approved organization provisioning. Classic PATs are GitHub's documented user-Project path but are broader and conflict with M2's positive fine-grained scope-verification boundary. Neither is silently substituted.
 
+### Record the unsupported interactive App user-token result
+
+The authorized 2026-12-14 spike used GitHub's device flow with an exact repository restriction and produced an eight-hour bearer token with empty OAuth scope and the expected viewer. No refresh token was persisted. The exact disposable user Project query returned `FORBIDDEN: Resource not accessible by integration`, so the fresh interactive GitHub App user-token approach is unsupported and must not reach a Project adapter.
+
+Independent architecture review permits deterministic repository-side work and repository/PR checks, while fresh delivery snapshots, publisher Project insertion, lifecycle Project mutations, activation, and full acceptance remain blocked. Before task 2.2, the proposal, credential deltas, and tasks must be revised for a separately approved supported model. Organization-owned repository/Project resources with exact `organization_projects` verification are the review recommendation and require explicit organization provisioning approval. Classic OAuth/PAT scope is not approved because it does not meet the M2 least-privilege evidence boundary.
+
 ### Use an item-scoped ordered state machine
 
 Journal transitions are `planned` → `publication-verified` → `project-verified` → `run-linked` → `implementation-committed` → `review-approved` → `pushed` → `pr-created` → `awaiting-human-merge` → `complete`. A configured Project and fresh delivery snapshot are mandatory because existing eligible-issue selection depends on them; there is no repository-only `project-skipped` completion path. Each accepted publication, Project item, run, commit, review, push, and PR identity is written before dependent work.

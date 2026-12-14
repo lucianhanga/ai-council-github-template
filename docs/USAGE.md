@@ -65,6 +65,12 @@ Rotation verifies a replacement key before activating it; revoking the old App k
 
 For a user-account installation, GitHub can omit `organization_projects` from both the installation and installation-token responses even when the App registration requests it. The broker verifies the exact repository-permission ceiling for that account type, but delivery, publication, and activation still fail closed when their required Projects grant is absent. A user-owned Project is therefore not activated through an installation token unless GitHub returns the required grant; choose a separately verified account/Project authentication combination rather than treating the App settings checkbox as sufficient evidence.
 
+### M3 lifecycle foundation
+
+`tools/council_github_lifecycle.py` provides fixed operation validation, publication-journal handoff, repository/item locks, and bounded secret-free lifecycle journals. Its ordered states are `planned` → `publication-verified` → `project-verified` → `run-linked` → `implementation-committed` → `review-approved` → `pushed` → `pr-created` → `awaiting-human-merge` → `complete`. Uncertain, failed, and conflict states require explicit reconciliation; no merge operation is exposed.
+
+The authorized GitHub App user-token spike verified the expected user and eight-hour expiry but returned `FORBIDDEN` for the disposable user-owned Project. That interactive credential path is unsupported. Repository-side lifecycle work may continue, but Project reads/mutations, activation, and full M3 acceptance remain blocked until a supported credential model is separately approved.
+
 The login command opens a container shell. Authenticate with the tools you use:
 
 ```text
