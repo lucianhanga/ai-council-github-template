@@ -550,6 +550,8 @@ def publish_plan(root, apply=False, revision=None, repository=None, project_id=N
     plan = load_plan(root)
     if plan['approvalStatus'] != 'approved' or not revision or plan['approval']['revision'] != revision or plan['revision'] != revision:
         raise PublicationError('Publication requires the exact current human-approved plan revision')
+    from tools.council_github_lifecycle import assert_no_active_lifecycle
+    assert_no_active_lifecycle(root)
     config_path = safe_path(root, '.ai/council/project.json')
     app_ready = False
     config = None

@@ -859,6 +859,8 @@ class ActivationTests(unittest.TestCase):
         self.assertNotIn('delivery-read', operations)
         self.assertNotIn('publication-read', operations)
         self.assertNotIn('publication-write', operations)
+        self.assertIn('issue-read', operations)
+        self.assertIn('issue-write', operations)
 
     def test_activation_creates_one_pr_recovers_and_requires_verified_merge(self):
         self.lost_pr = True

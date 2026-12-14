@@ -19,7 +19,7 @@
 
 ## 4. Integration, review, and live acceptance
 
-- [ ] 4.1 Run focused suites, the complete quality gate, and strict OpenSpec validation; complete independent security/architecture review of credential separation, untrusted content, journals, Git/PR authority, recovery, and human merge gates, fix every verified Critical/Important finding, update implementation/roadmap documentation, and rerun affected checks.
+- [x] 4.1 Run focused suites, the complete quality gate, and strict OpenSpec validation; complete independent security/architecture review of credential separation, untrusted content, journals, Git/PR authority, recovery, and human merge gates, fix every verified Critical/Important finding, update implementation/roadmap documentation, and rerun affected checks.
 - [ ] 4.2 After separate operator confirmation and successful credential prechecks, use supported disposable resources to exercise approved brief → fresh Project snapshot/issues → implementation commit → exact independent review → task-branch push → tested PR → human merge; prove retry/idempotency, cross-repository denial, remote-edit/recreated-identity conflicts, and secret inspection, record unsupported external cases honestly, and remove local test artifacts without automatic remote deletion.
 
 ## Workflow follow-up

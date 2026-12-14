@@ -73,6 +73,23 @@ class LifecycleTestCase(unittest.TestCase):
                 self.root, self.repository, 'missing', loader=loader, publication_lock=publication_lock,
             )
 
+    def test_lock_order_is_publication_then_lifecycle(self):
+        events = []
+        @contextlib.contextmanager
+        def publication(root):
+            events.append('publication-start')
+            yield
+            events.append('publication-end')
+        @contextlib.contextmanager
+        def lifecycle_lock(root, repository, key):
+            events.append('lifecycle-start')
+            yield
+            events.append('lifecycle-end')
+        with mock.patch.object(lifecycle, 'publication_lock_context', publication), mock.patch.object(lifecycle, 'lifecycle_locks', lifecycle_lock):
+            with lifecycle.ordered_lifecycle_locks(self.root, self.repository, self.stable_key):
+                events.append('operation')
+        self.assertEqual(events, ['publication-start', 'lifecycle-start', 'operation', 'lifecycle-end', 'publication-end'])
+
     def test_handoff_rejects_incomplete_or_mismatched_publication(self):
         for revision, status in (('b' * 64, 'complete'), ('a' * 64, 'in-progress')):
             journal = {'status': status, 'revision': revision, 'items': {self.stable_key: dict(self.identity)}}
@@ -100,6 +117,14 @@ class LifecycleTestCase(unittest.TestCase):
         secret['accepted']['nested'] = {'authorization': 'value'}
         with self.assertRaises(lifecycle.LifecycleError):
             lifecycle.write_lifecycle_journal(self.root, secret)
+        secret = self.journal()
+        secret['accepted']['note'] = 'ghp_example_secret_value'
+        with self.assertRaises(lifecycle.LifecycleError):
+            lifecycle.write_lifecycle_journal(self.root, secret)
+        malformed = self.journal()
+        malformed['accepted']['review'] = {'runId': 'b' * 64, 'role': 'reviewer', 'commit': 'c' * 64, 'tree': 'd' * 64, 'quality': {'status': 'passed', 'check': 'quality-gate', 'headSha': 'c' * 64, 'unexpected': 'value'}}
+        with self.assertRaises(lifecycle.LifecycleError):
+            lifecycle.write_lifecycle_journal(self.root, malformed)
 
     def test_malformed_symlinked_and_wrong_mode_journals_fail_closed(self):
         record = self.journal()
@@ -204,7 +229,9 @@ class FakeIssueTransport:
                 raise council_github_app.AppError('lost comment response')
             return dict(comment)
         if path.startswith('/repos/owner/name/issues/7/comments?') and method == 'GET':
-            return json.loads(json.dumps(self.comments))
+            import re
+            page = int(re.search(r'[?&]page=(\d+)', path).group(1)) if 'page=' in path else 1
+            return json.loads(json.dumps(self.comments[(page - 1) * 100:page * 100]))
         if path.startswith('/repos/owner/name/issues/7/dependencies/blocked_by?') and method == 'GET':
             return [json.loads(json.dumps(self.issue))] if self.blockers else []
         if path == '/repos/owner/name/issues/7/dependencies/blocked_by' and method == 'POST':
@@ -270,6 +297,13 @@ class IssueLifecycleTests(LifecycleTestCase):
         self.assertFalse([call for call in self.transport.calls if call[0] in ('PATCH', 'POST')])
         self.assertEqual(self.credential_operations, ['issue-read', 'issue-read'])
 
+    def test_human_label_edit_conflicts_before_mutation(self):
+        self.execute('issue-close', {'issue': 7})
+        self.transport.issue['labels'] = [{'name': 'human-edit'}]
+        with self.assertRaises(lifecycle.LifecycleConflict):
+            self.execute('issue-reopen', {'issue': 7})
+        self.assertEqual(len([call for call in self.transport.calls if call[0] == 'PATCH']), 1)
+
     def test_lost_close_and_comment_responses_reconcile_without_duplicates(self):
         self.transport.fail_once = True
         result = self.execute('issue-close', {'issue': 7})
@@ -280,6 +314,17 @@ class IssueLifecycleTests(LifecycleTestCase):
         self.assertEqual(len([call for call in self.transport.calls if call[0] == 'PATCH']), 1)
         self.assertEqual(len([call for call in self.transport.calls if call[0] == 'POST']), 1)
         self.assertEqual(len(self.transport.comments), 1)
+
+    def test_lost_comment_reconciles_by_marker_after_page_one(self):
+        self.transport.comments = [{
+            'id': index, 'node_id': f'IC_{index}', 'body': 'Exactly once',
+            'html_url': f'https://github.com/owner/name/issues/7#issuecomment-{index}',
+        } for index in range(1, 101)]
+        self.transport.fail_once = True
+        result = self.execute('issue-comment', {'issue': 7, 'body': 'Exactly once'})
+        self.assertEqual(result['id'], 801)
+        self.execute('issue-comment', {'issue': 7, 'body': 'Exactly once'})
+        self.assertEqual(len(self.transport.comments), 101)
 
     def test_reopen_requires_closed_issue_and_invalid_scope_precedes_transport(self):
         with self.assertRaises(lifecycle.LifecycleConflict):
@@ -329,6 +374,10 @@ class FakeProjectTransport:
             return self.respond({'node': {'items': items}}, scope)
         if 'updateProjectV2ItemFieldValue' in query:
             self.values[variables['fieldId']] = [{'field': {'id': variables['fieldId']}, **variables['value']}]
+            if self.fail_once:
+                self.fail_once = False
+                from tools import council_project_credentials
+                raise council_project_credentials.ProjectCredentialError('lost Project mutation')
             updated = {'projectV2Item': {'id': variables['itemId']}}
             return self.respond({'updateProjectV2ItemFieldValue': updated}, scope)
         if 'CouncilProjectField' in query:
@@ -339,7 +388,7 @@ class FakeProjectTransport:
             }
             return self.respond({'node': field}, scope)
         if 'CouncilProjectItem' in query:
-            item = {'id': 'item-1', 'fieldValues': {'nodes': self.values.get(variables['fieldId'], [])}}
+            item = {'id': 'item-1', 'fieldValues': {'nodes': self.values.get('F_status', [])}}
             return self.respond({'node': item}, scope)
         if 'addProjectV2ItemById' in query:
             self.items.add(variables['contentId'])
@@ -406,6 +455,14 @@ class ProjectLifecycleTests(IssueLifecycleTests):
         with self.assertRaises(lifecycle.LifecycleConflict):
             self.execute_project('project-dependency', {'issue': 999, 'blockedBy': 70})
 
+    def test_project_field_lost_response_reconciles_exact_pending_value(self):
+        self.execute_project('project-insert', {'issue': 7})
+        self.project_transport.fail_once = True
+        result = self.execute_project('project-field', {'item': 'item-1', 'field': 'status', 'value': 'opt-t'})
+        self.assertEqual(result['itemId'], 'item-1')
+        self.execute_project('project-field', {'item': 'item-1', 'field': 'status', 'value': 'opt-t'})
+        self.assertEqual(len([call for call in self.project_transport.calls if 'updateProjectV2ItemFieldValue' in call[2]['query']]), 1)
+
     def test_project_credential_failure_stops_before_mutation(self):
         from tools import council_project_credentials
         def unavailable(role, config, **kwargs):
@@ -419,11 +476,12 @@ class ProjectLifecycleTests(IssueLifecycleTests):
         self.assertEqual(self.project_transport.calls, [])
 
     def test_native_dependency_uses_repository_credentials_without_project_pat(self):
+        self.execute_project('project-insert', {'issue': 7})
         result = self.execute_project('project-dependency', {'issue': 7, 'blockedBy': 70})
         self.assertEqual(result['blockedBy'], 70)
         result = self.execute_project('project-dependency', {'issue': 7, 'blockedBy': 70})
         self.assertEqual(result['blockedBy'], 70)
-        self.assertEqual(self.project_roles, [])
+        self.assertEqual(self.project_roles, ['project-read', 'project-write', 'project-read', 'project-read'])
         self.assertIn('issue-read', self.credential_operations)
         self.assertIn('issue-write', self.credential_operations)
         self.assertEqual(len(self.transport.blockers), 1)
@@ -472,7 +530,8 @@ class GitLifecycleTests(LifecycleTestCase):
         self.publication = {'status': 'complete', 'revision': 'a' * 64, 'items': {self.stable_key: dict(self.identity)}}
         self.loader = lambda *args: (self.plan, self.publication)
         self.credential_operations = []
-        self.run_id = 'a' * 64
+        from tools import council_runs
+        self.run_id = council_runs.exact_run_id('implement-session', '1')
         self.clone = self.root / '.cao/worktrees/7-change-implement'
         self.clone.mkdir(parents=True)
         self.bare = self.root / 'remote.git'
@@ -495,8 +554,11 @@ class GitLifecycleTests(LifecycleTestCase):
         self.addCleanup(self.push_runner.stop)
         self.base = subprocess.check_output(['git', '-C', str(self.clone), 'rev-parse', 'HEAD'], text=True).strip()
         self.run_record = {
-            'runId': self.run_id, 'role': 'implementer', 'worktree': str(self.clone),
-            'issue': 'owner/name#7', 'change': 'change',
+            'schema': 1, 'runId': self.run_id, 'repository': str(self.root),
+            'issue': 'owner/name#7', 'change': 'change', 'terminalId': 'deadbeef',
+            'sessionName': 'implement-session', 'incarnation': '1', 'role': 'implementer',
+            'provider': 'kimi', 'model': 'test-model', 'worktree': str(self.clone),
+            'firstSeenAt': '2026-12-14T00:00:00Z', 'lastSeenAt': '2026-12-14T00:00:00Z',
         }
         record = self.journal()
         lifecycle.advance_lifecycle_journal(record, 'publication-verified')
@@ -559,6 +621,24 @@ class GitLifecycleTests(LifecycleTestCase):
         with self.assertRaises(lifecycle.LifecycleError):
             lifecycle.commit_implementation(self.root, self.repository, self.stable_key, self.run_id, 'Implement feature', handoff_loader=self.loader)
 
+    def test_commit_journal_interruption_adopts_exact_commit_without_duplicate(self):
+        self.link()
+        (self.clone / 'feature.txt').write_text('implementation\n')
+        original_write = lifecycle.write_lifecycle_journal
+        calls = []
+        def interrupted(root, record):
+            calls.append(record)
+            if len(calls) == 1:
+                raise lifecycle.LifecycleError('journal write interrupted')
+            return original_write(root, record)
+        with mock.patch.object(lifecycle, 'write_lifecycle_journal', side_effect=interrupted):
+            with self.assertRaises(lifecycle.LifecycleError):
+                lifecycle.commit_implementation(self.root, self.repository, self.stable_key, self.run_id, 'Implement feature', handoff_loader=self.loader)
+            result = lifecycle.commit_implementation(self.root, self.repository, self.stable_key, self.run_id, 'Implement feature', handoff_loader=self.loader)
+        head = subprocess.check_output(['git', '-C', str(self.clone), 'rev-parse', 'HEAD'], text=True).strip()
+        self.assertEqual(result['commit'], head)
+        self.assertEqual(subprocess.check_output(['git', '-C', str(self.clone), 'rev-list', '--count', 'HEAD'], text=True).strip(), '2')
+
     def test_lost_push_reconciles_without_second_push(self):
         self.link()
         (self.clone / 'feature.txt').write_text('implementation\n')
@@ -597,14 +677,32 @@ class ReviewLifecycleTests(GitLifecycleTests):
     def setUp(self):
         super().setUp()
         self.pulls = FakePullTransport(self.clone)
+        from tools import council_runs
+        self.reviewer_run_id = council_runs.exact_run_id('review-session', '1')
+        self.reviewer_record = {
+            'schema': 1, 'runId': self.reviewer_run_id, 'repository': str(self.root),
+            'issue': 'owner/name#7', 'change': 'change', 'terminalId': 'cafebabe',
+            'sessionName': 'review-session', 'incarnation': '1', 'role': 'reviewer',
+            'provider': 'codex', 'model': 'review-model', 'worktree': '',
+            'firstSeenAt': '2026-12-14T00:00:00Z', 'lastSeenAt': '2026-12-14T00:00:00Z',
+        }
+        self.check_calls = []
 
     def approve(self, commit, tree):
+        review_worktree = self.root / f'.cao/worktrees/7-change-review-{commit[:8]}'
+        if not review_worktree.exists():
+            subprocess.run(['git', '-C', str(self.clone), 'worktree', 'add', str(review_worktree), commit], check=True)
+        self.reviewer_record['worktree'] = str(review_worktree)
         return lifecycle.approve_implementation_review(
             self.root, self.repository, self.stable_key, self.run_id, {
-                'runId': 'b' * 64, 'role': 'reviewer', 'commit': commit, 'tree': tree,
+                'runId': self.reviewer_run_id, 'role': 'reviewer', 'commit': commit, 'tree': tree,
                 'quality': {'status': 'passed', 'check': 'quality-gate', 'headSha': commit},
-            }, handoff_loader=self.loader,
+            }, run_loader=lambda root: [self.reviewer_record], handoff_loader=self.loader,
         )
+
+    def check_runner(self, root, number, commit):
+        self.check_calls.append((number, commit))
+        return {'state': 'OPEN'}
 
     def test_exact_review_pr_recovery_and_human_merge_status(self):
         self.link()
@@ -613,10 +711,11 @@ class ReviewLifecycleTests(GitLifecycleTests):
         self.approve(committed['commit'], committed['tree'])
         self.pulls.lost_once = True
         lifecycle.push_implementation(self.root, self.repository, self.stable_key, self.run_id, credential_factory=self.factory, transport=self.pulls, handoff_loader=self.loader)
-        result = lifecycle.create_or_reconcile_pr(self.root, self.repository, self.stable_key, self.run_id, credential_factory=self.factory, transport=self.pulls, handoff_loader=self.loader)
+        result = lifecycle.create_or_reconcile_pr(self.root, self.repository, self.stable_key, self.run_id, credential_factory=self.factory, transport=self.pulls, handoff_loader=self.loader, check_runner=self.check_runner)
         self.assertEqual(result['status'], 'awaiting-human-merge')
+        self.assertEqual(self.check_calls, [(1, committed['commit'])])
         self.assertEqual(len([call for call in self.pulls.calls if call[0] == 'POST']), 1)
-        repeated = lifecycle.create_or_reconcile_pr(self.root, self.repository, self.stable_key, self.run_id, credential_factory=self.factory, transport=self.pulls, handoff_loader=self.loader)
+        repeated = lifecycle.create_or_reconcile_pr(self.root, self.repository, self.stable_key, self.run_id, credential_factory=self.factory, transport=self.pulls, handoff_loader=self.loader, check_runner=self.check_runner)
         self.assertEqual(repeated['pr']['number'], 1)
         with self.assertRaises(lifecycle.LifecycleError):
             lifecycle.merge_implementation()
@@ -643,14 +742,14 @@ class ReviewLifecycleTests(GitLifecycleTests):
         self.approve(committed['commit'], committed['tree'])
         self.pulls.pr = {
             'number': 1, 'html_url': 'https://github.com/owner/name/pull/1',
-            'title': 'AI Council implementation [run:' + 'a' * 64 + ']',
+            'title': f'AI Council implementation [run:{self.run_id}]',
             'body': 'Implementation evidence', 'state': 'closed',
             'head': {'ref': 'council/7-change-implement', 'sha': committed['commit']},
             'base': {'ref': 'main'}, 'merged_at': None, 'merge_commit_sha': None,
         }
         lifecycle.push_implementation(self.root, self.repository, self.stable_key, self.run_id, credential_factory=self.factory, transport=self.pulls, handoff_loader=self.loader)
         with self.assertRaises(lifecycle.LifecycleConflict):
-            lifecycle.create_or_reconcile_pr(self.root, self.repository, self.stable_key, self.run_id, credential_factory=self.factory, transport=self.pulls, handoff_loader=self.loader)
+            lifecycle.create_or_reconcile_pr(self.root, self.repository, self.stable_key, self.run_id, credential_factory=self.factory, transport=self.pulls, handoff_loader=self.loader, check_runner=self.check_runner)
 
 
 if __name__ == '__main__':

@@ -12,6 +12,7 @@ import unittest
 from unittest import mock
 
 from tools import council_github_app
+from tools import council_github_lifecycle
 
 
 class FakeGitHub:
@@ -398,6 +399,21 @@ class PublicationTests(unittest.TestCase):
         self.assertIn('project-read-token', graphql_tokens)
         self.assertIn('project-write-token', graphql_tokens)
         self.assertNotIn('project-write-token', [call[2] for call in self.fake.calls if call[1] != '/graphql'])
+
+    def test_active_lifecycle_blocks_later_publication_revision(self):
+        plan = self.approved_plan()
+        handoff = {
+            'repository': 'owner/name', 'stableKey': 'feature-one', 'publicationRevision': plan['revision'],
+            'issue': {
+                'number': 1, 'id': 1001, 'nodeId': 'I_1', 'url': 'https://github.com/owner/name/issues/1',
+                'contentHash': 'b' * 64, 'milestoneNumber': None,
+            }, 'publicationStatus': 'complete',
+        }
+        record = council_github_lifecycle.new_lifecycle_journal(handoff)
+        council_github_lifecycle.write_lifecycle_journal(self.root, record)
+        with self.assertRaises(council_github_lifecycle.LifecycleConflict):
+            self.publish(plan['revision'])
+        self.assertEqual(self.fake.calls, [])
 
     def test_app_write_credential_failure_prevents_remote_mutation(self):
         plan = self.approved_plan()

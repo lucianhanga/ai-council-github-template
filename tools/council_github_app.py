@@ -1560,7 +1560,7 @@ def activate_app(repository_name, clone_path, key_root=None, journal_root=None, 
     if not project_checked:
         for operation in ('delivery-read', 'publication-read', 'publication-write'):
             issue_credential(repository_name, operation, key_root, journal_root, transport, now=now)
-    for operation in ('pr-read', 'pr-write'):
+    for operation in ('issue-read', 'issue-write', 'pr-read', 'pr-write'):
         issue_credential(repository_name, operation, key_root, journal_root, transport, now=now)
     activation_credential = issue_credential(repository_name, 'activation-write', key_root, journal_root, transport, now=now)
     write_activation_config(clone, record, base, existing_branch)

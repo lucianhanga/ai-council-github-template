@@ -12,6 +12,8 @@ from tools import council_automation
 from tools import council_github_app
 from tools import council_publish
 from tools import council_project_credentials
+from tools import council_runs
+from tools import council_host_jobs
 from tools.council_github import atomic_write
 from tools.council_publish import publication_lock as publication_lock_context
 from tools.council_workflow import safe_path
@@ -45,6 +47,7 @@ REPOSITORY = re.compile(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+')
 STABLE_KEY = re.compile(r'[A-Za-z0-9._-]{1,100}')
 RUN_ID = re.compile(r'[a-f0-9]{64}')
 HEX64 = re.compile(r'[a-f0-9]{64}')
+GIT_SHA = re.compile(r'[a-f0-9]{40}')
 MAX_JOURNAL_BYTES = 64 * 1024
 MAX_TRANSITIONS = 100
 FORBIDDEN_JOURNAL_FRAGMENTS = ('token', 'secret', 'password', 'privatekey', 'credential', 'authorization')
@@ -161,11 +164,18 @@ def lifecycle_locks(root, repository_name, key):
             os.close(descriptor)
 
 
+@contextlib.contextmanager
+def ordered_lifecycle_locks(root, repository_name, key):
+    with publication_lock_context(root):
+        with lifecycle_locks(root, repository_name, key):
+            yield
+
+
 def verify_publication_handoff(root, repository_name, key, loader=None, publication_lock=None):
     repository_identity(repository_name)
     stable_key(key)
     loader = loader or council_automation.current_publication
-    lock = publication_lock or publication_lock_context
+    lock = publication_lock or contextlib.nullcontext
     with lock(root):
         plan, journal = loader(root, repository_name)
     if (not isinstance(plan, dict) or not isinstance(journal, dict)
@@ -231,6 +241,53 @@ def assert_secret_free(value):
     elif isinstance(value, list):
         for child in value:
             assert_secret_free(child)
+    elif isinstance(value, str) and (
+            value.startswith(('ghp_', 'ghs_', 'ghu_', 'ghr_', 'github_pat_'))
+            or 'PRIVATE KEY-----' in value or value.startswith('Bearer ')):
+        raise LifecycleError('Lifecycle journal contains credential-shaped values')
+
+
+def validate_accepted_evidence(record):
+    accepted = record['accepted']
+    publication = accepted.get('publication')
+    if publication is not None:
+        if set(publication) != {'revision', 'issue'} or not HEX64.fullmatch(publication['revision']):
+            raise LifecycleError('Lifecycle publication evidence is invalid')
+        issue = publication['issue']
+        if set(issue) != {'number', 'id', 'nodeId', 'url', 'contentHash', 'milestoneNumber'}:
+            raise LifecycleError('Lifecycle publication issue evidence is invalid')
+    run = accepted.get('run')
+    if run is not None and (
+            set(run) != {'runId', 'worktree', 'branch', 'baseline'}
+            or not RUN_ID.fullmatch(run['runId']) or not all(isinstance(run[field], str) and run[field] for field in ('worktree', 'branch', 'baseline'))):
+        raise LifecycleError('Lifecycle run evidence is invalid')
+    implementation = accepted.get('implementation')
+    if implementation is not None and (
+            set(implementation) != {'runId', 'commit', 'tree', 'changedPaths'}
+            or not RUN_ID.fullmatch(implementation['runId'])
+            or not GIT_SHA.fullmatch(implementation['commit']) or not GIT_SHA.fullmatch(implementation['tree'])
+            or not isinstance(implementation['changedPaths'], list)
+            or any(not isinstance(path, str) or not path for path in implementation['changedPaths'])):
+        raise LifecycleError('Lifecycle implementation evidence is invalid')
+    review = accepted.get('review')
+    if review is not None:
+        if set(review) != {'runId', 'role', 'commit', 'tree', 'quality'} or review['role'] != 'reviewer' or not RUN_ID.fullmatch(review['runId']):
+            raise LifecycleError('Lifecycle review evidence is invalid')
+        quality = review['quality']
+        if (set(quality) != {'status', 'check', 'headSha'} or quality.get('status') != 'passed'
+                or quality.get('check') != 'quality-gate' or quality.get('headSha') != review['commit']):
+            raise LifecycleError('Lifecycle quality evidence is invalid')
+    pr = accepted.get('pr')
+    if pr is not None and (
+            set(pr) != {'number', 'url', 'head', 'base'} or type(pr['number']) is not int or pr['number'] < 1
+            or pr['url'] != f'https://github.com/{record["repository"]}/pull/{pr["number"]}'
+            or not isinstance(pr['head'], str) or not GIT_SHA.fullmatch(pr['head']) or pr['base'] != 'main'):
+        raise LifecycleError('Lifecycle PR evidence is invalid')
+    merge = accepted.get('merge')
+    if merge is not None and (
+            set(merge) != {'commit', 'pr'} or not GIT_SHA.fullmatch(merge['commit'])
+            or type(merge['pr']) is not int or merge['pr'] < 1):
+        raise LifecycleError('Lifecycle merge evidence is invalid')
 
 
 def validate_lifecycle_journal(record):
@@ -255,6 +312,7 @@ def validate_lifecycle_journal(record):
         raise LifecycleError('Lifecycle human-merge state is invalid')
     if record['phase'] not in ('complete', 'awaiting-human-merge') and record['status'] in ('complete', 'awaiting-human-merge'):
         raise LifecycleError('Lifecycle phase and status conflict')
+    validate_accepted_evidence(record)
     assert_secret_free(record)
     return record
 
@@ -419,6 +477,29 @@ def read_issue_from_payload(response):
         raise LifecycleError('Issue identity is malformed') from error
 
 
+def comment_operation_id(repository_name, key, body):
+    canonical = json.dumps({'repository': repository_name.lower(), 'stableKey': key, 'body': body}, sort_keys=True, separators=(',', ':')).encode()
+    return hashlib.sha256(canonical).hexdigest()
+
+
+def marked_comment_body(repository_name, key, body):
+    return f'{body}\n\n<!-- ai-council:lifecycle={comment_operation_id(repository_name, key, body)} -->'
+
+
+def find_lifecycle_comment(repository_name, issue_number, operation_id, body, credential, transport):
+    matches = []
+    for page in range(1, 26):
+        result = issue_api(transport, 'GET', f'/repos/{repository_name}/issues/{issue_number}/comments?per_page=100&page={page}', None, credential)
+        if not isinstance(result, list):
+            raise LifecycleError('Issue comments response is malformed')
+        matches.extend(comment for comment in result if isinstance(comment, dict) and comment.get('body') == body)
+        if len(result) < 100:
+            break
+    if len(matches) > 1:
+        raise LifecycleConflict('Issue comment identity is ambiguous')
+    return matches[0] if matches else None
+
+
 def validate_comment(response, repository_name, issue_number, body):
     if (not isinstance(response, dict) or type(response.get('id')) is not int or response['id'] < 1
             or not isinstance(response.get('node_id'), str) or not response['node_id']
@@ -431,8 +512,10 @@ def validate_comment(response, repository_name, issue_number, body):
     }
 
 
-def accept_issue_result(root, record, identity, operation, comment=None):
+def accept_issue_result(root, record, identity, operation, comment=None, labels=None):
     record['accepted']['issueLifecycle'] = identity
+    if labels is not None:
+        record['accepted']['issueLabels'] = sorted(labels)
     if comment is not None:
         record['accepted']['comment'] = comment
     record['accepted']['lastOperation'] = operation
@@ -452,7 +535,7 @@ def execute_issue_operation(root, repository_name, key, operation, payload, conf
     validate_operation(repository_name, operation, payload, configured_repository=configured_repository or repository_name)
     if operation not in ('issue-close', 'issue-reopen', 'issue-comment', 'issue-labels', 'issue-milestone'):
         raise LifecycleError('Lifecycle issue operation is invalid')
-    with lifecycle_locks(root, repository_name, key):
+    with ordered_lifecycle_locks(root, repository_name, key):
         handoff = verify_publication_handoff(root, repository_name, key, loader=handoff_loader)
         try:
             record = load_lifecycle_journal(root, repository_name, key)
@@ -473,8 +556,10 @@ def execute_issue_operation(root, repository_name, key, operation, payload, conf
         read_value = issue_credential(credential_factory, repository_name, 'issue-read', key_root, journal_root)
         before, current_identity = read_issue(repository_name, number, read_value, transport)
         assert_issue_unchanged(accepted_issue_identity(record), current_identity)
+        if 'issueLabels' in record['accepted'] and set(record['accepted']['issueLabels']) != issue_labels(before):
+            raise LifecycleConflict('Issue labels changed outside the accepted lifecycle')
         if operation == 'issue-close' and before['state'] == 'closed':
-            return accept_issue_result(root, record, current_identity, operation)
+            return accept_issue_result(root, record, current_identity, operation, labels=issue_labels(before))
         if operation == 'issue-reopen' and before['state'] == 'open':
             raise LifecycleConflict('Issue reopen requires a closed issue')
         if operation == 'issue-close' and before['state'] != 'open':
@@ -484,18 +569,14 @@ def execute_issue_operation(root, repository_name, key, operation, payload, conf
         if operation in ('issue-labels', 'issue-milestone') and before['state'] != 'open':
             raise LifecycleConflict('Issue operation requires an open issue')
         if operation == 'issue-comment':
-            existing = issue_api(transport, 'GET', f'/repos/{repository_name}/issues/{number}/comments?per_page=100&page=1', None, read_value)
-            if not isinstance(existing, list):
-                raise LifecycleError('Issue comments response is malformed')
-            matches = [comment for comment in existing if isinstance(comment, dict) and comment.get('body') == payload['body']]
-            if len(matches) > 1:
-                raise LifecycleConflict('Issue comment identity is ambiguous')
-            if len(matches) == 1:
-                comment = validate_comment(matches[0], repository_name, number, payload['body'])
-                return accept_issue_result(root, record, current_identity, operation, comment)
+            marked_body = marked_comment_body(repository_name, key, payload['body'])
+            existing = find_lifecycle_comment(repository_name, number, comment_operation_id(repository_name, key, payload['body']), marked_body, read_value, transport)
+            if existing is not None:
+                comment = validate_comment(existing, repository_name, number, marked_body)
+                return accept_issue_result(root, record, current_identity, operation, comment, labels=issue_labels(before))
         write_value = issue_credential(credential_factory, repository_name, 'issue-write', key_root, journal_root)
         if operation == 'issue-comment':
-            method, path, mutation = 'POST', f'/repos/{repository_name}/issues/{number}/comments', {'body': payload['body']}
+            method, path, mutation = 'POST', f'/repos/{repository_name}/issues/{number}/comments', {'body': marked_body}
         else:
             method, path = 'PATCH', f'/repos/{repository_name}/issues/{number}'
             if operation in ('issue-close', 'issue-reopen'):
@@ -507,22 +588,21 @@ def execute_issue_operation(root, repository_name, key, operation, payload, conf
         try:
             response = issue_api(transport, method, path, mutation, write_value)
             if operation == 'issue-comment':
-                comment = validate_comment(response, repository_name, number, payload['body'])
-                return accept_issue_result(root, record, current_identity, operation, comment)
+                comment = validate_comment(response, repository_name, number, marked_body)
+                return accept_issue_result(root, record, current_identity, operation, comment, labels=issue_labels(before))
             identity = validate_issue_mutation(operation, payload, before, response, current_identity)
-            return accept_issue_result(root, record, identity, operation)
+            return accept_issue_result(root, record, identity, operation, labels=issue_labels(response))
         except (council_github_app.AppError, LifecycleError, LifecycleConflict) as error:
             try:
                 if operation == 'issue-comment':
-                    existing = issue_api(transport, 'GET', f'/repos/{repository_name}/issues/{number}/comments?per_page=100&page=1', None, read_value)
-                    matches = [comment for comment in existing if isinstance(comment, dict) and comment.get('body') == payload['body']]
-                    if len(matches) != 1:
+                    existing = find_lifecycle_comment(repository_name, number, comment_operation_id(repository_name, key, payload['body']), marked_body, read_value, transport)
+                    if existing is None:
                         raise LifecycleUncertain('Issue comment outcome is uncertain')
-                    comment = validate_comment(matches[0], repository_name, number, payload['body'])
-                    return accept_issue_result(root, record, current_identity, operation, comment)
+                    comment = validate_comment(existing, repository_name, number, marked_body)
+                    return accept_issue_result(root, record, current_identity, operation, comment, labels=issue_labels(before))
                 after, _ = read_issue(repository_name, number, read_value, transport)
                 identity = validate_issue_mutation(operation, payload, before, after, current_identity)
-                return accept_issue_result(root, record, identity, operation)
+                return accept_issue_result(root, record, identity, operation, labels=issue_labels(after))
             except (council_github_app.AppError, LifecycleError, LifecycleConflict, LifecycleUncertain) as reconciliation_error:
                 record_lifecycle_error(record, 'uncertain', 'transport-uncertain')
                 write_lifecycle_journal(root, record)
@@ -541,7 +621,7 @@ PROJECT_FIELD_QUERY = '''query CouncilProjectField($fieldId: ID!) {
     ... on ProjectV2IterationField { id configuration { iterations { id title } }
   }
 }'''
-PROJECT_ITEM_QUERY = '''query CouncilProjectItem($itemId: ID!, $fieldId: ID!) {
+PROJECT_ITEM_QUERY = '''query CouncilProjectItem($itemId: ID!) {
   node(id: $itemId) { ... on ProjectV2Item { id fieldValues(first: 50) { nodes {
     ... on ProjectV2ItemFieldSingleSelectValue { singleSelectOptionId: optionId field { ... on ProjectV2FieldCommon { id } } }
     ... on ProjectV2ItemFieldIterationValue { iterationId field { ... on ProjectV2FieldCommon { id } } }
@@ -620,7 +700,7 @@ def project_field_value(config, field, value, credential, transport):
 
 
 def current_project_field(item_id, field_id, credential, transport):
-    response = council_project_credentials.graphql('project-read', PROJECT_ITEM_QUERY, {'itemId': item_id, 'fieldId': field_id}, credential, transport)
+    response = council_project_credentials.graphql('project-read', PROJECT_ITEM_QUERY, {'itemId': item_id}, credential, transport)
     node = (response.get('data') or {}).get('node')
     if not isinstance(node, dict) or node.get('id') != item_id or not isinstance(node.get('fieldValues'), dict):
         raise LifecycleError('Project item field response is malformed')
@@ -657,7 +737,7 @@ def accept_project_result(root, record, item_id, operation, field=None, value=No
 
 def execute_project_operation(root, repository_name, key, operation, payload, config, transport=None, handoff_loader=None, project_credential_loader=None, issue_credential_factory=None, issue_transport=None):
     validate_operation(repository_name, operation, payload, configured_repository=config['repository'])
-    with lifecycle_locks(root, repository_name, key):
+    with ordered_lifecycle_locks(root, repository_name, key):
         handoff = verify_publication_handoff(root, repository_name, key, loader=handoff_loader)
         try:
             record = load_lifecycle_journal(root, repository_name, key)
@@ -676,7 +756,18 @@ def execute_project_operation(root, repository_name, key, operation, payload, co
         if operation in ('project-insert', 'project-dependency') and payload['issue'] != handoff['issue']['number']:
             raise LifecycleConflict('Lifecycle issue identity differs from the publication')
         if operation == 'project-dependency':
+            project_read = project_credential_value(project_credential_loader, 'project-read', config)
+            if project_membership(config['project']['id'], node_id, project_read, transport) is None:
+                raise LifecycleConflict('Project item must be inserted before dependency mutation')
+            plan, publication = handoff_loader(root, repository_name)
+            accepted_ids = {identity['id'] for identity in publication.get('items', {}).values()}
+            if payload['blockedBy'] not in accepted_ids:
+                raise LifecycleConflict('Dependency target is not an accepted repository issue')
+            blocker_number = next(identity['number'] for identity in publication['items'].values() if identity['id'] == payload['blockedBy'])
             read_value = issue_credential(issue_credential_factory, repository_name, 'issue-read')
+            _, blocker_identity = read_issue(repository_name, blocker_number, read_value, issue_transport)
+            if blocker_identity['id'] != payload['blockedBy']:
+                raise LifecycleConflict('Dependency target identity changed')
             blockers = issue_api(issue_transport, 'GET', f'/repos/{repository_name}/issues/{handoff["issue"]["number"]}/dependencies/blocked_by?per_page=100&page=1', None, read_value)
             if not isinstance(blockers, list):
                 raise LifecycleError('Issue dependency response is malformed')
@@ -734,12 +825,24 @@ def execute_project_operation(root, repository_name, key, operation, payload, co
             if current == [value]:
                 return accept_project_result(root, record, existing, operation, payload['field'], value)
             write_value = project_credential_value(project_credential_loader, 'project-write', config)
-            response = council_project_credentials.graphql('project-write', PROJECT_FIELD_MUTATION, {
-                'projectId': project_id, 'itemId': existing, 'fieldId': field_id, 'value': value,
-            }, write_value, transport)
+            record['accepted']['pendingProjectField'] = {'itemId': existing, 'field': payload['field'], 'value': [value]}
+            write_lifecycle_journal(root, record)
+            try:
+                response = council_project_credentials.graphql('project-write', PROJECT_FIELD_MUTATION, {
+                    'projectId': project_id, 'itemId': existing, 'fieldId': field_id, 'value': value,
+                }, write_value, transport)
+            except council_project_credentials.ProjectCredentialError:
+                current = current_project_field(existing, field_id, read_value, transport)
+                if current != [value]:
+                    record_lifecycle_error(record, 'uncertain', 'transport-uncertain')
+                    write_lifecycle_journal(root, record)
+                    raise LifecycleUncertain('Project field outcome is uncertain')
+                record['accepted'].pop('pendingProjectField', None)
+                return accept_project_result(root, record, existing, operation, payload['field'], [value])
             item = ((response.get('data') or {}).get('updateProjectV2ItemFieldValue') or {}).get('projectV2Item') or {}
             if item.get('id') != existing:
                 raise LifecycleConflict('Project field response returned a different item')
+            record['accepted'].pop('pendingProjectField', None)
             return accept_project_result(root, record, existing, operation, payload['field'], [value])
         raise LifecycleError('Lifecycle Project operation is invalid')
 
@@ -751,12 +854,15 @@ def lifecycle_git(path, *arguments):
         raise LifecycleError('Lifecycle Git operation failed') from error
 
 
-def lifecycle_run_record(root, run_id, loader=None):
+def lifecycle_run_record(root, run_id, loader=None, role='implementer'):
     loader = loader or council_automation.load_automation_records
-    matches = [record for record in loader(root) if record.get('runId') == run_id and record.get('role') == 'implementer']
+    matches = [record for record in loader(root) if record.get('runId') == run_id and record.get('role') == role]
     if len(matches) != 1:
-        raise LifecycleConflict('Exactly one implementer run is required')
-    return matches[0]
+        raise LifecycleConflict(f'Exactly one {role} run is required')
+    try:
+        return council_runs.validate_record(matches[0], root)
+    except council_runs.RunRecordError as error:
+        raise LifecycleConflict(f'{role} run record is invalid') from error
 
 
 def lifecycle_record(root, repository_name, key, handoff):
@@ -775,7 +881,7 @@ def lifecycle_record(root, repository_name, key, handoff):
 
 def link_implementation_run(root, repository_name, key, run_id, run_loader=None, handoff_loader=None):
     validate_operation(repository_name, 'commit', {'runId': run_id})
-    with lifecycle_locks(root, repository_name, key):
+    with ordered_lifecycle_locks(root, repository_name, key):
         handoff = verify_publication_handoff(root, repository_name, key, loader=handoff_loader)
         record = lifecycle_record(root, repository_name, key, handoff)
         if record['phase'] != 'project-verified':
@@ -816,7 +922,7 @@ def commit_implementation(root, repository_name, key, run_id, message, handoff_l
     validate_operation(repository_name, 'commit', {'runId': run_id})
     if not isinstance(message, str) or not message.strip() or len(message) > 200 or any(ord(character) < 32 for character in message):
         raise LifecycleError('Lifecycle commit message is invalid')
-    with lifecycle_locks(root, repository_name, key):
+    with ordered_lifecycle_locks(root, repository_name, key):
         handoff = verify_publication_handoff(root, repository_name, key, loader=handoff_loader)
         record = lifecycle_record(root, repository_name, key, handoff)
         if record['phase'] not in ('run-linked', 'implementation-committed', 'review-approved'):
@@ -826,7 +932,22 @@ def commit_implementation(root, repository_name, key, run_id, message, handoff_l
             raise LifecycleConflict('Lifecycle run identity differs')
         baseline = run['baseline'] if record['phase'] == 'run-linked' else record['accepted']['implementation']['commit']
         worktree = pathlib.Path(run['worktree'])
-        if lifecycle_git(worktree, 'branch', '--show-current') != run['branch'] or lifecycle_git(worktree, 'rev-parse', 'HEAD') != baseline:
+        if lifecycle_git(worktree, 'branch', '--show-current') != run['branch']:
+            raise LifecycleConflict('Implementation worktree no longer matches its accepted baseline')
+        head = lifecycle_git(worktree, 'rev-parse', 'HEAD')
+        if record['phase'] == 'implementation-committed' and head == record['accepted']['implementation']['commit']:
+            implementation = record['accepted']['implementation']
+            return {'commit': implementation['commit'], 'tree': implementation['tree'], 'changedPaths': implementation['changedPaths'], 'phase': record['phase']}
+        if record['phase'] == 'run-linked' and head != baseline:
+            if lifecycle_git(worktree, 'rev-parse', 'HEAD^') != baseline or lifecycle_git(worktree, 'log', '-1', '--format=%s') != message:
+                raise LifecycleConflict('Interrupted implementation commit cannot be reconciled')
+            tree = lifecycle_git(worktree, 'rev-parse', 'HEAD^{tree}')
+            paths = lifecycle_git(worktree, 'diff', '--name-only', baseline, 'HEAD').splitlines()
+            accepted = {'implementation': {'runId': run_id, 'commit': head, 'tree': tree, 'changedPaths': paths}}
+            advance_lifecycle_journal(record, 'implementation-committed', accepted)
+            write_lifecycle_journal(root, record)
+            return {'commit': head, 'tree': tree, 'changedPaths': paths, 'phase': record['phase']}
+        if head != baseline:
             raise LifecycleConflict('Implementation worktree no longer matches its accepted baseline')
         changed = set(lifecycle_git(worktree, 'diff', '--name-only').splitlines())
         changed.update(lifecycle_git(worktree, 'diff', '--cached', '--name-only').splitlines())
@@ -862,7 +983,7 @@ def commit_implementation(root, repository_name, key, run_id, message, handoff_l
 
 def push_implementation(root, repository_name, key, run_id, credential_factory=None, transport=None, handoff_loader=None):
     validate_operation(repository_name, 'push', {'runId': run_id})
-    with lifecycle_locks(root, repository_name, key):
+    with ordered_lifecycle_locks(root, repository_name, key):
         handoff = verify_publication_handoff(root, repository_name, key, loader=handoff_loader)
         record = lifecycle_record(root, repository_name, key, handoff)
         if record['phase'] != 'review-approved':
@@ -884,14 +1005,18 @@ def push_implementation(root, repository_name, key, run_id, credential_factory=N
         return {'branch': branch, 'head': implementation['commit'], 'phase': record['phase']}
 
 
-def approve_implementation_review(root, repository_name, key, run_id, review, handoff_loader=None):
+def approve_implementation_review(root, repository_name, key, run_id, review, run_loader=None, handoff_loader=None):
     validate_operation(repository_name, 'pr-create', {'runId': run_id})
-    with lifecycle_locks(root, repository_name, key):
+    with ordered_lifecycle_locks(root, repository_name, key):
         handoff = verify_publication_handoff(root, repository_name, key, loader=handoff_loader)
         record = lifecycle_record(root, repository_name, key, handoff)
         if record['phase'] != 'implementation-committed':
             raise LifecycleConflict('Lifecycle requires an implementation commit before review')
         implementation = record['accepted']['implementation']
+        reviewer_run = lifecycle_run_record(root, review.get('runId'), run_loader, role='reviewer')
+        if (reviewer_run['issue'] != f'{repository_name}#{handoff["issue"]["number"]}'
+                or reviewer_run['worktree'] == record['accepted']['run']['worktree']):
+            raise LifecycleConflict('Independent reviewer run identity is invalid')
         quality = review.get('quality') if isinstance(review, dict) else None
         if (not isinstance(review, dict) or set(review) != {'runId', 'role', 'commit', 'tree', 'quality'}
                 or review['role'] != 'reviewer' or not RUN_ID.fullmatch(review['runId'])
@@ -938,9 +1063,9 @@ def accept_pr(root, record, pr, run_id):
     }}
 
 
-def create_or_reconcile_pr(root, repository_name, key, run_id, credential_factory=None, transport=None, handoff_loader=None):
+def create_or_reconcile_pr(root, repository_name, key, run_id, credential_factory=None, transport=None, handoff_loader=None, check_runner=None):
     validate_operation(repository_name, 'pr-create', {'runId': run_id})
-    with lifecycle_locks(root, repository_name, key):
+    with ordered_lifecycle_locks(root, repository_name, key):
         handoff = verify_publication_handoff(root, repository_name, key, loader=handoff_loader)
         record = lifecycle_record(root, repository_name, key, handoff)
         if record['phase'] not in ('pushed', 'pr-created', 'awaiting-human-merge'):
@@ -949,6 +1074,7 @@ def create_or_reconcile_pr(root, repository_name, key, run_id, credential_factor
         if implementation['runId'] != run_id:
             raise LifecycleConflict('Lifecycle implementation identity differs')
         branch = record['accepted']['run']['branch']
+        check_runner = check_runner or council_host_jobs.check_green
         if record['phase'] in ('pr-created', 'awaiting-human-merge'):
             accepted = record['accepted']['pr']
             read_value = issue_credential(credential_factory, repository_name, 'pr-read')
@@ -956,6 +1082,10 @@ def create_or_reconcile_pr(root, repository_name, key, run_id, credential_factor
             current = validate_lifecycle_pr(current, run_id, branch, implementation['commit'])
             if current.get('state') != 'open':
                 raise LifecycleConflict('Implementation PR is closed or merged and cannot be replaced implicitly')
+            try:
+                check_runner(root, current['number'], implementation['commit'])
+            except council_host_jobs.HostJobError as error:
+                raise LifecycleError('Required PR checks are not green') from error
             return {'status': 'awaiting-human-merge', 'pr': {
                 'number': current['number'], 'url': current['html_url'], 'state': 'OPEN', 'headSha': current['head']['sha'],
             }}
@@ -990,12 +1120,16 @@ def create_or_reconcile_pr(root, repository_name, key, run_id, credential_factor
         pr = validate_lifecycle_pr(created, run_id, branch, implementation['commit'])
         if pr.get('state') != 'open':
             raise LifecycleConflict('Created PR is not open')
+        try:
+            check_runner(root, pr['number'], implementation['commit'])
+        except council_host_jobs.HostJobError as error:
+            raise LifecycleError('Required PR checks are not green') from error
         return accept_pr(root, record, pr, run_id)
 
 
 def pr_status(root, repository_name, key, run_id, credential_factory=None, transport=None, handoff_loader=None):
     validate_operation(repository_name, 'pr-status', {'runId': run_id})
-    with lifecycle_locks(root, repository_name, key):
+    with ordered_lifecycle_locks(root, repository_name, key):
         handoff = verify_publication_handoff(root, repository_name, key, loader=handoff_loader)
         record = lifecycle_record(root, repository_name, key, handoff)
         if record['phase'] not in ('pr-created', 'awaiting-human-merge'):
@@ -1019,3 +1153,19 @@ def pr_status(root, repository_name, key, run_id, credential_factory=None, trans
 
 def merge_implementation():
     raise LifecycleError('Lifecycle merges require an explicit human decision; no delegated merge route exists')
+
+
+def assert_no_active_lifecycle(root):
+    directory = safe_path(root, '.ai/council/runtime/lifecycle')
+    if not directory.exists():
+        return
+    for path in directory.glob('*.json'):
+        try:
+            record = json.loads(path.read_text())
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+            raise LifecycleConflict('Lifecycle journal is unavailable') from error
+        if not isinstance(record, dict) or not isinstance(record.get('repository'), str) or not isinstance(record.get('stableKey'), str):
+            raise LifecycleConflict('Lifecycle journal identity is invalid')
+        load_lifecycle_journal(root, record['repository'], record['stableKey'])
+        if record['status'] != 'complete':
+            raise LifecycleConflict('An active lifecycle attempt blocks later publication revisions')
