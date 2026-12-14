@@ -9,7 +9,7 @@ M1/M2 provision a repository and protect host credentials, but they do not corre
 - Add a fixed host lifecycle controller that consumes the existing approved publication journal for issue create/edit and initial Project insertion, then adds close/reopen, comments, labels, milestone, Project-field, and native-dependency operations with conflict reconciliation.
 - Correlate plan item stable key → publication/issue → implementation run → exact commit and independent review → task-branch push → PR, preserving human approval, unrelated dirty work, remote edits, and exact head/base/check evidence.
 - Reuse M2 per-operation repository credentials for issue, branch, and PR operations; add no ambient browser/provider credential channel and no direct protected-main push or delegated merge.
-- Add an explicit Project-credential feasibility gate for delivery reads, publisher insertion, and lifecycle mutations. Validate a supported user-owned Project path without assuming that App registration grants `organization_projects`; do not silently broaden to organization provisioning or a classic PAT.
+- Add an explicit Project-credential feasibility gate for delivery reads, publisher insertion, and lifecycle mutations. With the operator's explicit option-2 approval, use separate classic PATs for user-owned Projects with only `read:project` or `project` scope and no `repo` scope; do not use them for repository operations or claim exact Project narrowing.
 - Add deterministic fake-transport/real-Git tests, independent security review, and separately authorized disposable acceptance from an approved brief through a tested PR and human merge, recording unsupported credential combinations honestly.
 
 ## Capabilities
@@ -20,7 +20,7 @@ M1/M2 provision a repository and protect host credentials, but they do not corre
 
 ### Modified Capabilities
 
-- `github-credential-broker`: add fresh, interactive, host-only user-Project authorization with exact expiry/scope evidence and no persisted refresh token when installation tokens cannot support the configured Project.
+- `github-credential-broker`: allow separately approved, expiring classic PATs for user-owned Projects with exact OAuth scope evidence and separate read/write custody when installation and App user tokens cannot support the configured Project.
 - `delivery-visibility`: allow collection to use the verified Project-specific credential needed for a fresh eligible-work snapshot.
 - `approved-publication`: allow publisher Project insertion to use the verified Project-specific credential independently of repository issue credentials.
 

@@ -11,6 +11,7 @@ import stat
 from tools import council_automation
 from tools import council_github_app
 from tools import council_publish
+from tools import council_project_credentials
 from tools.council_github import atomic_write
 from tools.council_publish import publication_lock as publication_lock_context
 from tools.council_workflow import safe_path
@@ -526,3 +527,218 @@ def execute_issue_operation(root, repository_name, key, operation, payload, conf
                 record_lifecycle_error(record, 'uncertain', 'transport-uncertain')
                 write_lifecycle_journal(root, record)
                 raise LifecycleUncertain('Issue operation outcome is uncertain') from reconciliation_error
+
+
+PROJECT_MEMBERSHIP_QUERY = '''query CouncilProjectMembership($projectId: ID!, $after: String) {
+  node(id: $projectId) { ... on ProjectV2 { items(first: 100, after: $after) {
+    pageInfo { hasNextPage endCursor }
+    nodes { id content { id } }
+  } }
+}'''
+PROJECT_FIELD_QUERY = '''query CouncilProjectField($fieldId: ID!) {
+  node(id: $fieldId) {
+    ... on ProjectV2SingleSelectField { id options { id name } }
+    ... on ProjectV2IterationField { id configuration { iterations { id title } }
+  }
+}'''
+PROJECT_ITEM_QUERY = '''query CouncilProjectItem($itemId: ID!, $fieldId: ID!) {
+  node(id: $itemId) { ... on ProjectV2Item { id fieldValues(first: 50) { nodes {
+    ... on ProjectV2ItemFieldSingleSelectValue { singleSelectOptionId: optionId field { ... on ProjectV2FieldCommon { id } } }
+    ... on ProjectV2ItemFieldIterationValue { iterationId field { ... on ProjectV2FieldCommon { id } } }
+    ... on ProjectV2ItemFieldNumberValue { number field { ... on ProjectV2FieldCommon { id } } }
+    ... on ProjectV2ItemFieldTextValue { text field { ... on ProjectV2FieldCommon { id } } }
+  } } }
+}'''
+PROJECT_INSERT_MUTATION = '''mutation CouncilProjectInsert($projectId: ID!, $contentId: ID!) {
+  addProjectV2ItemById(input: {projectId: $projectId, contentId: $contentId}) { item { id } }
+}'''
+PROJECT_FIELD_MUTATION = '''mutation CouncilProjectFieldUpdate($projectId: ID!, $itemId: ID!, $fieldId: ID!, $value: ProjectV2FieldValue!) {
+  updateProjectV2ItemFieldValue(input: {projectId: $projectId, itemId: $itemId, fieldId: $fieldId, value: $value}) { projectV2Item { id } }
+}'''
+
+
+def project_credential_value(loader, role, config):
+    try:
+        credential = (loader or council_project_credentials.load)(role, config)
+    except council_project_credentials.ProjectCredentialError as error:
+        raise LifecycleError('Project credential is unavailable') from error
+    if not isinstance(credential, dict) or not isinstance(credential.get('value'), str) or not credential['value']:
+        raise LifecycleError('Project credential is invalid')
+    return credential['value']
+
+
+def project_membership(project_id, node_id, credential, transport):
+    after = None
+    for _ in range(25):
+        variables = {'projectId': project_id}
+        if after is not None:
+            variables['after'] = after
+        response = council_project_credentials.graphql('project-read', PROJECT_MEMBERSHIP_QUERY, variables, credential, transport)
+        items = ((response.get('data') or {}).get('node') or {}).get('items')
+        if not isinstance(items, dict) or not isinstance(items.get('nodes'), list):
+            raise LifecycleError('Project membership response is malformed')
+        for item in items['nodes']:
+            if not isinstance(item, dict):
+                raise LifecycleError('Project item response is malformed')
+            content = item.get('content')
+            if isinstance(content, dict) and content.get('id') == node_id and isinstance(item.get('id'), str):
+                return item['id']
+        page_info = items.get('pageInfo') or {}
+        if not page_info.get('hasNextPage'):
+            return None
+        cursor = page_info.get('endCursor')
+        if not cursor or cursor == after:
+            raise LifecycleError('Project membership cursor is invalid')
+        after = cursor
+    raise LifecycleError('Project membership exceeds its page bound')
+
+
+def project_field_value(config, field, value, credential, transport):
+    fields = config.get('fields')
+    if field not in ('status', 'iteration', 'priority', 'estimate') or not isinstance(fields, dict) or not isinstance(fields.get(field), dict):
+        raise LifecycleError('Lifecycle Project field is invalid')
+    field_id = fields[field].get('id')
+    if not isinstance(field_id, str) or not field_id:
+        raise LifecycleError('Lifecycle Project field identity is invalid')
+    if field == 'estimate':
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise LifecycleError('Lifecycle estimate must be numeric')
+        return field_id, {'number': value}
+    response = council_project_credentials.graphql('project-read', PROJECT_FIELD_QUERY, {'fieldId': field_id}, credential, transport)
+    remote = (response.get('data') or {}).get('node')
+    if not isinstance(remote, dict) or remote.get('id') != field_id:
+        raise LifecycleConflict('Project field configuration changed')
+    if field in ('status', 'priority'):
+        options = remote.get('options')
+        if not isinstance(options, list) or not any(isinstance(option, dict) and option.get('id') == value for option in options):
+            raise LifecycleConflict('Project option configuration changed')
+        return field_id, {'singleSelectOptionId': value}
+    iterations = (remote.get('configuration') or {}).get('iterations')
+    if not isinstance(iterations, list) or not any(isinstance(iteration, dict) and iteration.get('id') == value for iteration in iterations):
+        raise LifecycleConflict('Project iteration configuration changed')
+    return field_id, {'iterationId': value}
+
+
+def current_project_field(item_id, field_id, credential, transport):
+    response = council_project_credentials.graphql('project-read', PROJECT_ITEM_QUERY, {'itemId': item_id, 'fieldId': field_id}, credential, transport)
+    node = (response.get('data') or {}).get('node')
+    if not isinstance(node, dict) or node.get('id') != item_id or not isinstance(node.get('fieldValues'), dict):
+        raise LifecycleError('Project item field response is malformed')
+    values = node['fieldValues'].get('nodes')
+    if not isinstance(values, list):
+        raise LifecycleError('Project item field values are malformed')
+    result = []
+    for value in values:
+        if not isinstance(value, dict) or (value.get('field') or {}).get('id') != field_id:
+            continue
+        for key in ('singleSelectOptionId', 'iterationId', 'number', 'text'):
+            if key in value:
+                result.append({key: value[key]})
+    return result
+
+
+def accept_project_result(root, record, item_id, operation, field=None, value=None, dependency=None):
+    if record['phase'] == 'publication-verified':
+        advance_lifecycle_journal(record, 'project-verified')
+    record['accepted']['projectItem'] = item_id
+    record['accepted']['lastOperation'] = operation
+    if field is not None:
+        fields = record['accepted'].setdefault('projectFields', {})
+        fields[field] = value
+    if dependency is not None:
+        record['accepted']['dependency'] = dependency
+    record['updatedAt'] = utc_now()
+    write_lifecycle_journal(root, record)
+    result = {'action': 'project-operation', 'operation': operation, 'itemId': item_id}
+    if dependency is not None:
+        result['blockedBy'] = dependency['blockedBy']
+    return result
+
+
+def execute_project_operation(root, repository_name, key, operation, payload, config, transport=None, handoff_loader=None, project_credential_loader=None, issue_credential_factory=None, issue_transport=None):
+    validate_operation(repository_name, operation, payload, configured_repository=config['repository'])
+    with lifecycle_locks(root, repository_name, key):
+        handoff = verify_publication_handoff(root, repository_name, key, loader=handoff_loader)
+        try:
+            record = load_lifecycle_journal(root, repository_name, key)
+            if record['publicationRevision'] != handoff['publicationRevision'] or record['accepted']['publication']['issue'] != handoff['issue']:
+                raise LifecycleConflict('Lifecycle publication identity changed')
+            if record['status'] in ('complete', 'awaiting-human-merge', 'failed', 'uncertain', 'conflict'):
+                raise LifecycleConflict('Lifecycle requires explicit recovery before another Project mutation')
+        except LifecycleError as error:
+            if 'unavailable' not in str(error):
+                raise
+            record = new_lifecycle_journal(handoff)
+        if record['phase'] == 'planned':
+            advance_lifecycle_journal(record, 'publication-verified')
+            write_lifecycle_journal(root, record)
+        node_id = handoff['issue']['nodeId']
+        if operation in ('project-insert', 'project-dependency') and payload['issue'] != handoff['issue']['number']:
+            raise LifecycleConflict('Lifecycle issue identity differs from the publication')
+        if operation == 'project-dependency':
+            read_value = issue_credential(issue_credential_factory, repository_name, 'issue-read')
+            blockers = issue_api(issue_transport, 'GET', f'/repos/{repository_name}/issues/{handoff["issue"]["number"]}/dependencies/blocked_by?per_page=100&page=1', None, read_value)
+            if not isinstance(blockers, list):
+                raise LifecycleError('Issue dependency response is malformed')
+            if any(isinstance(blocker, dict) and blocker.get('id') == payload['blockedBy'] for blocker in blockers):
+                dependency = {'issue': handoff['issue']['number'], 'blockedBy': payload['blockedBy']}
+                return accept_project_result(root, record, record['accepted'].get('projectItem', 'dependency-only'), operation, dependency=dependency)
+            write_value = issue_credential(issue_credential_factory, repository_name, 'issue-write')
+            try:
+                response = issue_api(issue_transport, 'POST', f'/repos/{repository_name}/issues/{handoff["issue"]["number"]}/dependencies/blocked_by', {'issue_id': payload['blockedBy']}, write_value)
+            except council_github_app.AppError:
+                reconciled = issue_api(issue_transport, 'GET', f'/repos/{repository_name}/issues/{handoff["issue"]["number"]}/dependencies/blocked_by?per_page=100&page=1', None, read_value)
+                if not any(isinstance(blocker, dict) and blocker.get('id') == payload['blockedBy'] for blocker in reconciled):
+                    record_lifecycle_error(record, 'uncertain', 'transport-uncertain')
+                    write_lifecycle_journal(root, record)
+                    raise LifecycleUncertain('Issue dependency outcome is uncertain')
+                response = {'id': payload['blockedBy']}
+            if not isinstance(response, dict) or response.get('id') != payload['blockedBy']:
+                raise LifecycleConflict('Issue dependency response identity is invalid')
+            dependency = {'issue': handoff['issue']['number'], 'blockedBy': payload['blockedBy']}
+            return accept_project_result(root, record, record['accepted'].get('projectItem', 'dependency-only'), operation, dependency=dependency)
+        read_value = project_credential_value(project_credential_loader, 'project-read', config)
+        project_id = config['project']['id']
+        existing = project_membership(project_id, node_id, read_value, transport)
+        if operation == 'project-insert':
+            if existing is not None:
+                return accept_project_result(root, record, existing, operation)
+            write_value = project_credential_value(project_credential_loader, 'project-write', config)
+            try:
+                response = council_project_credentials.graphql('project-write', PROJECT_INSERT_MUTATION, {
+                    'projectId': project_id, 'contentId': node_id,
+                }, write_value, transport)
+            except council_project_credentials.ProjectCredentialError:
+                existing = project_membership(project_id, node_id, read_value, transport)
+                if existing is None:
+                    record_lifecycle_error(record, 'uncertain', 'transport-uncertain')
+                    write_lifecycle_journal(root, record)
+                    raise LifecycleUncertain('Project insertion outcome is uncertain')
+                return accept_project_result(root, record, existing, operation)
+            item = ((response.get('data') or {}).get('addProjectV2ItemById') or {}).get('item') or {}
+            if not isinstance(item.get('id'), str) or not item['id']:
+                raise LifecycleError('Project insertion response is invalid')
+            return accept_project_result(root, record, item['id'], operation)
+        if operation == 'project-field':
+            if existing is None:
+                raise LifecycleConflict('Project item must be inserted before field mutation')
+            if payload['item'] != existing:
+                raise LifecycleConflict('Lifecycle Project item identity differs from the accepted membership')
+            field_id, value = project_field_value(config, payload['field'], payload['value'], read_value, transport)
+            current = current_project_field(existing, field_id, read_value, transport)
+            accepted = (record['accepted'].get('projectFields') or {}).get(payload['field'])
+            if accepted is not None and accepted != current:
+                raise LifecycleConflict('Project field changed outside the accepted lifecycle')
+            if accepted is None and current:
+                raise LifecycleConflict('Project field was set outside the accepted lifecycle')
+            if current == [value]:
+                return accept_project_result(root, record, existing, operation, payload['field'], value)
+            write_value = project_credential_value(project_credential_loader, 'project-write', config)
+            response = council_project_credentials.graphql('project-write', PROJECT_FIELD_MUTATION, {
+                'projectId': project_id, 'itemId': existing, 'fieldId': field_id, 'value': value,
+            }, write_value, transport)
+            item = ((response.get('data') or {}).get('updateProjectV2ItemFieldValue') or {}).get('projectV2Item') or {}
+            if item.get('id') != existing:
+                raise LifecycleConflict('Project field response returned a different item')
+            return accept_project_result(root, record, existing, operation, payload['field'], [value])
+        raise LifecycleError('Lifecycle Project operation is invalid')

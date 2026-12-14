@@ -19,6 +19,7 @@ if __package__ in (None, ''):
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
 from tools import council_github_app
+from tools import council_project_credentials
 from tools.council_github import atomic_write, read_token as read_token_file_value
 from tools.council_planning import KEY, load_plan, preview_from_plan, preview_plan
 from tools.council_delivery import load_delivery_config
@@ -551,6 +552,7 @@ def publish_plan(root, apply=False, revision=None, repository=None, project_id=N
         raise PublicationError('Publication requires the exact current human-approved plan revision')
     config_path = safe_path(root, '.ai/council/project.json')
     app_ready = False
+    config = None
     if config_path.exists() or repository is None:
         config = load_delivery_config(root)
         if not isinstance(config, dict):
@@ -580,6 +582,14 @@ def publish_plan(root, apply=False, revision=None, repository=None, project_id=N
     if write_token is None:
         write_token = read_write_token(write_path)
     ensure_distinct_credentials(read_token, write_token, read_path, write_path)
+    project_read_token = project_write_token = None
+    if (project_id and isinstance(config, dict) and (config.get('project') or {}).get('ownerType') == 'user'
+            and (council_project_credentials.available('project-read') or council_project_credentials.available('project-write'))):
+        try:
+            project_read_token = council_project_credentials.load('project-read', config)['value']
+            project_write_token = council_project_credentials.load('project-write', config)['value']
+        except (council_project_credentials.ProjectCredentialError, KeyError) as error:
+            raise PublicationError('Project credentials are unavailable or invalid') from error
 
     def call(method, path, payload=None, write=False):
         value = write_token if write else read_token
@@ -670,9 +680,11 @@ def publish_plan(root, apply=False, revision=None, repository=None, project_id=N
             if not isinstance(project_id, str) or not project_id:
                 raise PublicationError('Project identity is invalid')
             for key in sorted(mapping):
-                if not project_contains(project_id, mapping[key]['nodeId'], read_token, transport):
+                membership_token = project_read_token or read_token
+                if not project_contains(project_id, mapping[key]['nodeId'], membership_token, transport):
                     payload = {'query': PROJECT_MUTATION, 'variables': {'projectId': project_id, 'contentId': mapping[key]['nodeId']}}
-                    response = call('POST', '/graphql', payload, write=True)
+                    mutation_token = project_write_token or write_token
+                    response = transport_api(transport, 'POST', '/graphql', payload, mutation_token) if transport else api_request('POST', '/graphql', payload, mutation_token)
                     if not isinstance(response, dict) or not response.get('data', {}).get('addProjectV2ItemById', {}).get('item', {}).get('id'):
                         raise PublicationError('Project insertion was not confirmed')
                 record_operation(journal, f'project:{key}')

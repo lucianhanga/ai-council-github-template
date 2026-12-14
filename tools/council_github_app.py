@@ -52,7 +52,7 @@ OPERATION_PERMISSIONS = {
     'pr-write': {'metadata': 'read', 'contents': 'write', 'pull_requests': 'write', 'checks': 'read', 'actions': 'read'},
     'activation-write': {'metadata': 'read', 'contents': 'write', 'pull_requests': 'write'},
 }
-MUTATING_COMMANDS = {'register', 'adopt', 'install', 'rotate', 'revoke', 'reinstall', 'pat-accept', 'pat-revoke'}
+MUTATING_COMMANDS = {'register', 'adopt', 'install', 'rotate', 'revoke', 'reinstall', 'pat-accept', 'pat-revoke', 'project-pat-accept', 'project-pat-revoke'}
 APP_PHASES = ('validated', 'app-registered', 'installation-verified', 'activation-pr-created', 'awaiting-human-merge', 'complete')
 APP_STATUSES = {'ready', 'running', 'awaiting-human-merge', 'complete', 'failed', 'uncertain', 'conflict', 'revoked'}
 MAX_APP_JOURNAL_BYTES = 64 * 1024
@@ -93,6 +93,7 @@ def parser():
     for action in (
         'preview', 'register', 'adopt', 'install', 'doctor', 'activate', 'rotate',
         'revoke', 'reinstall', 'pat-preview', 'pat-accept', 'pat-revoke',
+        'project-pat-preview', 'project-pat-accept', 'project-pat-revoke',
     ):
         command = commands.add_parser(action, exit_on_error=False, allow_abbrev=False)
         command.add_argument('--repository', required=True, type=repository)
@@ -118,6 +119,11 @@ def parser():
         if action in ('pat-accept', 'pat-revoke'):
             command.add_argument('--role', choices=('read', 'write'), required=True)
         if action == 'pat-accept':
+            command.add_argument('--expires-at', required=True)
+        if action.startswith('project-pat-'):
+            command.add_argument('--path', required=True)
+            command.add_argument('--role', choices=('project-read', 'project-write'), required=True)
+        if action == 'project-pat-accept':
             command.add_argument('--expires-at', required=True)
     return result
 
@@ -1534,7 +1540,27 @@ def activate_app(repository_name, clone_path, key_root=None, journal_root=None, 
         branch_head = activation_git(clone, 'rev-parse', branch)
         if branch_head != base and activation_git(clone, 'rev-parse', f'{branch}^') != base:
             raise AppError('Activation branch must be clean at base or contain exactly one configuration commit')
-    for operation in ('delivery-read', 'publication-read', 'publication-write', 'pr-read', 'pr-write'):
+    from tools import council_project_credentials
+    from tools.council_delivery import load_delivery_config
+    from tools.council_github import check as check_delivery
+    from tools.council_github import https_transport as github_https_transport
+    delivery = load_delivery_config(clone)
+    project_checked = False
+    if isinstance(delivery, dict) and (delivery.get('project') or {}).get('ownerType') == 'user' and (
+            council_project_credentials.available('project-read') or council_project_credentials.available('project-write')):
+        try:
+            project_read = council_project_credentials.load('project-read', delivery)
+            council_project_credentials.load('project-write', delivery)
+            delivery_errors = check_delivery(delivery, github_https_transport, credential=project_read)
+        except (council_project_credentials.ProjectCredentialError, ValueError) as error:
+            raise AppError('Project credential precheck failed') from error
+        if delivery_errors:
+            raise AppError('Project delivery precheck failed')
+        project_checked = True
+    if not project_checked:
+        for operation in ('delivery-read', 'publication-read', 'publication-write'):
+            issue_credential(repository_name, operation, key_root, journal_root, transport, now=now)
+    for operation in ('pr-read', 'pr-write'):
         issue_credential(repository_name, operation, key_root, journal_root, transport, now=now)
     activation_credential = issue_credential(repository_name, 'activation-write', key_root, journal_root, transport, now=now)
     write_activation_config(clone, record, base, existing_branch)
@@ -1643,6 +1669,21 @@ def dispatch(arguments):
         return accept_pat(arguments.repository, arguments.role, arguments.expires_at, token)
     if arguments.action == 'pat-revoke':
         return revoke_pat(arguments.role, repository_name=arguments.repository)
+    if arguments.action.startswith('project-pat-'):
+        from tools import council_project_credentials
+        from tools.council_delivery import load_delivery_config
+        try:
+            config = load_delivery_config(arguments.path)
+            if not isinstance(config, dict):
+                raise AppError('Project delivery configuration is required')
+            if arguments.action == 'project-pat-preview':
+                return council_project_credentials.preview(arguments.role)
+            if arguments.action == 'project-pat-accept':
+                token = getpass.getpass('Classic Project PAT: ')
+                return council_project_credentials.accept(arguments.role, token, arguments.expires_at, config)
+            return council_project_credentials.revoke(arguments.role)
+        except council_project_credentials.ProjectCredentialError as error:
+            raise AppError(str(error)) from error
     raise AppError(f'GitHub App {arguments.action} is not available before its owning implementation task')
 
 

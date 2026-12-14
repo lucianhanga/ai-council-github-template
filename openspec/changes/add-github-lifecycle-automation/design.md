@@ -17,7 +17,7 @@ See proposal.md and the `github-lifecycle-automation` delta. Existing publicatio
 
 - No second orchestrator, provider/browser credential channel, generic GitHub proxy, or background credential cache.
 - No delegated merge, direct protected-main push, force-push, automatic remote deletion, organization enablement, or M4 policy work.
-- No implicit classic-PAT exception, organization migration, or claim that GitHub App user-access tokens support user Projects before a live spike proves it.
+- No organization migration, classic PAT repository authority, claim of exact Project narrowing, or claim that GitHub App user-access tokens support user Projects before a live spike proves it.
 
 ## Decisions
 
@@ -31,19 +31,17 @@ Alternative: extend each existing module independently or reimplement publicatio
 
 ### Separate repository and Project credential contracts
 
-Repository issue/branch/PR operations reuse M2 operation credentials. Delivery collection, publisher Project insertion, and lifecycle Project operations depend on a narrow `project-read`/`project-write` provider that returns exact user/owner/Project/operation/expiry evidence. Credential values remain in memory and no App key, token, refresh token, device code, or authorization header enters configuration or journals.
+Repository issue/branch/PR operations reuse M2 operation credentials. Delivery collection, publisher Project insertion, and lifecycle Project operations use separate `project-read`/`project-write` providers with exact user/owner/Project/scope/expiry evidence. The operator explicitly selected option 2, so classic PATs are permitted only for these user-Project operations and never for repository work.
 
-Each Project transition requires fresh interactive user authorization scoped to that bounded collection or mutation sequence. There is no background renewal or persisted refresh token; expiry requires another explicit operator action. If the authorization response includes a refresh token, it stays out of every returned value and artifact. If GitHub cannot provide a short-lived user credential with positive scope evidence under those constraints, the path is unsupported.
+Read credentials have exactly `read:project`; write credentials have exactly `project`. Any `repo` scope, additional OAuth scope, classic token used for repository operations, or reuse of one value for both roles is rejected. Credentials are accepted through a hidden host prompt into separate current-user-owned non-symlink 0600 files with 30-day default and 90-day maximum operator-recorded expiration. GraphQL verification proves the exact user/owner/Project identity and read or write operation. OAuth scope headers provide exact scope evidence; no claim of per-Project narrowing or API-verifiable expiration is made.
 
-The first implementation task is a separately authorized, read-only user-Project credential spike. It evaluates this model against the disposable user Project without persistent browser automation or Project mutation. If exact GraphQL read support cannot be proved, the user-Project adapter remains unsupported and the design/tasks must be reviewed again before selecting another credential model. Repository-only work must not be represented as full M3 acceptance.
-
-Alternatives: organization-owned Projects fit the existing installation-permission model but require separately approved organization provisioning. Classic PATs are GitHub's documented user-Project path but are broader and conflict with M2's positive fine-grained scope-verification boundary. Neither is silently substituted.
+The authorized user-Project spike first evaluated GitHub App user-access tokens and proved that path unsupported. The classic PAT model replaces it under the operator's explicit approval. Organization-owned Projects remain outside this change. No refresh token, App key, or authorization header enters configuration or journals.
 
 ### Record the unsupported interactive App user-token result
 
 The authorized 2026-12-14 spike used GitHub's device flow with an exact repository restriction and produced an eight-hour bearer token with empty OAuth scope and the expected viewer. No refresh token was persisted. The exact disposable user Project query returned `FORBIDDEN: Resource not accessible by integration`, so the fresh interactive GitHub App user-token approach is unsupported and must not reach a Project adapter.
 
-Independent architecture review permits deterministic repository-side work and repository/PR checks, while fresh delivery snapshots, publisher Project insertion, lifecycle Project mutations, activation, and full acceptance remain blocked. Before task 2.2, the proposal, credential deltas, and tasks must be revised for a separately approved supported model. Organization-owned repository/Project resources with exact `organization_projects` verification are the review recommendation and require explicit organization provisioning approval. Classic OAuth/PAT scope is not approved because it does not meet the M2 least-privilege evidence boundary.
+Independent architecture review permitted deterministic repository-side work and repository/PR checks while the credential model was unresolved. The operator rejected organization ownership and explicitly approved option 2, so task 2.2 now uses the narrowly scoped classic PAT model above. Fresh delivery snapshots, publisher Project insertion, lifecycle Project mutations, activation, and acceptance require that model's exact scope and Project verification; repository-only work must still not be represented as full M3 acceptance.
 
 ### Use an item-scoped ordered state machine
 
@@ -69,7 +67,8 @@ Live acceptance uses disposable resources and records unsupported cases without 
 
 ## Risks / Trade-offs
 
-- **User-access-token support or OAuth lifecycle differs from installation tokens** → begin with a read-only spike and stop before Project mutations or persistent refresh-token design when support is absent.
+- **Classic PAT scope is broader than exact Project narrowing and expiration is operator-recorded** → permit only exact `read:project`/`project` scopes with no `repo` scope, separate roles, short expiration, and explicit documentation of those limits.
+- **GitHub App user-access-token support differs from installation tokens** → the read-only spike proved that path unsupported, so no App user-token adapter or refresh-token design is used.
 - **Issue and Project operations can partially succeed** → item-scoped locks, accepted-identity journals, stable-key reconciliation, and explicit uncertain states prevent blind retries.
 - **Implementation worktrees contain intentional changes** → record exact paths and commit/tree hashes, reject unrelated pre-existing content, and require independent review of the exact revision before push.
 - **Additional per-operation credentials add latency** → prefer explicit bounded operations over shared cached authority.
@@ -77,7 +76,7 @@ Live acceptance uses disposable resources and records unsupported cases without 
 
 ## Migration Plan
 
-1. Review and validate the credential feasibility design; run only the separately authorized read-only user-Project spike before committing to a Project credential adapter.
+1. Review and validate the credential feasibility design; run only the separately authorized read-only user-Project spike before committing to a Project credential adapter. Record the unsupported App user-token result and obtain explicit option-2 approval for scoped classic PATs.
 2. Land journal and issue/Project reconciliation with deterministic tests, then exact commit/push and PR adapters, without changing existing repository configuration.
 3. Complete independent security review, strict OpenSpec validation, and the full quality gate.
 4. Run authorized disposable acceptance only after all required credential prechecks pass; preserve the human PR merge and record unsupported external cases honestly.

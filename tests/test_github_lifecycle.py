@@ -165,6 +165,7 @@ class FakeIssueTransport:
     def __init__(self, issue):
         self.issue = json.loads(json.dumps(issue))
         self.comments = []
+        self.blockers = set()
         self.calls = []
         self.fail_once = False
 
@@ -202,6 +203,11 @@ class FakeIssueTransport:
             return dict(comment)
         if path.startswith('/repos/owner/name/issues/7/comments?') and method == 'GET':
             return json.loads(json.dumps(self.comments))
+        if path.startswith('/repos/owner/name/issues/7/dependencies/blocked_by?') and method == 'GET':
+            return [json.loads(json.dumps(self.issue))] if self.blockers else []
+        if path == '/repos/owner/name/issues/7/dependencies/blocked_by' and method == 'POST':
+            self.blockers.add(payload['issue_id'])
+            return json.loads(json.dumps(self.issue))
         raise AssertionError((method, path))
 
 
@@ -293,6 +299,132 @@ class IssueLifecycleTests(LifecycleTestCase):
                 self.root, self.repository, self.stable_key, 'issue-close', {'issue': 7},
                 transport=malformed, handoff_loader=self.loader, credential_factory=self.factory,
             )
+
+
+class FakeProjectTransport:
+    def __init__(self):
+        self.items = set()
+        self.values = {}
+        self.calls = []
+        self.fail_once = False
+
+    @staticmethod
+    def respond(data, scope):
+        return {'payload': {'data': data}, 'headers': {'X-OAuth-Scopes': scope}}
+
+    def __call__(self, method, path, payload=None, credential=None):
+        self.calls.append((method, path, payload, credential))
+        scope = 'read:project' if credential == 'project-read-token' else 'project'
+        if path != '/graphql':
+            raise AssertionError(path)
+        query = payload['query']
+        variables = payload['variables']
+        if 'CouncilProjectMembership' in query:
+            items = {
+                'pageInfo': {'hasNextPage': False, 'endCursor': None},
+                'nodes': [{'id': 'item-1', 'content': {'id': value}} for value in sorted(self.items)],
+            }
+            return self.respond({'node': {'items': items}}, scope)
+        if 'updateProjectV2ItemFieldValue' in query:
+            self.values[variables['fieldId']] = [{'field': {'id': variables['fieldId']}, **variables['value']}]
+            updated = {'projectV2Item': {'id': variables['itemId']}}
+            return self.respond({'updateProjectV2ItemFieldValue': updated}, scope)
+        if 'CouncilProjectField' in query:
+            field = {
+                'id': variables['fieldId'],
+                'options': [{'id': 'opt-t', 'name': 'Todo'}],
+                'configuration': {'iterations': [{'id': 'iter-1', 'title': 'Iteration 1'}]},
+            }
+            return self.respond({'node': field}, scope)
+        if 'CouncilProjectItem' in query:
+            item = {'id': 'item-1', 'fieldValues': {'nodes': self.values.get(variables['fieldId'], [])}}
+            return self.respond({'node': item}, scope)
+        if 'addProjectV2ItemById' in query:
+            self.items.add(variables['contentId'])
+            if self.fail_once:
+                self.fail_once = False
+                from tools import council_project_credentials
+                raise council_project_credentials.ProjectCredentialError('lost Project mutation')
+            created = {'addProjectV2ItemById': {'item': {'id': 'item-1'}}}
+            return self.respond(created, scope)
+        raise AssertionError(query)
+
+
+class ProjectLifecycleTests(IssueLifecycleTests):
+    def setUp(self):
+        super().setUp()
+        self.config = {
+            'repository': 'owner/name',
+            'project': {'ownerType': 'user', 'owner': 'owner', 'number': 7, 'id': 'P_1'},
+            'fields': {
+                'status': {'id': 'F_status', 'categories': {'todo': ['opt-t']}},
+                'iteration': {'id': 'F_iter'},
+                'priority': {'id': 'F_priority'},
+                'estimate': {'id': 'F_estimate'},
+            },
+        }
+        self.project_transport = FakeProjectTransport()
+        self.project_roles = []
+
+    def project_loader(self, role, config, **kwargs):
+        self.project_roles.append(role)
+        return {'value': f'{role}-token', 'source': 'project-pat'}
+
+    def execute_project(self, operation, payload):
+        return lifecycle.execute_project_operation(
+            self.root, self.repository, self.stable_key, operation, payload, self.config,
+            transport=self.project_transport, handoff_loader=self.loader,
+            project_credential_loader=self.project_loader,
+            issue_credential_factory=self.factory, issue_transport=self.transport,
+        )
+
+    def test_project_insert_is_idempotent_and_recovers_lost_response(self):
+        self.project_transport.fail_once = True
+        result = self.execute_project('project-insert', {'issue': 7})
+        self.assertEqual(result['itemId'], 'item-1')
+        result = self.execute_project('project-insert', {'issue': 7})
+        self.assertEqual(result['itemId'], 'item-1')
+        self.assertEqual(len([call for call in self.project_transport.calls if 'addProjectV2ItemById' in call[2]['query']]), 1)
+        self.assertEqual(self.project_roles, ['project-read', 'project-write', 'project-read'])
+        record = lifecycle.load_lifecycle_journal(self.root, self.repository, self.stable_key)
+        self.assertEqual(record['phase'], 'project-verified')
+
+    def test_project_field_requires_unset_or_accepted_value(self):
+        self.execute_project('project-insert', {'issue': 7})
+        result = self.execute_project('project-field', {'item': 'item-1', 'field': 'status', 'value': 'opt-t'})
+        self.assertEqual(result['itemId'], 'item-1')
+        self.execute_project('project-field', {'item': 'item-1', 'field': 'status', 'value': 'opt-t'})
+        self.project_transport.values['F_status'] = [{'field': {'id': 'F_status'}, 'singleSelectOptionId': 'human-edit'}]
+        with self.assertRaises(lifecycle.LifecycleConflict):
+            self.execute_project('project-field', {'item': 'item-1', 'field': 'status', 'value': 'opt-t'})
+        with self.assertRaises(lifecycle.LifecycleError):
+            self.execute_project('project-field', {'item': 'item-1', 'field': 'unknown', 'value': 'opt-t'})
+        with self.assertRaises(lifecycle.LifecycleConflict):
+            self.execute_project('project-field', {'item': 'item-other', 'field': 'status', 'value': 'opt-t'})
+        with self.assertRaises(lifecycle.LifecycleConflict):
+            self.execute_project('project-dependency', {'issue': 999, 'blockedBy': 70})
+
+    def test_project_credential_failure_stops_before_mutation(self):
+        from tools import council_project_credentials
+        def unavailable(role, config, **kwargs):
+            raise council_project_credentials.ProjectCredentialError('expired')
+        with self.assertRaises(lifecycle.LifecycleError):
+            lifecycle.execute_project_operation(
+                self.root, self.repository, self.stable_key, 'project-insert', {'issue': 7}, self.config,
+                transport=self.project_transport, handoff_loader=self.loader,
+                project_credential_loader=unavailable, issue_credential_factory=self.factory,
+            )
+        self.assertEqual(self.project_transport.calls, [])
+
+    def test_native_dependency_uses_repository_credentials_without_project_pat(self):
+        result = self.execute_project('project-dependency', {'issue': 7, 'blockedBy': 70})
+        self.assertEqual(result['blockedBy'], 70)
+        result = self.execute_project('project-dependency', {'issue': 7, 'blockedBy': 70})
+        self.assertEqual(result['blockedBy'], 70)
+        self.assertEqual(self.project_roles, [])
+        self.assertIn('issue-read', self.credential_operations)
+        self.assertIn('issue-write', self.credential_operations)
+        self.assertEqual(len(self.transport.blockers), 1)
 
 
 if __name__ == '__main__':

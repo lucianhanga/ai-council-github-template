@@ -18,6 +18,7 @@ from tools.council_github import (
     check,
     execute_query,
     normalize_item,
+    operation_credential,
     read_runtime_json,
     sync,
     write_runtime_json,
@@ -258,6 +259,26 @@ class GitHubCollectorTests(unittest.TestCase):
         with self.assertRaises(GitHubReadError):
             collect(config(), transport)
         self.assertEqual(transport.calls, [])
+
+    def test_project_pat_collection_uses_exact_project_read_scope(self):
+        transport = FakeTransport([fixture('page-1'), fixture('page-2')])
+        credential = {'value': 'ghp_project_read', 'source': 'project-pat'}
+        snapshot = collect(config(), transport, credential=credential)
+        self.assertTrue(snapshot['complete'])
+        self.assertEqual(transport.calls[0]['headers']['Authorization'], 'Bearer ghp_project_read')
+
+    def test_project_pat_private_repository_requires_no_repo_scope_broadening(self):
+        page = fixture('page-1')
+        page['data']['repository']['isPrivate'] = True
+        with self.assertRaises(GitHubReadError):
+            collect(config(), FakeTransport([page]), credential={'value': 'ghp_project_read', 'source': 'project-pat'})
+
+    def test_operation_credential_prefers_available_project_pat(self):
+        expected = {'value': 'ghp_project_read', 'source': 'project-pat'}
+        with patch('tools.council_project_credentials.available', return_value=True), \
+                patch('tools.council_project_credentials.load', return_value=expected) as load:
+            self.assertEqual(operation_credential(config()), expected)
+        load.assert_called_once_with('project-read', config())
 
     def test_app_ready_collection_uses_broker_credential_without_pat_headers(self):
         configured = config()
