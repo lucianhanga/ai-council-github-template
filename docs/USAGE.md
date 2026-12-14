@@ -77,6 +77,8 @@ Use `./ai-council github-app project-pat-preview --repository OWNER/NAME --path 
 
 `execute_project_operation` supports idempotent Project membership, status/iteration/priority/estimate fields, and native dependencies with exact item and option identity. Activation uses these Project-PAT prechecks when present while PR operations continue through the App. Project-only collection cannot read private-repository content; do not broaden the PAT with `repo` scope to work around that boundary.
 
+`link_implementation_run` records a clean implementer baseline and exact branch. `commit_implementation` records changed paths and commit/tree hashes and rejects unrelated pre-existing or symlinked content. `push_implementation` requires exact independent review and pushes only the derived task branch with command-scoped credentials, no persistent helper, and no protected-main or force-push. Review fixes replace the accepted implementation and require fresh approval. `create_or_reconcile_pr` recovers a single exact PR without duplicates, `pr_status` verifies the exact merge commit, and `merge_implementation` always refuses delegated merge.
+
 The login command opens a container shell. Authenticate with the tools you use:
 
 ```text

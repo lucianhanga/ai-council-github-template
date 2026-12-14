@@ -742,3 +742,280 @@ def execute_project_operation(root, repository_name, key, operation, payload, co
                 raise LifecycleConflict('Project field response returned a different item')
             return accept_project_result(root, record, existing, operation, payload['field'], [value])
         raise LifecycleError('Lifecycle Project operation is invalid')
+
+
+def lifecycle_git(path, *arguments):
+    try:
+        return council_automation.git_output(pathlib.Path(path), *arguments)
+    except ValueError as error:
+        raise LifecycleError('Lifecycle Git operation failed') from error
+
+
+def lifecycle_run_record(root, run_id, loader=None):
+    loader = loader or council_automation.load_automation_records
+    matches = [record for record in loader(root) if record.get('runId') == run_id and record.get('role') == 'implementer']
+    if len(matches) != 1:
+        raise LifecycleConflict('Exactly one implementer run is required')
+    return matches[0]
+
+
+def lifecycle_record(root, repository_name, key, handoff):
+    try:
+        record = load_lifecycle_journal(root, repository_name, key)
+        if record['publicationRevision'] != handoff['publicationRevision'] or record['accepted']['publication']['issue'] != handoff['issue']:
+            raise LifecycleConflict('Lifecycle publication identity changed')
+        if record['status'] in ('complete', 'failed', 'uncertain', 'conflict'):
+            raise LifecycleConflict('Lifecycle requires explicit recovery before another mutation')
+        return record
+    except LifecycleError as error:
+        if 'unavailable' not in str(error):
+            raise
+        return new_lifecycle_journal(handoff)
+
+
+def link_implementation_run(root, repository_name, key, run_id, run_loader=None, handoff_loader=None):
+    validate_operation(repository_name, 'commit', {'runId': run_id})
+    with lifecycle_locks(root, repository_name, key):
+        handoff = verify_publication_handoff(root, repository_name, key, loader=handoff_loader)
+        record = lifecycle_record(root, repository_name, key, handoff)
+        if record['phase'] != 'project-verified':
+            raise LifecycleConflict('Lifecycle must be Project-verified before linking an implementer run')
+        run = lifecycle_run_record(root, run_id, run_loader)
+        if run.get('issue') != f'{repository_name}#{handoff["issue"]["number"]}':
+            raise LifecycleConflict('Implementer run issue differs from the publication')
+        change = run.get('change')
+        if not isinstance(change, str) or not STABLE_KEY.fullmatch(change):
+            raise LifecycleError('Implementer run change is invalid')
+        expected_branch = f'council/{handoff["issue"]["number"]}-{change}-implement'
+        worktree = pathlib.Path(run.get('worktree', ''))
+        confined = root.resolve() / '.cao/worktrees'
+        try:
+            worktree.resolve().relative_to(confined)
+            worktree.relative_to(root)
+        except ValueError as error:
+            raise LifecycleError('Implementer worktree is outside its confined root') from error
+        if worktree.is_symlink() or not worktree.is_dir() or (worktree / '.git').is_symlink() or not (worktree / '.git').exists():
+            raise LifecycleError('Implementer worktree is invalid')
+        if lifecycle_git(worktree, 'branch', '--show-current') != expected_branch:
+            raise LifecycleConflict('Implementer worktree branch differs from the run')
+        if lifecycle_git(worktree, 'status', '--porcelain'):
+            raise LifecycleConflict('Implementer baseline contains unrelated pre-existing changes')
+        baseline = lifecycle_git(worktree, 'rev-parse', 'HEAD')
+        accepted = {
+            'run': {
+                'runId': run_id, 'worktree': str(worktree),
+                'branch': expected_branch, 'baseline': baseline,
+            },
+        }
+        advance_lifecycle_journal(record, 'run-linked', accepted)
+        write_lifecycle_journal(root, record)
+        return accepted['run']
+
+
+def commit_implementation(root, repository_name, key, run_id, message, handoff_loader=None):
+    validate_operation(repository_name, 'commit', {'runId': run_id})
+    if not isinstance(message, str) or not message.strip() or len(message) > 200 or any(ord(character) < 32 for character in message):
+        raise LifecycleError('Lifecycle commit message is invalid')
+    with lifecycle_locks(root, repository_name, key):
+        handoff = verify_publication_handoff(root, repository_name, key, loader=handoff_loader)
+        record = lifecycle_record(root, repository_name, key, handoff)
+        if record['phase'] not in ('run-linked', 'implementation-committed', 'review-approved'):
+            raise LifecycleConflict('Lifecycle requires an exact run link before commit')
+        run = record['accepted']['run']
+        if run['runId'] != run_id:
+            raise LifecycleConflict('Lifecycle run identity differs')
+        baseline = run['baseline'] if record['phase'] == 'run-linked' else record['accepted']['implementation']['commit']
+        worktree = pathlib.Path(run['worktree'])
+        if lifecycle_git(worktree, 'branch', '--show-current') != run['branch'] or lifecycle_git(worktree, 'rev-parse', 'HEAD') != baseline:
+            raise LifecycleConflict('Implementation worktree no longer matches its accepted baseline')
+        changed = set(lifecycle_git(worktree, 'diff', '--name-only').splitlines())
+        changed.update(lifecycle_git(worktree, 'diff', '--cached', '--name-only').splitlines())
+        changed.update(lifecycle_git(worktree, 'ls-files', '--others', '--exclude-standard').splitlines())
+        changed.discard('')
+        paths = sorted(changed)
+        if not paths:
+            raise LifecycleConflict('Implementation has no changes to commit')
+        for relative in paths:
+            try:
+                path = safe_path(worktree, relative)
+            except ValueError as error:
+                raise LifecycleError('Implementation path is unsafe') from error
+            if path.is_symlink():
+                raise LifecycleError('Implementation contains a symlinked path')
+        lifecycle_git(worktree, 'add', '--', *paths)
+        lifecycle_git(worktree, '-c', 'user.name=AI Council', '-c', 'user.email=ai-council@localhost', 'commit', '-m', message)
+        commit = lifecycle_git(worktree, 'rev-parse', 'HEAD')
+        tree = lifecycle_git(worktree, 'rev-parse', 'HEAD^{tree}')
+        accepted = {
+            'implementation': {
+                'runId': run_id, 'commit': commit, 'tree': tree, 'changedPaths': paths,
+            },
+        }
+        if record['phase'] == 'review-approved':
+            record['phase'] = 'implementation-committed'
+            record['status'] = 'running'
+            record['accepted']['implementation'] = accepted['implementation']
+        advance_lifecycle_journal(record, 'implementation-committed', accepted)
+        write_lifecycle_journal(root, record)
+        return {'commit': commit, 'tree': tree, 'changedPaths': paths, 'phase': record['phase']}
+
+
+def push_implementation(root, repository_name, key, run_id, credential_factory=None, transport=None, handoff_loader=None):
+    validate_operation(repository_name, 'push', {'runId': run_id})
+    with lifecycle_locks(root, repository_name, key):
+        handoff = verify_publication_handoff(root, repository_name, key, loader=handoff_loader)
+        record = lifecycle_record(root, repository_name, key, handoff)
+        if record['phase'] != 'review-approved':
+            raise LifecycleConflict('Lifecycle requires exact independent review before push')
+        implementation = record['accepted']['implementation']
+        if implementation['runId'] != run_id:
+            raise LifecycleConflict('Lifecycle implementation identity differs')
+        worktree = pathlib.Path(record['accepted']['run']['worktree'])
+        branch = record['accepted']['run']['branch']
+        if lifecycle_git(worktree, 'branch', '--show-current') != branch or lifecycle_git(worktree, 'rev-parse', 'HEAD') != implementation['commit']:
+            raise LifecycleConflict('Implementation head changed after review')
+        credential = issue_credential(credential_factory, repository_name, 'pr-write')
+        try:
+            council_github_app.push_activation_branch(worktree, repository_name, branch, implementation['commit'], {'value': credential}, transport)
+        except council_github_app.AppError as error:
+            raise LifecycleError('Implementation push could not be verified') from error
+        advance_lifecycle_journal(record, 'pushed', {'push': {'branch': branch, 'head': implementation['commit']}})
+        write_lifecycle_journal(root, record)
+        return {'branch': branch, 'head': implementation['commit'], 'phase': record['phase']}
+
+
+def approve_implementation_review(root, repository_name, key, run_id, review, handoff_loader=None):
+    validate_operation(repository_name, 'pr-create', {'runId': run_id})
+    with lifecycle_locks(root, repository_name, key):
+        handoff = verify_publication_handoff(root, repository_name, key, loader=handoff_loader)
+        record = lifecycle_record(root, repository_name, key, handoff)
+        if record['phase'] != 'implementation-committed':
+            raise LifecycleConflict('Lifecycle requires an implementation commit before review')
+        implementation = record['accepted']['implementation']
+        quality = review.get('quality') if isinstance(review, dict) else None
+        if (not isinstance(review, dict) or set(review) != {'runId', 'role', 'commit', 'tree', 'quality'}
+                or review['role'] != 'reviewer' or not RUN_ID.fullmatch(review['runId'])
+                or review['runId'] == run_id
+                or review['commit'] != implementation['commit'] or review['tree'] != implementation['tree']
+                or not isinstance(quality, dict) or quality.get('status') != 'passed'
+                or quality.get('check') != 'quality-gate' or quality.get('headSha') != implementation['commit']):
+            raise LifecycleConflict('Independent review evidence is invalid or stale')
+        if record['accepted'].get('review') and record['accepted']['review'] != review:
+            record['accepted']['review'] = review
+        advance_lifecycle_journal(record, 'review-approved', {'review': review})
+        write_lifecycle_journal(root, record)
+        return {'status': 'review-approved', 'commit': implementation['commit'], 'tree': implementation['tree']}
+
+
+def pr_markers(run_id):
+    return {
+        'title': f'AI Council implementation [run:{run_id}]',
+        'body': 'Implementation evidence',
+    }
+
+
+def validate_lifecycle_pr(pr, run_id, branch, commit):
+    markers = pr_markers(run_id)
+    if (not isinstance(pr, dict) or type(pr.get('number')) is not int or pr['number'] < 1
+            or pr.get('title') != markers['title'] or pr.get('body') != markers['body']
+            or not isinstance(pr.get('html_url'), str)
+            or (pr.get('head') or {}).get('ref') != branch
+            or (pr.get('head') or {}).get('sha') != commit
+            or (pr.get('base') or {}).get('ref') != 'main'):
+        raise LifecycleConflict('PR identity differs from the implementation')
+    return pr
+
+
+def accept_pr(root, record, pr, run_id):
+    advance_lifecycle_journal(record, 'pr-created', {'pr': {
+        'number': pr['number'], 'url': pr['html_url'],
+        'head': pr['head']['sha'], 'base': pr['base']['ref'],
+    }})
+    advance_lifecycle_journal(record, 'awaiting-human-merge')
+    write_lifecycle_journal(root, record)
+    return {'status': 'awaiting-human-merge', 'pr': {
+        'number': pr['number'], 'url': pr['html_url'], 'state': 'OPEN', 'headSha': pr['head']['sha'],
+    }}
+
+
+def create_or_reconcile_pr(root, repository_name, key, run_id, credential_factory=None, transport=None, handoff_loader=None):
+    validate_operation(repository_name, 'pr-create', {'runId': run_id})
+    with lifecycle_locks(root, repository_name, key):
+        handoff = verify_publication_handoff(root, repository_name, key, loader=handoff_loader)
+        record = lifecycle_record(root, repository_name, key, handoff)
+        if record['phase'] not in ('pushed', 'pr-created', 'awaiting-human-merge'):
+            raise LifecycleConflict('Lifecycle requires a reviewed pushed implementation before PR creation')
+        implementation = record['accepted']['implementation']
+        if implementation['runId'] != run_id:
+            raise LifecycleConflict('Lifecycle implementation identity differs')
+        branch = record['accepted']['run']['branch']
+        if record['phase'] in ('pr-created', 'awaiting-human-merge'):
+            accepted = record['accepted']['pr']
+            read_value = issue_credential(credential_factory, repository_name, 'pr-read')
+            current = issue_api(transport, 'GET', f'/repos/{repository_name}/pulls/{accepted["number"]}', None, read_value)
+            current = validate_lifecycle_pr(current, run_id, branch, implementation['commit'])
+            if current.get('state') != 'open':
+                raise LifecycleConflict('Implementation PR is closed or merged and cannot be replaced implicitly')
+            return {'status': 'awaiting-human-merge', 'pr': {
+                'number': current['number'], 'url': current['html_url'], 'state': 'OPEN', 'headSha': current['head']['sha'],
+            }}
+        markers = pr_markers(run_id)
+        owner = repository_name.split('/', 1)[0]
+        read_value = issue_credential(credential_factory, repository_name, 'pr-read')
+        query = f'head={owner}:{branch}&base=main&state=all'
+        pulls = issue_api(transport, 'GET', f'/repos/{repository_name}/pulls?{query}', None, read_value)
+        if not isinstance(pulls, list):
+            raise LifecycleError('PR list response is malformed')
+        matches = [pr for pr in pulls if isinstance(pr, dict) and pr.get('title') == markers['title']]
+        if len(matches) > 1:
+            raise LifecycleConflict('Multiple implementation PRs match the run')
+        if matches:
+            pr = validate_lifecycle_pr(matches[0], run_id, branch, implementation['commit'])
+            if pr.get('state') == 'open':
+                return accept_pr(root, record, pr, run_id)
+            raise LifecycleConflict('Implementation PR is closed or merged and cannot be replaced implicitly')
+        write_value = issue_credential(credential_factory, repository_name, 'pr-write')
+        try:
+            created = issue_api(transport, 'POST', f'/repos/{repository_name}/pulls', {
+                **markers, 'head': branch, 'base': 'main',
+            }, write_value)
+        except council_github_app.AppError:
+            pulls = issue_api(transport, 'GET', f'/repos/{repository_name}/pulls?{query}', None, read_value)
+            matches = [pr for pr in pulls if isinstance(pr, dict) and pr.get('title') == markers['title']]
+            if len(matches) != 1:
+                record_lifecycle_error(record, 'uncertain', 'transport-uncertain')
+                write_lifecycle_journal(root, record)
+                raise LifecycleUncertain('PR creation outcome is uncertain')
+            created = matches[0]
+        pr = validate_lifecycle_pr(created, run_id, branch, implementation['commit'])
+        if pr.get('state') != 'open':
+            raise LifecycleConflict('Created PR is not open')
+        return accept_pr(root, record, pr, run_id)
+
+
+def pr_status(root, repository_name, key, run_id, credential_factory=None, transport=None, handoff_loader=None):
+    validate_operation(repository_name, 'pr-status', {'runId': run_id})
+    with lifecycle_locks(root, repository_name, key):
+        handoff = verify_publication_handoff(root, repository_name, key, loader=handoff_loader)
+        record = lifecycle_record(root, repository_name, key, handoff)
+        if record['phase'] not in ('pr-created', 'awaiting-human-merge'):
+            raise LifecycleConflict('Lifecycle PR has not been created')
+        implementation = record['accepted']['implementation']
+        branch = record['accepted']['run']['branch']
+        accepted = record['accepted']['pr']
+        read_value = issue_credential(credential_factory, repository_name, 'pr-read')
+        pr = issue_api(transport, 'GET', f'/repos/{repository_name}/pulls/{accepted["number"]}', None, read_value)
+        pr = validate_lifecycle_pr(pr, run_id, branch, implementation['commit'])
+        if pr.get('state') == 'open':
+            return {'status': 'awaiting-human-merge', 'pr': {'number': pr['number'], 'url': pr['html_url'], 'state': 'OPEN'}}
+        if not pr.get('merged_at') or not isinstance(pr.get('merge_commit_sha'), str) or not re.fullmatch(r'[a-f0-9]{40}', pr['merge_commit_sha']):
+            raise LifecycleConflict('PR is closed without a verified merge commit')
+        if record['phase'] == 'pr-created':
+            advance_lifecycle_journal(record, 'awaiting-human-merge')
+        advance_lifecycle_journal(record, 'complete', {'merge': {'commit': pr['merge_commit_sha'], 'pr': pr['number']}})
+        write_lifecycle_journal(root, record)
+        return {'status': 'complete', 'mergeCommit': pr['merge_commit_sha'], 'pr': {'number': pr['number'], 'url': pr['html_url'], 'state': 'MERGED'}}
+
+
+def merge_implementation():
+    raise LifecycleError('Lifecycle merges require an explicit human decision; no delegated merge route exists')

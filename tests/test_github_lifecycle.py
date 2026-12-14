@@ -2,9 +2,11 @@ import contextlib
 import json
 import os
 import pathlib
+import subprocess
 import tempfile
 import threading
 import unittest
+from unittest import mock
 
 from tools import council_github_lifecycle as lifecycle
 
@@ -425,6 +427,230 @@ class ProjectLifecycleTests(IssueLifecycleTests):
         self.assertIn('issue-read', self.credential_operations)
         self.assertIn('issue-write', self.credential_operations)
         self.assertEqual(len(self.transport.blockers), 1)
+
+
+class FakePullTransport:
+    def __init__(self, clone):
+        self.clone = clone
+        self.pr = None
+        self.lost_once = False
+        self.calls = []
+
+    def __call__(self, method, path, payload=None, credential=None):
+        self.calls.append((method, path, payload))
+        branch = 'council/7-change-implement'
+        if path.startswith('/repos/owner/name/pulls?') and method == 'GET':
+            return [self.pr] if self.pr else []
+        if path == '/repos/owner/name/pulls' and method == 'POST':
+            head = subprocess.check_output(['git', '-C', str(self.clone), 'rev-parse', 'HEAD'], text=True).strip()
+            self.pr = {
+                'number': 1, 'html_url': 'https://github.com/owner/name/pull/1',
+                'title': payload['title'], 'body': payload['body'], 'state': 'open',
+                'head': {'ref': payload['head'], 'sha': head}, 'base': {'ref': payload['base']},
+                'merged_at': None, 'merge_commit_sha': None,
+            }
+            if self.lost_once:
+                self.lost_once = False
+                from tools import council_github_app
+                raise council_github_app.AppError('lost PR response')
+            return self.pr
+        if path == '/repos/owner/name/pulls/1' and method == 'GET':
+            return self.pr
+        if path == f'/repos/owner/name/git/ref/heads/{branch}':
+            try:
+                return {'object': {'sha': subprocess.check_output(['git', '-C', str(self.clone), 'rev-parse', 'council/7-change-implement'], text=True).strip()}}
+            except subprocess.CalledProcessError:
+                from tools import council_github_app
+                raise council_github_app.AppNotFound()
+        raise AssertionError((method, path))
+
+
+class GitLifecycleTests(LifecycleTestCase):
+    def setUp(self):
+        super().setUp()
+        self.plan = {'revision': 'a' * 64}
+        self.publication = {'status': 'complete', 'revision': 'a' * 64, 'items': {self.stable_key: dict(self.identity)}}
+        self.loader = lambda *args: (self.plan, self.publication)
+        self.credential_operations = []
+        self.run_id = 'a' * 64
+        self.clone = self.root / '.cao/worktrees/7-change-implement'
+        self.clone.mkdir(parents=True)
+        self.bare = self.root / 'remote.git'
+        subprocess.run(['git', 'init', '--bare', '-q', str(self.bare)], check=True)
+        subprocess.run(['git', '-C', str(self.clone), 'init', '-q', '-b', 'main'], check=True)
+        subprocess.run(['git', '-C', str(self.clone), 'config', 'user.name', 'Test'], check=True)
+        subprocess.run(['git', '-C', str(self.clone), 'config', 'user.email', 'test@example.invalid'], check=True)
+        (self.clone / 'feature.txt').write_text('base\n')
+        subprocess.run(['git', '-C', str(self.clone), 'add', 'feature.txt'], check=True)
+        subprocess.run(['git', '-C', str(self.clone), 'commit', '-q', '-m', 'Base'], check=True)
+        subprocess.run(['git', '-C', str(self.clone), 'switch', '-c', 'council/7-change-implement'], check=True)
+        subprocess.run(['git', '-C', str(self.clone), 'remote', 'add', 'origin', 'https://github.com/owner/name.git'], check=True)
+        real_run = subprocess.run
+        def runner(arguments, **kwargs):
+            arguments = [str(self.bare) if value == 'https://github.com/owner/name.git' else value for value in arguments]
+            return real_run(arguments, **kwargs)
+        self.runner = runner
+        self.push_runner = mock.patch('tools.council_github_app.subprocess.run', side_effect=runner)
+        self.push_runner.start()
+        self.addCleanup(self.push_runner.stop)
+        self.base = subprocess.check_output(['git', '-C', str(self.clone), 'rev-parse', 'HEAD'], text=True).strip()
+        self.run_record = {
+            'runId': self.run_id, 'role': 'implementer', 'worktree': str(self.clone),
+            'issue': 'owner/name#7', 'change': 'change',
+        }
+        record = self.journal()
+        lifecycle.advance_lifecycle_journal(record, 'publication-verified')
+        lifecycle.advance_lifecycle_journal(record, 'project-verified')
+        lifecycle.write_lifecycle_journal(self.root, record)
+
+    def factory(self, repository, operation, **kwargs):
+        self.credential_operations.append(operation)
+        return {'value': 'ghs_issue_test', 'repository': repository}
+
+    def link(self):
+        return lifecycle.link_implementation_run(
+            self.root, self.repository, self.stable_key, self.run_id,
+            run_loader=lambda root: [self.run_record], handoff_loader=self.loader,
+        )
+
+    def test_link_commit_and_review_gated_push(self):
+        linked = self.link()
+        self.assertEqual(linked['baseline'], self.base)
+        (self.clone / 'feature.txt').write_text('implementation\n')
+        committed = lifecycle.commit_implementation(self.root, self.repository, self.stable_key, self.run_id, 'Implement feature', handoff_loader=self.loader)
+        self.assertEqual(committed['changedPaths'], ['feature.txt'])
+        self.assertEqual(committed['phase'], 'implementation-committed')
+        with self.assertRaises(lifecycle.LifecycleConflict):
+            lifecycle.push_implementation(self.root, self.repository, self.stable_key, self.run_id, credential_factory=self.factory, handoff_loader=self.loader)
+        record = lifecycle.load_lifecycle_journal(self.root, self.repository, self.stable_key)
+        lifecycle.advance_lifecycle_journal(record, 'review-approved')
+        lifecycle.write_lifecycle_journal(self.root, record)
+        def remote(method, path, payload=None, credential=None):
+            branch = 'council/7-change-implement'
+            if path == f'/repos/owner/name/git/ref/heads/{branch}':
+                try:
+                    return {'object': {'sha': subprocess.check_output(['git', '-C', str(self.bare), 'rev-parse', 'council/7-change-implement'], text=True).strip()}}
+                except subprocess.CalledProcessError:
+                    from tools import council_github_app
+                    raise council_github_app.AppNotFound()
+            raise AssertionError(path)
+        result = lifecycle.push_implementation(
+            self.root, self.repository, self.stable_key, self.run_id,
+            credential_factory=self.factory, transport=remote, handoff_loader=self.loader,
+        )
+        self.assertEqual(result['phase'], 'pushed')
+        self.assertEqual(subprocess.check_output(['git', '-C', str(self.bare), 'rev-parse', 'council/7-change-implement'], text=True).strip(), committed['commit'])
+        local_config = subprocess.run(['git', '-C', str(self.clone), 'config', '--local', '--get-regexp', '^(url|http|credential)\\.'], text=True, capture_output=True).stdout
+        self.assertEqual(local_config, '')
+
+    def test_link_rejects_unrelated_preexisting_changes_and_wrong_worktree(self):
+        (self.clone / 'unrelated.txt').write_text('preserve')
+        with self.assertRaises(lifecycle.LifecycleConflict):
+            self.link()
+        self.assertEqual((self.clone / 'unrelated.txt').read_text(), 'preserve')
+        (self.clone / 'unrelated.txt').unlink()
+        self.run_record['worktree'] = str(self.root / 'outside')
+        with self.assertRaises(lifecycle.LifecycleError):
+            self.link()
+
+    def test_commit_rejects_symlinked_content(self):
+        self.link()
+        (self.clone / 'linked.txt').symlink_to(self.root / 'outside.txt')
+        with self.assertRaises(lifecycle.LifecycleError):
+            lifecycle.commit_implementation(self.root, self.repository, self.stable_key, self.run_id, 'Implement feature', handoff_loader=self.loader)
+
+    def test_lost_push_reconciles_without_second_push(self):
+        self.link()
+        (self.clone / 'feature.txt').write_text('implementation\n')
+        lifecycle.commit_implementation(self.root, self.repository, self.stable_key, self.run_id, 'Implement feature', handoff_loader=self.loader)
+        record = lifecycle.load_lifecycle_journal(self.root, self.repository, self.stable_key)
+        lifecycle.advance_lifecycle_journal(record, 'review-approved')
+        lifecycle.write_lifecycle_journal(self.root, record)
+        branch = 'council/7-change-implement'
+        def remote(method, path, payload=None, credential=None):
+            if path == f'/repos/owner/name/git/ref/heads/{branch}':
+                try:
+                    return {'object': {'sha': subprocess.check_output(['git', '-C', str(self.bare), 'rev-parse', 'council/7-change-implement'], text=True).strip()}}
+                except subprocess.CalledProcessError:
+                    from tools import council_github_app
+                    raise council_github_app.AppNotFound()
+            raise AssertionError(path)
+        real_run = subprocess.run
+        calls = []
+        def lost_runner(arguments, **kwargs):
+            calls.append(arguments)
+            if 'push' in arguments:
+                arguments = [str(self.bare) if value == 'https://github.com/owner/name.git' else value for value in arguments]
+                self.runner(arguments, **kwargs)
+                raise OSError('lost push response')
+            return self.runner(arguments, **kwargs)
+        with mock.patch('tools.council_github_app.subprocess.run', side_effect=lost_runner):
+            result = lifecycle.push_implementation(
+                self.root, self.repository, self.stable_key, self.run_id,
+                credential_factory=self.factory, transport=remote, handoff_loader=self.loader,
+            )
+        self.assertEqual(result['phase'], 'pushed')
+        self.assertEqual(len([call for call in calls if 'push' in call]), 1)
+
+
+class ReviewLifecycleTests(GitLifecycleTests):
+    def setUp(self):
+        super().setUp()
+        self.pulls = FakePullTransport(self.clone)
+
+    def approve(self, commit, tree):
+        return lifecycle.approve_implementation_review(
+            self.root, self.repository, self.stable_key, self.run_id, {
+                'runId': 'b' * 64, 'role': 'reviewer', 'commit': commit, 'tree': tree,
+                'quality': {'status': 'passed', 'check': 'quality-gate', 'headSha': commit},
+            }, handoff_loader=self.loader,
+        )
+
+    def test_exact_review_pr_recovery_and_human_merge_status(self):
+        self.link()
+        (self.clone / 'feature.txt').write_text('implementation\n')
+        committed = lifecycle.commit_implementation(self.root, self.repository, self.stable_key, self.run_id, 'Implement feature', handoff_loader=self.loader)
+        self.approve(committed['commit'], committed['tree'])
+        self.pulls.lost_once = True
+        lifecycle.push_implementation(self.root, self.repository, self.stable_key, self.run_id, credential_factory=self.factory, transport=self.pulls, handoff_loader=self.loader)
+        result = lifecycle.create_or_reconcile_pr(self.root, self.repository, self.stable_key, self.run_id, credential_factory=self.factory, transport=self.pulls, handoff_loader=self.loader)
+        self.assertEqual(result['status'], 'awaiting-human-merge')
+        self.assertEqual(len([call for call in self.pulls.calls if call[0] == 'POST']), 1)
+        repeated = lifecycle.create_or_reconcile_pr(self.root, self.repository, self.stable_key, self.run_id, credential_factory=self.factory, transport=self.pulls, handoff_loader=self.loader)
+        self.assertEqual(repeated['pr']['number'], 1)
+        with self.assertRaises(lifecycle.LifecycleError):
+            lifecycle.merge_implementation()
+        self.pulls.pr.update({'state': 'closed', 'merged_at': '2026-12-14T00:00:00Z', 'merge_commit_sha': 'b' * 40})
+        completed = lifecycle.pr_status(self.root, self.repository, self.stable_key, self.run_id, credential_factory=self.factory, transport=self.pulls, handoff_loader=self.loader)
+        self.assertEqual(completed['status'], 'complete')
+        self.assertEqual(completed['mergeCommit'], 'b' * 40)
+
+    def test_review_fix_invalidates_previous_approval(self):
+        self.link()
+        (self.clone / 'feature.txt').write_text('first\n')
+        first = lifecycle.commit_implementation(self.root, self.repository, self.stable_key, self.run_id, 'First implementation', handoff_loader=self.loader)
+        self.approve(first['commit'], first['tree'])
+        (self.clone / 'feature.txt').write_text('second\n')
+        second = lifecycle.commit_implementation(self.root, self.repository, self.stable_key, self.run_id, 'Review fix', handoff_loader=self.loader)
+        with self.assertRaises(lifecycle.LifecycleConflict):
+            self.approve(first['commit'], first['tree'])
+        self.approve(second['commit'], second['tree'])
+
+    def test_closed_unmerged_pr_conflicts(self):
+        self.link()
+        (self.clone / 'feature.txt').write_text('implementation\n')
+        committed = lifecycle.commit_implementation(self.root, self.repository, self.stable_key, self.run_id, 'Implement feature', handoff_loader=self.loader)
+        self.approve(committed['commit'], committed['tree'])
+        self.pulls.pr = {
+            'number': 1, 'html_url': 'https://github.com/owner/name/pull/1',
+            'title': 'AI Council implementation [run:' + 'a' * 64 + ']',
+            'body': 'Implementation evidence', 'state': 'closed',
+            'head': {'ref': 'council/7-change-implement', 'sha': committed['commit']},
+            'base': {'ref': 'main'}, 'merged_at': None, 'merge_commit_sha': None,
+        }
+        lifecycle.push_implementation(self.root, self.repository, self.stable_key, self.run_id, credential_factory=self.factory, transport=self.pulls, handoff_loader=self.loader)
+        with self.assertRaises(lifecycle.LifecycleConflict):
+            lifecycle.create_or_reconcile_pr(self.root, self.repository, self.stable_key, self.run_id, credential_factory=self.factory, transport=self.pulls, handoff_loader=self.loader)
 
 
 if __name__ == '__main__':
