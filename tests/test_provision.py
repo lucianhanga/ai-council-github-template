@@ -353,6 +353,91 @@ class HostContractTests(unittest.TestCase):
         self.assertEqual(host.find_pull_request(self.request, identity)['number'], 7)
         self.assertTrue(any(arguments[:3] == ['gh', 'pr', 'list'] for arguments in calls))
 
+    def test_repository_creation_waits_for_generated_main(self):
+        identity = self.identity()
+        repository = {
+            'node_id': 'repository-node', 'full_name': self.request['repository'],
+            'default_branch': 'main', 'description': provision.resource_markers(identity)['repositoryDescription'],
+        }
+        head_reads = []
+        creates = []
+        def runner(arguments, input_data, timeout, environment):
+            if arguments[:3] == ['gh', 'repo', 'create']:
+                creates.append(arguments)
+                return subprocess.CompletedProcess(arguments, 0, stdout='', stderr='')
+            route = arguments[-1]
+            if route == 'repos/alice/demo-app':
+                return subprocess.CompletedProcess(arguments, 0, stdout=json.dumps(repository), stderr='')
+            if route.endswith('/git/ref/heads/main'):
+                head_reads.append(route)
+                if len(head_reads) == 1:
+                    return subprocess.CompletedProcess(arguments, 1, stdout='', stderr='HTTP 409: Git Repository is empty.')
+                return subprocess.CompletedProcess(arguments, 0, stdout=json.dumps({'object': {'sha': 'a' * 40}}), stderr='')
+            if route == 'repos/alice/demo-app/git/commits/' + 'a' * 40:
+                return subprocess.CompletedProcess(arguments, 0, stdout=json.dumps({'tree': {'sha': 'e' * 40}}), stderr='')
+            self.fail(f'Unexpected command: {arguments}')
+        host = provision.GitHubHost(runner=runner)
+        with mock.patch('time.sleep') as sleep:
+            result = host.create_repository(self.request, identity)
+        self.assertEqual(result['head'], 'a' * 40)
+        self.assertEqual(result['tree'], 'e' * 40)
+        self.assertEqual(len(head_reads), 2)
+        self.assertEqual(len(creates), 1)
+        sleep.assert_called_once_with(1)
+
+    def test_repository_readiness_retries_only_bounded_http_409(self):
+        identity = self.identity()
+        repository = {
+            'node_id': 'repository-node', 'full_name': self.request['repository'],
+            'default_branch': 'main', 'description': provision.resource_markers(identity)['repositoryDescription'],
+        }
+        def exercise(diagnostic):
+            creates = []
+            head_reads = []
+            def runner(arguments, input_data, timeout, environment):
+                if arguments[:3] == ['gh', 'repo', 'create']:
+                    creates.append(arguments)
+                    return subprocess.CompletedProcess(arguments, 0, stdout='', stderr='')
+                route = arguments[-1]
+                if route == 'repos/alice/demo-app':
+                    return subprocess.CompletedProcess(arguments, 0, stdout=json.dumps(repository), stderr='')
+                if route.endswith('/git/ref/heads/main'):
+                    head_reads.append(route)
+                    return subprocess.CompletedProcess(arguments, 1, stdout='', stderr=diagnostic)
+                self.fail(f'Unexpected command: {arguments}')
+            host = provision.GitHubHost(runner=runner)
+            with mock.patch('time.sleep') as sleep:
+                with self.assertRaises(provision.ProvisionError) as caught:
+                    host.create_repository(self.request, identity)
+            return caught.exception, creates, head_reads, sleep
+        error, creates, reads, sleep = exercise('HTTP 409: Git Repository is empty.')
+        self.assertIsInstance(error, provision.ProvisionUncertain)
+        self.assertEqual((len(creates), len(reads)), (1, 10))
+        self.assertEqual(sleep.call_args_list, [mock.call(1)] * 9)
+        for diagnostic in ('HTTP 403: policy 409 denied', 'HTTP 404: Not Found'):
+            with self.subTest(diagnostic=diagnostic):
+                error, creates, reads, sleep = exercise(diagnostic)
+                self.assertEqual((len(creates), len(reads)), (1, 1))
+                sleep.assert_not_called()
+                if diagnostic.startswith('HTTP 403'):
+                    self.assertNotIsInstance(error, provision.ProvisionUncertain)
+                else:
+                    self.assertIsInstance(error, provision.ProvisionUncertain)
+
+    def test_repository_metadata_404_is_not_polled(self):
+        calls = []
+        def runner(arguments, input_data, timeout, environment):
+            calls.append(arguments)
+            if arguments[:3] == ['gh', 'repo', 'create']:
+                return subprocess.CompletedProcess(arguments, 0, stdout='', stderr='')
+            return subprocess.CompletedProcess(arguments, 1, stdout='', stderr='HTTP 404: Not Found')
+        host = provision.GitHubHost(runner=runner)
+        with mock.patch('time.sleep') as sleep:
+            with self.assertRaises(provision.ProvisionUncertain):
+                host.create_repository(self.request, self.identity())
+        self.assertEqual(len(calls), 2)
+        sleep.assert_not_called()
+
     def test_project_lookup_uses_owner_login_and_rejects_ambiguity(self):
         identity = self.identity()
         host = provision.GitHubHost()
