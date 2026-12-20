@@ -12,6 +12,7 @@ import secrets
 import stat
 import subprocess
 import sys
+import time
 import urllib.parse
 
 
@@ -45,6 +46,10 @@ class ProvisionRateLimited(ProvisionError):
 
 
 class ProvisionNotFound(ProvisionError):
+    pass
+
+
+class ProvisionNotReady(ProvisionError):
     pass
 
 
@@ -412,6 +417,8 @@ class GitHubHost:
             diagnostic = stdout + stderr
             if '429' in diagnostic or 'Retry-After' in diagnostic or 'rate limit' in diagnostic.lower():
                 raise ProvisionRateLimited('GitHub rate limit requires later reconciliation')
+            if re.search(r'\bHTTP\s+409\b', diagnostic, re.IGNORECASE):
+                raise ProvisionNotReady('GitHub repository generation is not ready')
             if '404' in diagnostic:
                 raise ProvisionNotFound('GitHub resource was not found')
             raise ProvisionError('GitHub operation failed')
@@ -493,10 +500,22 @@ class GitHubHost:
         markers = resource_markers(identity)
         arguments = ['gh', 'repo', 'create', request['repository'], f"--{request['visibility']}", '--template', request['template'], '--description', markers['repositoryDescription']]
         self.run(arguments)
-        repository = self.repository_view(request['repository'])
-        if not repository or repository.get('description') != markers['repositoryDescription']:
+        for attempt in range(10):
+            try:
+                repository = self.repository_view(request['repository'])
+            except ProvisionNotFound as error:
+                raise ProvisionUncertain('Created repository requires exact reconciliation') from error
+            except ProvisionNotReady:
+                if attempt < 9:
+                    time.sleep(1)
+                continue
+            if repository is None:
+                raise ProvisionUncertain('Created repository requires exact reconciliation')
+            if (repository.get('description') == markers['repositoryDescription']
+                    and HEX40.fullmatch(repository.get('head', '')) and HEX40.fullmatch(repository.get('tree', ''))):
+                return repository
             raise ProvisionUncertain('Created repository requires exact reconciliation')
-        return repository
+        raise ProvisionUncertain('Created repository requires exact reconciliation')
 
     def protect_repository(self, repository, identity, template):
         branch = repository.get('default_branch')
