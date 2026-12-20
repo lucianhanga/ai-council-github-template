@@ -22,7 +22,7 @@ Publication SHALL require either the CLI `--apply` or a protected server-side da
 
 ### Requirement: Separate host credentials
 
-Remote reconciliation and mutation SHALL use separately issued credentials scoped to their respective operations. Existing PAT flows SHALL retain distinct owner-only, non-symlink read/write files; App flows SHALL obtain distinct in-memory operation credentials from the verified broker. No credential SHALL reach the browser, journal, logs, or output.
+Remote reconciliation and mutation SHALL use separately issued operation credentials. Existing PAT flows SHALL retain distinct owner-only 0600 files; App flows SHALL obtain distinct in-memory broker credentials. Project insertion MAY use a classic PAT with exactly `project` scope when App installation and user-token authority is insufficient. No credential SHALL reach the browser, journal, logs, or output.
 
 #### Scenario: Read credential reused for write
 
@@ -34,9 +34,14 @@ Remote reconciliation and mutation SHALL use separately issued credentials scope
 - **WHEN** an identified human applies the exact approved plan revision for an App-enabled repository
 - **THEN** the publisher obtains separate current credentials for its fixed read and mutation operation families, with exact repository and minimum permission scope
 
+#### Scenario: Project-specific publisher credential
+
+- **WHEN** approved publication inserts an issue into a user-owned Project that installation credentials cannot access
+- **THEN** the publisher uses a current host-held credential with exactly `project` scope for that insertion while repository reconciliation and issue mutations retain their separate operation credentials
+
 #### Scenario: Broker credential cannot be issued
 
-- **WHEN** either operation credential is unavailable, expired, over-scoped, or bound to another repository
+- **WHEN** either operation credential is unavailable, expired, over-scoped, or bound to another repository or Project
 - **THEN** publication stops before using that operation and retains the approved plan and previous journal without exposing either credential
 
 ### Requirement: Stable-key reconciliation
