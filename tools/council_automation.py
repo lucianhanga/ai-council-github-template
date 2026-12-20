@@ -22,7 +22,7 @@ from tools.council_github import read_runtime_json
 from tools.council_planning import load_plan
 from tools.council_publish import MAX_BODY as MAX_PUBLICATION_BYTES, publication_path, validate_journal
 from tools.council_runs import (
-    CHANGE, ISSUE, http_terminal_transport, link_run, load_records,
+    CHANGE, ISSUE, TERMINAL_ID, http_terminal_transport, link_run, load_records,
     read_cao_token, read_current_terminal, read_record, validate_record,
 )
 from tools.council_workflow import safe_path
@@ -126,6 +126,14 @@ def git_output(root, *args):
     return result.stdout.strip()
 
 
+def repair_worktree(root, worktree):
+    marker = pathlib.Path(worktree) / '.git'
+    if marker.is_symlink():
+        raise AutomationError('Task worktree Git marker must not be a symlink')
+    if marker.is_file():
+        git_output(root, 'worktree', 'repair', str(worktree))
+
+
 @contextlib.contextmanager
 def automation_lock(root):
     path = safe_path(root, '.ai/council/runtime/automation.lock')
@@ -206,6 +214,7 @@ def prepare_worktree(root, selected, role):
             if not implementer:
                 raise AutomationError('Review requires an exact implementation run')
             implementation_path = pathlib.Path(implementer[0]['worktree'])
+            repair_worktree(root, implementation_path)
             if git_output(implementation_path, 'status', '--porcelain'):
                 raise AutomationError('Implementation worktree has uncommitted changes; commit them before review')
             base_revision = git_output(implementation_path, 'rev-parse', 'HEAD')
@@ -214,6 +223,7 @@ def prepare_worktree(root, selected, role):
         if path.exists():
             if path.is_symlink() or not path.is_dir():
                 raise AutomationError('Task worktree must be a regular confined directory')
+            repair_worktree(root, path)
             if git_output(path, 'branch', '--show-current') != branch:
                 raise AutomationError('Existing worktree is on a different branch')
             if role == 'reviewer' and git_output(path, 'rev-parse', 'HEAD') != base_revision:
@@ -299,16 +309,29 @@ def read_session_terminals(session):
     if not isinstance(session, str) or not re.fullmatch(r'[a-z0-9-]{1,128}', session):
         raise AutomationError('CAO session identity is invalid')
     payload = cao_request('GET', f'/sessions/{urllib.parse.quote(session, safe="")}/terminals')
+    if payload == [] and not session.startswith('cao-'):
+        payload = cao_request('GET', f'/sessions/cao-{urllib.parse.quote(session, safe="")}/terminals')
     if not isinstance(payload, list) or len(payload) > 200:
         raise AutomationError('CAO terminal list is invalid')
     return payload
 
 
-def record_matching_terminal(root, prepared, session, terminal_lister, terminal_reader):
+def read_terminal_working_directory(terminal_id):
+    if not isinstance(terminal_id, str) or not TERMINAL_ID.fullmatch(terminal_id):
+        raise AutomationError('CAO terminal identity is invalid')
+    payload = cao_request('GET', f'/terminals/{urllib.parse.quote(terminal_id, safe="")}/working-directory')
+    if not isinstance(payload, dict) or not isinstance(payload.get('working_directory'), str):
+        raise AutomationError('CAO working directory response is invalid')
+    return payload['working_directory']
+
+
+def record_matching_terminal(root, prepared, session, terminal_lister, terminal_reader, working_directory_reader=None):
     terminals = terminal_lister(session)
     if not isinstance(terminals, list) or len(terminals) > 200:
         raise AutomationError('CAO terminal list is invalid')
     provider = 'kimi_cli' if prepared['role'] == 'implementer' else 'codex'
+    session_names = {session, session if session.startswith('cao-') else f'cao-{session}'}
+    working_directory_reader = working_directory_reader or read_terminal_working_directory
     matches = []
     for entry in terminals:
         if not isinstance(entry, dict) or not isinstance(entry.get('id'), str):
@@ -318,7 +341,10 @@ def record_matching_terminal(root, prepared, session, terminal_lister, terminal_
             raise AutomationError('CAO returned a different terminal identity')
         current_session = current.get('sessionName') or current.get('session_name')
         current_worktree = current.get('worktree') or current.get('working_directory')
-        if current_session == session and current.get('provider') == provider and current_worktree == prepared['worktree']:
+        if current_worktree is None:
+            current_worktree = working_directory_reader(current['id'])
+        current = dict(current, working_directory=current_worktree)
+        if current_session in session_names and current.get('provider') == provider and current_worktree == prepared['worktree']:
             matches.append(current)
     if len(matches) != 1:
         raise AutomationError('Exactly one matching CAO terminal is required')
@@ -353,6 +379,7 @@ def _launch_internal_unlocked(root, prepared, runner=None, terminal_lister=None,
     if any(prepared.get(field) != current[field] for field in ('issue', 'key', 'change', 'revision')):
         raise AutomationError('Selected issue or approved revision changed; prepare again')
     expected_branch = f"council/{number}-{current['change']}-{'implement' if role == 'implementer' else 'review'}"
+    repair_worktree(root, expected_worktree)
     if prepared.get('branch') != expected_branch or git_output(expected_worktree, 'branch', '--show-current') != expected_branch:
         raise AutomationError('Launch branch identity is invalid')
     if git_output(expected_worktree, 'status', '--porcelain'):
@@ -362,6 +389,7 @@ def _launch_internal_unlocked(root, prepared, runner=None, terminal_lister=None,
         if not implementer:
             raise AutomationError('Review requires an exact implementation run')
         implementation_path = pathlib.Path(implementer[0]['worktree'])
+        repair_worktree(root, implementation_path)
         if git_output(implementation_path, 'status', '--porcelain'):
             raise AutomationError('Implementation worktree has uncommitted changes; commit them before review')
         implementation_revision = git_output(implementation_path, 'rev-parse', 'HEAD')
@@ -377,7 +405,7 @@ def _launch_internal_unlocked(root, prepared, runner=None, terminal_lister=None,
         f"Work only in the current task worktree. Follow the project specifications and tests. "
         f"Do not merge or change protected main. Issue title: {str(prepared.get('title', ''))[:200]}"
     )
-    profile = 'kimi' if role == 'implementer' else 'codex'
+    profile = 'developer' if role == 'implementer' else 'reviewer'
     provider = 'kimi_cli' if role == 'implementer' else 'codex'
     arguments = [
         'cao', 'launch', '--agents', profile, '--provider', provider,

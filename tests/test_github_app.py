@@ -36,6 +36,25 @@ class AppCommandTests(unittest.TestCase):
         self.assertNotIn('token', output.getvalue().lower())
         self.assertNotIn('private-key', output.getvalue().lower())
 
+    def test_project_pat_commands_validate_and_hide_token(self):
+        config = {'repository': 'owner/name', 'project': {'ownerType': 'user', 'owner': 'owner', 'number': 7, 'id': 'P_1'}}
+        with mock.patch('tools.council_delivery.load_delivery_config', return_value=config), \
+                mock.patch('tools.council_project_credentials.preview', return_value={'action': 'project-pat-preview', 'role': 'project-read'}):
+            result = app.main(['project-pat-preview', '--repository', 'owner/name', '--path', '/tmp/clone', '--role', 'project-read'])
+        self.assertEqual(result, 0)
+        output = io.StringIO()
+        with mock.patch('tools.council_delivery.load_delivery_config', return_value=config), \
+                mock.patch('tools.council_project_credentials.accept', return_value={'action': 'project-pat-accepted', 'role': 'project-write'}) as accept, \
+                mock.patch('tools.council_github_app.getpass.getpass', return_value='secret-classic-token'), contextlib.redirect_stdout(output):
+            result = app.main(['project-pat-accept', '--repository', 'owner/name', '--path', '/tmp/clone', '--role', 'project-write', '--expires-at', '2027-01-01T00:00:00Z', '--apply'])
+        self.assertEqual(result, 0)
+        accept.assert_called_once_with('project-write', 'secret-classic-token', '2027-01-01T00:00:00Z', config)
+        self.assertNotIn('secret-classic-token', output.getvalue())
+        with mock.patch.object(app, 'dispatch') as dispatch:
+            with self.assertRaises(argparse.ArgumentError):
+                app.parse_command(['project-pat-accept', '--repository', 'owner/name', '--path', '/tmp/clone', '--role', 'project-write', '--expires-at', '2027-01-01T00:00:00Z'])
+            dispatch.assert_not_called()
+
     def test_invalid_or_unconfirmed_commands_fail_before_dispatch(self):
         for arguments in (
             ['preview', '--repository', 'owner/name', '--unknown'],
@@ -487,6 +506,8 @@ class TokenBrokerTests(unittest.TestCase):
 
     def test_closed_operation_maps_and_token_scope_are_exact(self):
         expected = {
+            'issue-read': {'metadata': 'read', 'contents': 'read', 'issues': 'read'},
+            'issue-write': {'metadata': 'read', 'contents': 'read', 'issues': 'write'},
             'delivery-read': {'metadata': 'read', 'contents': 'read', 'organization_projects': 'read'},
             'publication-read': {'metadata': 'read', 'contents': 'read', 'issues': 'read', 'organization_projects': 'read'},
             'publication-write': {'metadata': 'read', 'contents': 'read', 'issues': 'write', 'organization_projects': 'write'},
@@ -509,6 +530,21 @@ class TokenBrokerTests(unittest.TestCase):
             with self.assertRaises(app.AppError):
                 app.issue_credential('owner/other', 'delivery-read', self.keys, self.journals, now=1765600000)
             external.assert_not_called()
+
+    def test_publication_repository_only_excludes_project_grants(self):
+        app.issue_credential(
+            'owner/name', 'publication-write', self.keys, self.journals, self.transport,
+            now=1765600000, repository_only=True,
+        )
+        self.assertEqual(self.token_requests[-1], {
+            'repository_ids': [4242],
+            'permissions': {'metadata': 'read', 'contents': 'read', 'issues': 'write'},
+        })
+        with self.assertRaises(app.AppError):
+            app.issue_credential(
+                'owner/name', 'issue-write', self.keys, self.journals, self.transport,
+                now=1765600000, repository_only=True,
+            )
 
     def test_invalid_token_expiry_scope_and_revocation_fail_without_retry(self):
         variants = (
@@ -765,6 +801,8 @@ class ActivationTests(unittest.TestCase):
         subprocess.run(['git', '-C', str(self.clone), 'push', '-q', '-u', str(self.bare), 'main'], check=True)
         real_run = subprocess.run
         def push_runner(arguments, **kwargs):
+            if 'push' in arguments:
+                self.assertTrue(pathlib.Path(kwargs['env']['GH_CONFIG_DIR']).is_dir())
             arguments = [str(self.bare) if value == self.remote else value for value in arguments]
             return real_run(arguments, **kwargs)
         self.push_runner = push_runner
@@ -777,6 +815,8 @@ class ActivationTests(unittest.TestCase):
         self.lost_pr = False
 
     def transport(self, method, path, payload=None, credential=None):
+        if credential is not None:
+            self.assertIsInstance(credential, str)
         if path == '/app/installations/777' and method == 'GET':
             return {
                 'id': 777, 'app_id': 12345, 'repository_selection': 'selected',
@@ -800,7 +840,7 @@ class ActivationTests(unittest.TestCase):
         branch = app.activation_markers(self.journals, self.identity)['branch']
         if path == f'/repos/owner/name/git/ref/heads/{branch}':
             try:
-                head = subprocess.check_output(['git', '-C', str(self.clone), 'rev-parse', branch], text=True).strip()
+                head = subprocess.check_output(['git', '--git-dir', str(self.bare), 'rev-parse', f'refs/heads/{branch}'], text=True, stderr=subprocess.DEVNULL).strip()
                 return {'object': {'sha': head}}
             except subprocess.CalledProcessError:
                 raise app.AppNotFound()
@@ -819,7 +859,33 @@ class ActivationTests(unittest.TestCase):
             return [self.pr] if self.pr else []
         if path == '/repos/owner/name/pulls/1' and method == 'GET':
             return self.pr
+        if path == '/graphql' and method == 'POST':
+            self.assertEqual(payload['variables'], {'owner': 'owner', 'name': 'name', 'number': 1})
+            return {'data': {'repository': {'pullRequest': {
+                'state': 'MERGED', 'mergedAt': self.pr['merged_at'],
+                'mergeCommit': {'oid': 'c' * 40}, 'headRefOid': self.pr['head']['sha'], 'baseRefName': 'main',
+            }}}}
         raise AssertionError((method, path))
+
+    def test_activation_uses_project_pat_prechecks_when_available(self):
+        operations = []
+        def tracking(method, path, payload=None, credential=None):
+            if path == '/app/installations/777/access_tokens':
+                operations.append(next((name for name, permissions in app.OPERATION_PERMISSIONS.items() if permissions == payload['permissions']), 'installation-verify'))
+            return self.transport(method, path, payload, credential)
+        with mock.patch('tools.council_project_credentials.available', return_value=True), \
+                mock.patch('tools.council_project_credentials.load', side_effect=[
+                    {'value': 'project-read-token'}, {'value': 'project-write-token'},
+                ]) as project_load, mock.patch('tools.council_github.check', return_value=[]) as check:
+            result = app.activate_app('owner/name', self.clone, self.keys, self.journals, tracking, now=self.now)
+        self.assertEqual(result['status'], 'awaiting-human-merge')
+        self.assertEqual(project_load.call_count, 2)
+        check.assert_called_once()
+        self.assertNotIn('delivery-read', operations)
+        self.assertNotIn('publication-read', operations)
+        self.assertNotIn('publication-write', operations)
+        self.assertIn('issue-read', operations)
+        self.assertIn('issue-write', operations)
 
     def test_activation_creates_one_pr_recovers_and_requires_verified_merge(self):
         self.lost_pr = True
@@ -845,6 +911,13 @@ class ActivationTests(unittest.TestCase):
         completed = app.activation_status('owner/name', self.keys, self.journals, self.transport)
         self.assertEqual(completed['status'], 'complete')
         self.assertEqual(completed['mergeCommit'], 'b' * 40)
+
+    def test_activation_status_reconciles_missing_rest_merge_commit(self):
+        app.activate_app('owner/name', self.clone, self.keys, self.journals, self.transport, now=self.now)
+        self.pr.update({'state': 'closed', 'merged_at': '2025-12-13T00:00:00Z', 'merge_commit_sha': None})
+        completed = app.activation_status('owner/name', self.keys, self.journals, self.transport)
+        self.assertEqual(completed['status'], 'complete')
+        self.assertEqual(completed['mergeCommit'], 'c' * 40)
 
     def test_activation_preserves_and_refuses_dirty_clone(self):
         (self.clone / 'unrelated.txt').write_text('preserve')

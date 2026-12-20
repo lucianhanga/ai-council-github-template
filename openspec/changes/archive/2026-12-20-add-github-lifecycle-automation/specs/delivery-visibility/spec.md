@@ -21,10 +21,10 @@ The collector SHALL use fixed GraphQL query documents over HTTPS to `api.github.
 - **WHEN** an App-enabled repository performs an explicit host snapshot collection
 - **THEN** the collector uses a current broker-verified credential narrowed to the configured repository and read-only operation, without PAT scope-header assumptions or credential persistence
 
-#### Scenario: Interactive user Project read credential
+#### Scenario: Classic user Project read credential
 
-- **WHEN** a configured user-owned Project requires a fresh interactive authorization because an installation token lacks the required grant
-- **THEN** the collector uses the exact Project-read credential for the current bounded collection and persists neither the credential nor a refresh token
+- **WHEN** a configured user-owned Project requires a classic PAT because installation and App user tokens lack the required grant
+- **THEN** the collector uses a current host-held credential with exactly `read:project` scope for the bounded collection and never uses it for repository operations
 
 #### Scenario: Broker credential is invalid
 

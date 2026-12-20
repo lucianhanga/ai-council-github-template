@@ -157,7 +157,9 @@ def execute_query(document, variables, token, transport):
     scopes = {scope.strip() for scope in headers.get('x-oauth-scopes', '').split(',') if scope.strip()}
     if result.status == 401:
         raise GitHubReadError('auth-error', 'GitHub credential was rejected')
-    if source != 'github-app' and ('read:project' not in scopes or 'project' in scopes):
+    if source == 'project-pat' and scopes != {'read:project'}:
+        raise GitHubReadError('auth-error', 'Project credential must provide exactly read:project scope')
+    if source != 'github-app' and source != 'project-pat' and ('read:project' not in scopes or 'project' in scopes):
         raise GitHubReadError('auth-error', 'GitHub token must provide read:project without project-write scope')
     if len(result.body) > MAX_RESPONSE_BYTES:
         raise GitHubReadError('error', 'GitHub response exceeds the 1 MiB limit')
@@ -219,6 +221,12 @@ def iterations_from_fields(fields):
 
 
 def operation_credential(config):
+    from tools import council_project_credentials
+    if (config.get('project') or {}).get('ownerType') == 'user' and council_project_credentials.available('project-read'):
+        try:
+            return council_project_credentials.load('project-read', config)
+        except council_project_credentials.ProjectCredentialError as error:
+            raise GitHubReadError('auth-error', 'Project credential is unavailable or invalid') from error
     if config.get('authStatus') != 'app-ready':
         return {'value': read_token(), 'source': 'pat'}
     try:

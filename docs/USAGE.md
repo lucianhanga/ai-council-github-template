@@ -65,6 +65,20 @@ Rotation verifies a replacement key before activating it; revoking the old App k
 
 For a user-account installation, GitHub can omit `organization_projects` from both the installation and installation-token responses even when the App registration requests it. The broker verifies the exact repository-permission ceiling for that account type, but delivery, publication, and activation still fail closed when their required Projects grant is absent. A user-owned Project is therefore not activated through an installation token unless GitHub returns the required grant; choose a separately verified account/Project authentication combination rather than treating the App settings checkbox as sufficient evidence.
 
+### M3 lifecycle foundation
+
+`tools/council_github_lifecycle.py` provides fixed operation validation, publication-journal handoff, repository/item locks, and bounded secret-free lifecycle journals. Its ordered states are `planned` → `publication-verified` → `project-verified` → `run-linked` → `implementation-committed` → `review-approved` → `pushed` → `pr-created` → `awaiting-human-merge` → `complete`. Uncertain, failed, and conflict states require explicit reconciliation; no merge operation is exposed.
+
+`execute_issue_operation` supports subsequent issue close/reopen, comments, labels, and milestone changes after exact publication verification. It uses separate repository-only `issue-read` and `issue-write` credentials, checks exact issue identity and human edits before mutation, and reconciles lost responses without duplicating issues or comments.
+
+The authorized GitHub App user-token spike verified the expected user and eight-hour expiry but returned `FORBIDDEN` for the disposable user-owned Project, so that interactive App path is unsupported. The operator explicitly selected option 2: separate classic PATs for user-owned Project operations with exactly `read:project` or `project` scope and no `repo` scope. These credentials never authorize repository operations and are not exact-Project narrowing.
+
+Use `./ai-council github-app project-pat-preview --repository OWNER/NAME --path /absolute/clone --role project-read|project-write` to preview creation. `project-pat-accept` takes the same options plus `--expires-at` and `--apply`, reads the classic PAT through a hidden prompt, verifies exact OAuth scope and Project identity, and stores separate 0600 read/write files. `project-pat-revoke` removes only local files; remote revocation remains an explicit GitHub action. Expiration defaults to 30 days and is capped at 90 days; GitHub does not expose that expiration through its API, so it is operator-recorded rather than API-verified.
+
+`execute_project_operation` supports idempotent Project membership, status/iteration/priority/estimate fields, and native dependencies with exact item and option identity. Activation uses these Project-PAT prechecks when present while PR operations continue through the App. Project-only collection cannot read private-repository content; do not broaden the PAT with `repo` scope to work around that boundary.
+
+`link_implementation_run` records a clean implementer baseline and exact branch. `commit_implementation` records changed paths and commit/tree hashes and rejects unrelated pre-existing or symlinked content. `push_implementation` requires exact independent review and pushes only the derived task branch with command-scoped credentials, no persistent helper, and no protected-main or force-push. Review fixes replace the accepted implementation and require fresh approval. `create_or_reconcile_pr` recovers a single exact PR without duplicates, `pr_status` verifies the exact merge commit, and `merge_implementation` always refuses delegated merge.
+
 The login command opens a container shell. Authenticate with the tools you use:
 
 ```text

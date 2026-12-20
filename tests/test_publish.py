@@ -12,6 +12,7 @@ import unittest
 from unittest import mock
 
 from tools import council_github_app
+from tools import council_github_lifecycle
 
 
 class FakeGitHub:
@@ -29,6 +30,7 @@ class FakeGitHub:
         self.null_project_content = False
         self.lost_relationship = False
         self.graphql_writes = 0
+        self.credentials = []
         self.wrong_assignment = False
         self.wrong_milestone = False
         self.lost_milestone = False
@@ -59,6 +61,7 @@ class FakeGitHub:
         return items[(page - 1) * 100:page * 100]
 
     def __call__(self, method, path, payload, token):
+        self.credentials.append(token)
         self.calls.append((method, path, 'write' if token == 'write-token' else 'read'))
         if method == 'GET' and path.startswith('/repos/owner/name/milestones?'):
             return 200, self.page(self.milestones, path)
@@ -146,6 +149,9 @@ class PublicationTests(unittest.TestCase):
         self.publisher = importlib.import_module('tools.council_publish')
         self.planning = importlib.import_module('tools.council_planning')
         self.fake = FakeGitHub()
+        self.project_credentials = mock.patch('tools.council_project_credentials.available', return_value=False)
+        self.project_credentials.start()
+        self.addCleanup(self.project_credentials.stop)
 
     def approved_plan(self):
         plan = load = self.planning.load_plan(self.root)
@@ -376,6 +382,45 @@ class PublicationTests(unittest.TestCase):
             mock.call('owner/name', 'publication-read', expected_app='12345', expected_installation=777),
             mock.call('owner/name', 'publication-write', expected_app='12345', expected_installation=777),
         ])
+
+    def test_project_pat_insertion_uses_separate_project_credentials(self):
+        plan = self.approved_plan()
+        self.write_app_config('app-ready')
+        with mock.patch('tools.council_publish.council_github_app.issue_credential', side_effect=[
+            {'value': 'read-token'}, {'value': 'write-token'},
+        ]) as issue, mock.patch('tools.council_project_credentials.available', return_value=True), \
+                mock.patch('tools.council_project_credentials.load', side_effect=[
+                    {'value': 'project-read-token', 'source': 'project-pat'},
+                    {'value': 'project-write-token', 'source': 'project-pat'},
+                ]) as project_load:
+            result = self.publish(plan['revision'], project_id='PVT_test', read_token=None, write_token=None)
+        self.assertEqual(result['status'], 'complete')
+        self.assertEqual(issue.call_args_list, [
+            mock.call('owner/name', 'publication-read', expected_app='12345', expected_installation=777, repository_only=True),
+            mock.call('owner/name', 'publication-write', expected_app='12345', expected_installation=777, repository_only=True),
+        ])
+        self.assertEqual(project_load.call_count, 2)
+        graphql_tokens = [token for method, path, token in zip(
+            [call[0] for call in self.fake.calls], [call[1] for call in self.fake.calls], self.fake.credentials,
+        ) if path == '/graphql']
+        self.assertIn('project-read-token', graphql_tokens)
+        self.assertIn('project-write-token', graphql_tokens)
+        self.assertNotIn('project-write-token', [call[2] for call in self.fake.calls if call[1] != '/graphql'])
+
+    def test_active_lifecycle_blocks_later_publication_revision(self):
+        plan = self.approved_plan()
+        handoff = {
+            'repository': 'owner/name', 'stableKey': 'feature-one', 'publicationRevision': plan['revision'],
+            'issue': {
+                'number': 1, 'id': 1001, 'nodeId': 'I_1', 'url': 'https://github.com/owner/name/issues/1',
+                'contentHash': 'b' * 64, 'milestoneNumber': None,
+            }, 'publicationStatus': 'complete',
+        }
+        record = council_github_lifecycle.new_lifecycle_journal(handoff)
+        council_github_lifecycle.write_lifecycle_journal(self.root, record)
+        with self.assertRaises(council_github_lifecycle.LifecycleConflict):
+            self.publish(plan['revision'])
+        self.assertEqual(self.fake.calls, [])
 
     def test_app_write_credential_failure_prevents_remote_mutation(self):
         plan = self.approved_plan()

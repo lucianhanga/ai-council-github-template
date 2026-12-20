@@ -20,6 +20,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -43,6 +44,8 @@ APP_PERMISSIONS = {
 }
 PAT_READ_PERMISSIONS = {'metadata': 'read', 'contents': 'read', 'issues': 'read', 'organization_projects': 'read'}
 OPERATION_PERMISSIONS = {
+    'issue-read': {'metadata': 'read', 'contents': 'read', 'issues': 'read'},
+    'issue-write': {'metadata': 'read', 'contents': 'read', 'issues': 'write'},
     'delivery-read': {'metadata': 'read', 'contents': 'read', 'organization_projects': 'read'},
     'publication-read': {'metadata': 'read', 'contents': 'read', 'issues': 'read', 'organization_projects': 'read'},
     'publication-write': {'metadata': 'read', 'contents': 'read', 'issues': 'write', 'organization_projects': 'write'},
@@ -50,7 +53,7 @@ OPERATION_PERMISSIONS = {
     'pr-write': {'metadata': 'read', 'contents': 'write', 'pull_requests': 'write', 'checks': 'read', 'actions': 'read'},
     'activation-write': {'metadata': 'read', 'contents': 'write', 'pull_requests': 'write'},
 }
-MUTATING_COMMANDS = {'register', 'adopt', 'install', 'rotate', 'revoke', 'reinstall', 'pat-accept', 'pat-revoke'}
+MUTATING_COMMANDS = {'register', 'adopt', 'install', 'rotate', 'revoke', 'reinstall', 'pat-accept', 'pat-revoke', 'project-pat-accept', 'project-pat-revoke'}
 APP_PHASES = ('validated', 'app-registered', 'installation-verified', 'activation-pr-created', 'awaiting-human-merge', 'complete')
 APP_STATUSES = {'ready', 'running', 'awaiting-human-merge', 'complete', 'failed', 'uncertain', 'conflict', 'revoked'}
 MAX_APP_JOURNAL_BYTES = 64 * 1024
@@ -91,6 +94,7 @@ def parser():
     for action in (
         'preview', 'register', 'adopt', 'install', 'doctor', 'activate', 'rotate',
         'revoke', 'reinstall', 'pat-preview', 'pat-accept', 'pat-revoke',
+        'project-pat-preview', 'project-pat-accept', 'project-pat-revoke',
     ):
         command = commands.add_parser(action, exit_on_error=False, allow_abbrev=False)
         command.add_argument('--repository', required=True, type=repository)
@@ -116,6 +120,11 @@ def parser():
         if action in ('pat-accept', 'pat-revoke'):
             command.add_argument('--role', choices=('read', 'write'), required=True)
         if action == 'pat-accept':
+            command.add_argument('--expires-at', required=True)
+        if action.startswith('project-pat-'):
+            command.add_argument('--path', required=True)
+            command.add_argument('--role', choices=('project-read', 'project-write'), required=True)
+        if action == 'project-pat-accept':
             command.add_argument('--expires-at', required=True)
     return result
 
@@ -1208,8 +1217,10 @@ def revoke_pat(role, credential_root=None, repository_name=None):
     return {'schema': 1, 'action': 'pat-revoke', 'role': role, 'status': 'removed-local', 'remoteRevocation': 'required-explicit'}
 
 
-def issue_credential(repository_name, operation, key_root=None, journal_root=None, transport=None, now=None, expected_app=None, expected_installation=None):
+def issue_credential(repository_name, operation, key_root=None, journal_root=None, transport=None, now=None, expected_app=None, expected_installation=None, repository_only=False):
     if operation not in OPERATION_PERMISSIONS:
+        raise AppError('GitHub App operation is invalid')
+    if repository_only and operation not in ('publication-read', 'publication-write'):
         raise AppError('GitHub App operation is invalid')
     key_root = key_root or default_key_root()
     journal_root = journal_root or default_journal_root()
@@ -1225,6 +1236,8 @@ def issue_credential(repository_name, operation, key_root=None, journal_root=Non
     issued = clock_seconds(now)
     verify_installation(identity, installation.get('id'), key_root, journal_root, transport, now=now)
     permissions = dict(OPERATION_PERMISSIONS[operation])
+    if repository_only:
+        permissions.pop('organization_projects')
     jwt = sign_jwt(key_root, identity['appId'], now=issued)
     credential = request_installation_token(identity, installation['id'], permissions, jwt, transport, now=now)
     credential['operation'] = operation
@@ -1348,6 +1361,23 @@ def activation_result(record, pr):
     }
 
 
+def merged_commit_graphql(repository_name, number, head, merged_at, transport, credential):
+    owner, name = repository_name.split('/', 1)
+    response = call_api(transport, 'POST', '/graphql', {
+        'query': 'query CouncilActivationMerge($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { state mergedAt mergeCommit { oid } headRefOid baseRefName } } }',
+        'variables': {'owner': owner, 'name': name, 'number': number},
+    }, credential)
+    if not isinstance(response, dict) or response.get('errors'):
+        raise AppError('Activation merge commit is unavailable')
+    pull = ((response.get('data') or {}).get('repository') or {}).get('pullRequest') or {}
+    merge_commit = (pull.get('mergeCommit') or {}).get('oid')
+    if (pull.get('state') != 'MERGED' or pull.get('mergedAt') != merged_at
+            or pull.get('headRefOid') != head or pull.get('baseRefName') != 'main'
+            or not isinstance(merge_commit, str) or not re.fullmatch(r'[a-f0-9]{40}', merge_commit)):
+        raise AppError('Activation merge commit is unavailable')
+    return merge_commit
+
+
 def activation_status(repository_name, key_root=None, journal_root=None, transport=None):
     key_root = key_root or default_key_root()
     journal_root = journal_root or default_journal_root()
@@ -1360,6 +1390,10 @@ def activation_status(repository_name, key_root=None, journal_root=None, transpo
     if pr is None or pr.get('state') == 'OPEN':
         raise AppError('Activation awaits human PR merge')
     merge_commit = pr.get('merge_commit_sha')
+    if pr.get('merged_at') is not None and merge_commit is None:
+        merge_commit = merged_commit_graphql(
+            repository_name, pr['number'], pr['head']['sha'], pr['merged_at'], transport, read_credential['value'],
+        )
     if pr.get('merged_at') is None or not isinstance(merge_commit, str) or not re.fullmatch(r'[a-f0-9]{40}', merge_commit):
         raise AppError('Activation merge commit is unavailable')
     if record['phase'] == 'activation-pr-created':
@@ -1438,32 +1472,35 @@ def push_activation_branch(clone, repository_name, branch, head, credential, tra
         overrides = ''
     if overrides.strip():
         raise AppError('Activation clone contains unsafe URL, HTTP, or credential overrides')
-    remote_before = remote_activation_head(repository_name, branch, transport, credential=credential)
+    credential_value = credential['value']
+    remote_before = remote_activation_head(repository_name, branch, transport, credential=credential_value)
     if remote_before is not None and remote_before != head:
         raise AppError('Remote activation branch conflicts with the generated head')
     if remote_before is None:
         environment = {
             'PATH': os.environ.get('PATH', os.defpath), 'LC_ALL': 'C',
-            'GH_TOKEN': credential['value'], 'GH_HOST': 'github.com', 'GH_PROMPT_DISABLED': '1',
+            'GH_TOKEN': credential_value, 'GH_HOST': 'github.com', 'GH_PROMPT_DISABLED': '1',
             'GIT_TERMINAL_PROMPT': '0', 'GIT_TRACE': '0', 'GIT_CURL_VERBOSE': '0',
             'GIT_TRACE_PERFORMANCE': '0', 'GIT_OPTIONAL_LOCKS': '0',
             'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_GLOBAL': os.devnull,
             'XDG_CONFIG_HOME': os.devnull, 'HOME': os.devnull,
         }
         try:
-            result = subprocess.run([
-                'git', '-C', str(clone), '-c', f'core.hooksPath={os.devnull}',
-                '-c', 'credential.helper=',
-                '-c', 'credential.helper=!gh auth git-credential', '-c', 'credential.useHttpPath=true',
-                'push', remote_url, branch,
-            ], capture_output=True, text=True, timeout=30, env=environment)
+            with tempfile.TemporaryDirectory(prefix='ai-council-git-') as config_dir:
+                environment['GH_CONFIG_DIR'] = config_dir
+                result = subprocess.run([
+                    'git', '-C', str(clone), '-c', f'core.hooksPath={os.devnull}',
+                    '-c', 'credential.helper=',
+                    '-c', 'credential.helper=!gh auth git-credential', '-c', 'credential.useHttpPath=true',
+                    'push', remote_url, branch,
+                ], capture_output=True, text=True, timeout=30, env=environment)
         except (OSError, subprocess.TimeoutExpired, subprocess.CalledProcessError) as error:
-            if remote_activation_head(repository_name, branch, transport, credential=credential) != head:
+            if remote_activation_head(repository_name, branch, transport, credential=credential_value) != head:
                 raise AppError('Activation push requires exact reconciliation') from error
         else:
-            if result.returncode and remote_activation_head(repository_name, branch, transport, credential=credential) != head:
+            if result.returncode and remote_activation_head(repository_name, branch, transport, credential=credential_value) != head:
                 raise AppError('Activation push requires exact reconciliation')
-    if remote_activation_head(repository_name, branch, transport, credential=credential) != head:
+    if remote_activation_head(repository_name, branch, transport, credential=credential_value) != head:
         raise AppError('Activation remote head could not be verified')
 
 
@@ -1532,7 +1569,27 @@ def activate_app(repository_name, clone_path, key_root=None, journal_root=None, 
         branch_head = activation_git(clone, 'rev-parse', branch)
         if branch_head != base and activation_git(clone, 'rev-parse', f'{branch}^') != base:
             raise AppError('Activation branch must be clean at base or contain exactly one configuration commit')
-    for operation in ('delivery-read', 'publication-read', 'publication-write', 'pr-read', 'pr-write'):
+    from tools import council_project_credentials
+    from tools.council_delivery import load_delivery_config
+    from tools.council_github import check as check_delivery
+    from tools.council_github import https_transport as github_https_transport
+    delivery = load_delivery_config(clone)
+    project_checked = False
+    if isinstance(delivery, dict) and (delivery.get('project') or {}).get('ownerType') == 'user' and (
+            council_project_credentials.available('project-read') or council_project_credentials.available('project-write')):
+        try:
+            project_read = council_project_credentials.load('project-read', delivery)
+            council_project_credentials.load('project-write', delivery)
+            delivery_errors = check_delivery(delivery, github_https_transport, credential=project_read)
+        except (council_project_credentials.ProjectCredentialError, ValueError) as error:
+            raise AppError('Project credential precheck failed') from error
+        if delivery_errors:
+            raise AppError('Project delivery precheck failed')
+        project_checked = True
+    if not project_checked:
+        for operation in ('delivery-read', 'publication-read', 'publication-write'):
+            issue_credential(repository_name, operation, key_root, journal_root, transport, now=now)
+    for operation in ('issue-read', 'issue-write', 'pr-read', 'pr-write'):
         issue_credential(repository_name, operation, key_root, journal_root, transport, now=now)
     activation_credential = issue_credential(repository_name, 'activation-write', key_root, journal_root, transport, now=now)
     write_activation_config(clone, record, base, existing_branch)
@@ -1641,6 +1698,21 @@ def dispatch(arguments):
         return accept_pat(arguments.repository, arguments.role, arguments.expires_at, token)
     if arguments.action == 'pat-revoke':
         return revoke_pat(arguments.role, repository_name=arguments.repository)
+    if arguments.action.startswith('project-pat-'):
+        from tools import council_project_credentials
+        from tools.council_delivery import load_delivery_config
+        try:
+            config = load_delivery_config(arguments.path)
+            if not isinstance(config, dict):
+                raise AppError('Project delivery configuration is required')
+            if arguments.action == 'project-pat-preview':
+                return council_project_credentials.preview(arguments.role)
+            if arguments.action == 'project-pat-accept':
+                token = getpass.getpass('Classic Project PAT: ')
+                return council_project_credentials.accept(arguments.role, token, arguments.expires_at, config)
+            return council_project_credentials.revoke(arguments.role)
+        except council_project_credentials.ProjectCredentialError as error:
+            raise AppError(str(error)) from error
     raise AppError(f'GitHub App {arguments.action} is not available before its owning implementation task')
 
 

@@ -196,6 +196,24 @@ class AutomationSelectionTests(unittest.TestCase):
         self.assertNotEqual(review['branch'], implementation['branch'])
         self.assertEqual(subprocess.check_output(['git', '-C', str(self.root), 'rev-parse', 'main'], text=True).strip(), initial)
 
+    def test_launch_repairs_worktree_metadata_for_the_current_environment(self):
+        self.init_git()
+        selected = self.automation.select_next(self.root, now=NOW)
+        prepared = self.automation.prepare_worktree(self.root, selected, 'implementer')
+        worktree = pathlib.Path(prepared['worktree'])
+        git_dir = pathlib.Path(subprocess.check_output(['git', '-C', str(worktree), 'rev-parse', '--git-dir'], text=True).strip())
+        (worktree / '.git').write_text(f'gitdir: /workspace/.git/worktrees/{worktree.name}\n')
+        (git_dir / 'gitdir').write_text(f'/workspace/.cao/worktrees/{worktree.name}/.git\n')
+        prepared = self.automation.prepare_worktree(self.root, selected, 'implementer')
+        def provider(arguments):
+            subprocess.run(['git', '-C', str(worktree), 'status', '--porcelain'], check=True, capture_output=True)
+        result = self.automation.launch_internal(
+            self.root, prepared, runner=provider,
+            terminal_lister=lambda session: [{'id': 'abc12345'}],
+            terminal_reader=lambda terminal_id: self.terminal(prepared), session='council-test',
+        )
+        self.assertEqual(result['state'], 'launched')
+
     def test_dirty_or_existing_run_is_preserved_without_duplicate_launch(self):
         self.init_git()
         selected = self.automation.select_next(self.root, now=NOW)
@@ -258,6 +276,7 @@ class AutomationSelectionTests(unittest.TestCase):
         self.assertIn(prepared['worktree'], calls[0])
         self.assertNotIn('--yolo', calls[0])
         self.assertNotIn('--auto-approve', calls[0])
+        self.assertIn('developer', calls[0])
         self.assertLess(len(calls[0][-1]), 4096)
         records = council_runs.load_records(self.root)['runs']
         self.assertEqual(len(records), 1)
@@ -272,6 +291,32 @@ class AutomationSelectionTests(unittest.TestCase):
         )
         self.assertEqual(repeated['state'], 'already-launched')
         self.assertEqual(calls, [])
+
+    def test_cao_prefixed_session_is_reconciled_and_recorded(self):
+        self.init_git()
+        selected = self.automation.select_next(self.root, now=NOW)
+        prepared = self.automation.prepare_worktree(self.root, selected, 'implementer')
+        current = self.terminal(prepared, session_name='cao-council-test', worktree=None, working_directory=None)
+        def request(method, path, payload=None):
+            if path == '/sessions/council-test/terminals':
+                return []
+            if path == '/sessions/cao-council-test/terminals':
+                return [{'id': 'abc12345'}]
+            if path == '/terminals/abc12345/working-directory':
+                return {'working_directory': prepared['worktree']}
+            raise AssertionError(path)
+        with mock.patch.object(self.automation, 'cao_request', side_effect=request):
+            result = self.automation.record_matching_terminal(
+                self.root, prepared, 'council-test', self.automation.read_session_terminals,
+                lambda terminal_id: current,
+            )
+        self.assertEqual(result['state'], 'launched')
+        records = council_runs.load_records(self.root)['runs']
+        self.assertEqual(records[0]['sessionName'], 'cao-council-test')
+        self.assertEqual(records[0]['worktree'], prepared['worktree'])
+        self.assertEqual(self.automation.matching_runs(self.root, prepared, 'implementer', pathlib.Path(prepared['worktree']))[0]['runId'], records[0]['runId'])
+        repeated = self.automation.prepare_worktree(self.root, selected, 'implementer')
+        self.assertEqual(repeated['state'], 'already-launched')
 
     def test_failed_or_ambiguous_launch_preserves_worktree_without_success_record(self):
         self.init_git()
