@@ -1423,6 +1423,34 @@ class DashboardTests(unittest.TestCase):
                 result = subprocess.run(['node', '--check', str(script)], capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    @unittest.skipUnless(shutil.which('node'), 'Node.js is required for terminal output validation')
+    def test_activity_terminal_output_is_cleaned_plain_text(self):
+        script = r"""
+import assert from 'node:assert/strict';
+import { sanitizeTerminalText } from './tools/dashboard/activity.js';
+const raw = '\x1b[?2004hnode$ \x1b[38;5;111mTrust this project?\x1b[0m\x1b]11;?\x07';
+const cleaned = sanitizeTerminalText(raw);
+assert.doesNotMatch(cleaned, /\x1b|\[\?2004|\[38;5/);
+assert.match(cleaned, /Trust this project\?/);
+assert.equal(sanitizeTerminalText('progress 10%\rprogress 100%'), 'progress 100%');
+assert.equal(sanitizeTerminalText('abc\b\bxy'), 'axy');
+assert.equal(sanitizeTerminalText('Unicode 🚀 stays'), 'Unicode 🚀 stays');
+assert.equal(sanitizeTerminalText('abc\r\nXY'), 'abc\nXY');
+assert.equal(sanitizeTerminalText('before\x1b[38;5;'), 'before');
+assert.equal(sanitizeTerminalText('before\x1b[38;5;' + '111mAfter'), 'beforeAfter');
+assert.equal(sanitizeTerminalText('\u009b31mred\u009c'), 'red');
+assert.equal(sanitizeTerminalText('\u009d0;title\u0007text'), 'text');
+assert.equal(sanitizeTerminalText('\u0090private\u009cvisible'), 'visible');
+assert.equal(sanitizeTerminalText('before\x1bPtmux;partial'), 'before');
+assert.equal(sanitizeTerminalText('before\x1bPprivate\x07still-private\x1b\\after'), 'beforeafter');
+assert.equal(sanitizeTerminalText('x'.repeat(10000) + '\b'.repeat(10000) + 'ok'), 'ok');
+"""
+        result = subprocess.run(
+            ['node', '--input-type=module', '--eval', script],
+            cwd=pathlib.Path(__file__).resolve().parents[1], capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_index_uses_native_collapsible_nodes(self):
         status, body = self.request('/')
         self.assertEqual(status, 200)

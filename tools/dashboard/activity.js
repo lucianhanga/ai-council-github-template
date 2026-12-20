@@ -80,6 +80,84 @@ function cardOutput(details) {
   return outputs.get(details.dataset.identity);
 }
 
+function skipCsi(text, index) {
+  while (index < text.length) {
+    const code = text.charCodeAt(index);
+    index += 1;
+    if (code >= 0x40 && code <= 0x7e) break;
+  }
+  return index;
+}
+
+function skipControlString(text, index, belTerminates = false) {
+  while (index < text.length) {
+    const code = text.charCodeAt(index);
+    if ((belTerminates && code === 0x07) || code === 0x9c) return index + 1;
+    if (code === 0x1b && text.charCodeAt(index + 1) === 0x5c) return index + 2;
+    index += 1;
+  }
+  return index;
+}
+
+function skipEscape(text, index) {
+  index += 1;
+  while (index < text.length && text.charCodeAt(index) >= 0x20 && text.charCodeAt(index) <= 0x2f) index += 1;
+  return index < text.length ? index + 1 : index;
+}
+
+export function sanitizeTerminalText(input) {
+  const text = String(input).replace(/\r\n/g, '\n');
+  const lines = [[]];
+  let index = 0;
+  while (index < text.length) {
+    const code = text.charCodeAt(index);
+    if (code === 0x1b) {
+      const following = text.charCodeAt(index + 1);
+      if (following === 0x5b) index = skipCsi(text, index + 2);
+      else if (following === 0x5d) index = skipControlString(text, index + 2, true);
+      else if ([0x50, 0x58, 0x5e, 0x5f].includes(following)) index = skipControlString(text, index + 2);
+      else index = skipEscape(text, index);
+      continue;
+    }
+    if (code === 0x9b) {
+      index = skipCsi(text, index + 1);
+      continue;
+    }
+    if ([0x90, 0x98, 0x9d, 0x9e, 0x9f].includes(code)) {
+      index = skipControlString(text, index + 1, code === 0x9d);
+      continue;
+    }
+    if (code === 0x0a) {
+      lines.push([]);
+      index += 1;
+      continue;
+    }
+    if (code === 0x0d) {
+      lines[lines.length - 1] = [];
+      index += 1;
+      continue;
+    }
+    if (code === 0x08) {
+      lines[lines.length - 1].pop();
+      index += 1;
+      continue;
+    }
+    if (code === 0x09) {
+      lines[lines.length - 1].push('\t');
+      index += 1;
+      continue;
+    }
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) {
+      index += 1;
+      continue;
+    }
+    const character = String.fromCodePoint(text.codePointAt(index));
+    lines[lines.length - 1].push(character);
+    index += character.length;
+  }
+  return lines.map((line) => line.join('')).join('\n');
+}
+
 function statusText(terminal, output) {
   if (output.error) return output.error;
   if (output.paused) return 'Paused; cached output is preserved.';
@@ -88,13 +166,16 @@ function statusText(terminal, output) {
 }
 
 function renderOutput(pane, text) {
-  if (pane._outputText === text) return;
-  if (pane._outputText && text.startsWith(pane._outputText)) {
-    pane.append(document.createTextNode(text.slice(pane._outputText.length)));
+  if (pane._rawOutputText === text) return;
+  pane._rawOutputText = text;
+  const rendered = sanitizeTerminalText(text);
+  if (pane._outputText === rendered) return;
+  if (pane._outputText && rendered.startsWith(pane._outputText)) {
+    pane.append(document.createTextNode(rendered.slice(pane._outputText.length)));
   } else {
-    pane.textContent = text || 'No verified output chunks yet.';
+    pane.textContent = rendered || 'No verified output chunks yet.';
   }
-  pane._outputText = text;
+  pane._outputText = rendered;
 }
 
 function updateCard(details, terminal) {
