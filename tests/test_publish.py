@@ -149,6 +149,9 @@ class PublicationTests(unittest.TestCase):
         self.publisher = importlib.import_module('tools.council_publish')
         self.planning = importlib.import_module('tools.council_planning')
         self.fake = FakeGitHub()
+        self.project_credentials = mock.patch('tools.council_project_credentials.available', return_value=False)
+        self.project_credentials.start()
+        self.addCleanup(self.project_credentials.stop)
 
     def approved_plan(self):
         plan = load = self.planning.load_plan(self.root)
@@ -385,13 +388,17 @@ class PublicationTests(unittest.TestCase):
         self.write_app_config('app-ready')
         with mock.patch('tools.council_publish.council_github_app.issue_credential', side_effect=[
             {'value': 'read-token'}, {'value': 'write-token'},
-        ]), mock.patch('tools.council_project_credentials.available', return_value=True), \
+        ]) as issue, mock.patch('tools.council_project_credentials.available', return_value=True), \
                 mock.patch('tools.council_project_credentials.load', side_effect=[
                     {'value': 'project-read-token', 'source': 'project-pat'},
                     {'value': 'project-write-token', 'source': 'project-pat'},
                 ]) as project_load:
             result = self.publish(plan['revision'], project_id='PVT_test', read_token=None, write_token=None)
         self.assertEqual(result['status'], 'complete')
+        self.assertEqual(issue.call_args_list, [
+            mock.call('owner/name', 'publication-read', expected_app='12345', expected_installation=777, repository_only=True),
+            mock.call('owner/name', 'publication-write', expected_app='12345', expected_installation=777, repository_only=True),
+        ])
         self.assertEqual(project_load.call_count, 2)
         graphql_tokens = [token for method, path, token in zip(
             [call[0] for call in self.fake.calls], [call[1] for call in self.fake.calls], self.fake.credentials,

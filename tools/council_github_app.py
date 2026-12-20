@@ -20,6 +20,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -1216,8 +1217,10 @@ def revoke_pat(role, credential_root=None, repository_name=None):
     return {'schema': 1, 'action': 'pat-revoke', 'role': role, 'status': 'removed-local', 'remoteRevocation': 'required-explicit'}
 
 
-def issue_credential(repository_name, operation, key_root=None, journal_root=None, transport=None, now=None, expected_app=None, expected_installation=None):
+def issue_credential(repository_name, operation, key_root=None, journal_root=None, transport=None, now=None, expected_app=None, expected_installation=None, repository_only=False):
     if operation not in OPERATION_PERMISSIONS:
+        raise AppError('GitHub App operation is invalid')
+    if repository_only and operation not in ('publication-read', 'publication-write'):
         raise AppError('GitHub App operation is invalid')
     key_root = key_root or default_key_root()
     journal_root = journal_root or default_journal_root()
@@ -1233,6 +1236,8 @@ def issue_credential(repository_name, operation, key_root=None, journal_root=Non
     issued = clock_seconds(now)
     verify_installation(identity, installation.get('id'), key_root, journal_root, transport, now=now)
     permissions = dict(OPERATION_PERMISSIONS[operation])
+    if repository_only:
+        permissions.pop('organization_projects')
     jwt = sign_jwt(key_root, identity['appId'], now=issued)
     credential = request_installation_token(identity, installation['id'], permissions, jwt, transport, now=now)
     credential['operation'] = operation
@@ -1356,6 +1361,23 @@ def activation_result(record, pr):
     }
 
 
+def merged_commit_graphql(repository_name, number, head, merged_at, transport, credential):
+    owner, name = repository_name.split('/', 1)
+    response = call_api(transport, 'POST', '/graphql', {
+        'query': 'query CouncilActivationMerge($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { state mergedAt mergeCommit { oid } headRefOid baseRefName } } }',
+        'variables': {'owner': owner, 'name': name, 'number': number},
+    }, credential)
+    if not isinstance(response, dict) or response.get('errors'):
+        raise AppError('Activation merge commit is unavailable')
+    pull = ((response.get('data') or {}).get('repository') or {}).get('pullRequest') or {}
+    merge_commit = (pull.get('mergeCommit') or {}).get('oid')
+    if (pull.get('state') != 'MERGED' or pull.get('mergedAt') != merged_at
+            or pull.get('headRefOid') != head or pull.get('baseRefName') != 'main'
+            or not isinstance(merge_commit, str) or not re.fullmatch(r'[a-f0-9]{40}', merge_commit)):
+        raise AppError('Activation merge commit is unavailable')
+    return merge_commit
+
+
 def activation_status(repository_name, key_root=None, journal_root=None, transport=None):
     key_root = key_root or default_key_root()
     journal_root = journal_root or default_journal_root()
@@ -1368,6 +1390,10 @@ def activation_status(repository_name, key_root=None, journal_root=None, transpo
     if pr is None or pr.get('state') == 'OPEN':
         raise AppError('Activation awaits human PR merge')
     merge_commit = pr.get('merge_commit_sha')
+    if pr.get('merged_at') is not None and merge_commit is None:
+        merge_commit = merged_commit_graphql(
+            repository_name, pr['number'], pr['head']['sha'], pr['merged_at'], transport, read_credential['value'],
+        )
     if pr.get('merged_at') is None or not isinstance(merge_commit, str) or not re.fullmatch(r'[a-f0-9]{40}', merge_commit):
         raise AppError('Activation merge commit is unavailable')
     if record['phase'] == 'activation-pr-created':
@@ -1446,32 +1472,35 @@ def push_activation_branch(clone, repository_name, branch, head, credential, tra
         overrides = ''
     if overrides.strip():
         raise AppError('Activation clone contains unsafe URL, HTTP, or credential overrides')
-    remote_before = remote_activation_head(repository_name, branch, transport, credential=credential)
+    credential_value = credential['value']
+    remote_before = remote_activation_head(repository_name, branch, transport, credential=credential_value)
     if remote_before is not None and remote_before != head:
         raise AppError('Remote activation branch conflicts with the generated head')
     if remote_before is None:
         environment = {
             'PATH': os.environ.get('PATH', os.defpath), 'LC_ALL': 'C',
-            'GH_TOKEN': credential['value'], 'GH_HOST': 'github.com', 'GH_PROMPT_DISABLED': '1',
+            'GH_TOKEN': credential_value, 'GH_HOST': 'github.com', 'GH_PROMPT_DISABLED': '1',
             'GIT_TERMINAL_PROMPT': '0', 'GIT_TRACE': '0', 'GIT_CURL_VERBOSE': '0',
             'GIT_TRACE_PERFORMANCE': '0', 'GIT_OPTIONAL_LOCKS': '0',
             'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_GLOBAL': os.devnull,
             'XDG_CONFIG_HOME': os.devnull, 'HOME': os.devnull,
         }
         try:
-            result = subprocess.run([
-                'git', '-C', str(clone), '-c', f'core.hooksPath={os.devnull}',
-                '-c', 'credential.helper=',
-                '-c', 'credential.helper=!gh auth git-credential', '-c', 'credential.useHttpPath=true',
-                'push', remote_url, branch,
-            ], capture_output=True, text=True, timeout=30, env=environment)
+            with tempfile.TemporaryDirectory(prefix='ai-council-git-') as config_dir:
+                environment['GH_CONFIG_DIR'] = config_dir
+                result = subprocess.run([
+                    'git', '-C', str(clone), '-c', f'core.hooksPath={os.devnull}',
+                    '-c', 'credential.helper=',
+                    '-c', 'credential.helper=!gh auth git-credential', '-c', 'credential.useHttpPath=true',
+                    'push', remote_url, branch,
+                ], capture_output=True, text=True, timeout=30, env=environment)
         except (OSError, subprocess.TimeoutExpired, subprocess.CalledProcessError) as error:
-            if remote_activation_head(repository_name, branch, transport, credential=credential) != head:
+            if remote_activation_head(repository_name, branch, transport, credential=credential_value) != head:
                 raise AppError('Activation push requires exact reconciliation') from error
         else:
-            if result.returncode and remote_activation_head(repository_name, branch, transport, credential=credential) != head:
+            if result.returncode and remote_activation_head(repository_name, branch, transport, credential=credential_value) != head:
                 raise AppError('Activation push requires exact reconciliation')
-    if remote_activation_head(repository_name, branch, transport, credential=credential) != head:
+    if remote_activation_head(repository_name, branch, transport, credential=credential_value) != head:
         raise AppError('Activation remote head could not be verified')
 
 

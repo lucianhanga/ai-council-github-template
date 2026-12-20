@@ -612,13 +612,13 @@ def execute_issue_operation(root, repository_name, key, operation, payload, conf
 PROJECT_MEMBERSHIP_QUERY = '''query CouncilProjectMembership($projectId: ID!, $after: String) {
   node(id: $projectId) { ... on ProjectV2 { items(first: 100, after: $after) {
     pageInfo { hasNextPage endCursor }
-    nodes { id content { id } }
-  } }
+    nodes { id content { __typename ... on Issue { id } } }
+  } } }
 }'''
 PROJECT_FIELD_QUERY = '''query CouncilProjectField($fieldId: ID!) {
   node(id: $fieldId) {
     ... on ProjectV2SingleSelectField { id options { id name } }
-    ... on ProjectV2IterationField { id configuration { iterations { id title } }
+    ... on ProjectV2IterationField { id configuration { iterations { id title } } }
   }
 }'''
 PROJECT_ITEM_QUERY = '''query CouncilProjectItem($itemId: ID!) {
@@ -627,7 +627,7 @@ PROJECT_ITEM_QUERY = '''query CouncilProjectItem($itemId: ID!) {
     ... on ProjectV2ItemFieldIterationValue { iterationId field { ... on ProjectV2FieldCommon { id } } }
     ... on ProjectV2ItemFieldNumberValue { number field { ... on ProjectV2FieldCommon { id } } }
     ... on ProjectV2ItemFieldTextValue { text field { ... on ProjectV2FieldCommon { id } } }
-  } } }
+  } } } }
 }'''
 PROJECT_INSERT_MUTATION = '''mutation CouncilProjectInsert($projectId: ID!, $contentId: ID!) {
   addProjectV2ItemById(input: {projectId: $projectId, contentId: $contentId}) { item { id } }
@@ -902,6 +902,7 @@ def link_implementation_run(root, repository_name, key, run_id, run_loader=None,
             raise LifecycleError('Implementer worktree is outside its confined root') from error
         if worktree.is_symlink() or not worktree.is_dir() or (worktree / '.git').is_symlink() or not (worktree / '.git').exists():
             raise LifecycleError('Implementer worktree is invalid')
+        council_automation.repair_worktree(root, worktree)
         if lifecycle_git(worktree, 'branch', '--show-current') != expected_branch:
             raise LifecycleConflict('Implementer worktree branch differs from the run')
         if lifecycle_git(worktree, 'status', '--porcelain'):
@@ -1142,13 +1143,21 @@ def pr_status(root, repository_name, key, run_id, credential_factory=None, trans
         pr = validate_lifecycle_pr(pr, run_id, branch, implementation['commit'])
         if pr.get('state') == 'open':
             return {'status': 'awaiting-human-merge', 'pr': {'number': pr['number'], 'url': pr['html_url'], 'state': 'OPEN'}}
-        if not pr.get('merged_at') or not isinstance(pr.get('merge_commit_sha'), str) or not re.fullmatch(r'[a-f0-9]{40}', pr['merge_commit_sha']):
+        merge_commit = pr.get('merge_commit_sha')
+        if pr.get('merged_at') and merge_commit is None:
+            try:
+                merge_commit = council_github_app.merged_commit_graphql(
+                    repository_name, pr['number'], implementation['commit'], pr['merged_at'], transport, read_value,
+                )
+            except council_github_app.AppError as error:
+                raise LifecycleConflict('PR is closed without a verified merge commit') from error
+        if not pr.get('merged_at') or not isinstance(merge_commit, str) or not re.fullmatch(r'[a-f0-9]{40}', merge_commit):
             raise LifecycleConflict('PR is closed without a verified merge commit')
         if record['phase'] == 'pr-created':
             advance_lifecycle_journal(record, 'awaiting-human-merge')
-        advance_lifecycle_journal(record, 'complete', {'merge': {'commit': pr['merge_commit_sha'], 'pr': pr['number']}})
+        advance_lifecycle_journal(record, 'complete', {'merge': {'commit': merge_commit, 'pr': pr['number']}})
         write_lifecycle_journal(root, record)
-        return {'status': 'complete', 'mergeCommit': pr['merge_commit_sha'], 'pr': {'number': pr['number'], 'url': pr['html_url'], 'state': 'MERGED'}}
+        return {'status': 'complete', 'mergeCommit': merge_commit, 'pr': {'number': pr['number'], 'url': pr['html_url'], 'state': 'MERGED'}}
 
 
 def merge_implementation():

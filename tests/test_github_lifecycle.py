@@ -366,6 +366,10 @@ class FakeProjectTransport:
             raise AssertionError(path)
         query = payload['query']
         variables = payload['variables']
+        if query.count('{') != query.count('}'):
+            return {'payload': {'errors': [{'message': 'Malformed GraphQL document'}]}, 'headers': {'X-OAuth-Scopes': scope}}
+        if 'content { id }' in query:
+            return {'payload': {'errors': [{'message': 'Selections cannot be made directly on unions'}]}, 'headers': {'X-OAuth-Scopes': scope}}
         if 'CouncilProjectMembership' in query:
             items = {
                 'pageInfo': {'hasNextPage': False, 'endCursor': None},
@@ -514,6 +518,11 @@ class FakePullTransport:
             return self.pr
         if path == '/repos/owner/name/pulls/1' and method == 'GET':
             return self.pr
+        if path == '/graphql' and method == 'POST':
+            return {'data': {'repository': {'pullRequest': {
+                'state': 'MERGED', 'mergedAt': self.pr['merged_at'],
+                'mergeCommit': {'oid': 'c' * 40}, 'headRefOid': self.pr['head']['sha'], 'baseRefName': 'main',
+            }}}}
         if path == f'/repos/owner/name/git/ref/heads/{branch}':
             try:
                 return {'object': {'sha': subprocess.check_output(['git', '-C', str(self.clone), 'rev-parse', 'council/7-change-implement'], text=True).strip()}}
@@ -723,6 +732,18 @@ class ReviewLifecycleTests(GitLifecycleTests):
         completed = lifecycle.pr_status(self.root, self.repository, self.stable_key, self.run_id, credential_factory=self.factory, transport=self.pulls, handoff_loader=self.loader)
         self.assertEqual(completed['status'], 'complete')
         self.assertEqual(completed['mergeCommit'], 'b' * 40)
+
+    def test_pr_status_reconciles_missing_rest_merge_commit(self):
+        self.link()
+        (self.clone / 'feature.txt').write_text('implementation\n')
+        committed = lifecycle.commit_implementation(self.root, self.repository, self.stable_key, self.run_id, 'Implement feature', handoff_loader=self.loader)
+        self.approve(committed['commit'], committed['tree'])
+        lifecycle.push_implementation(self.root, self.repository, self.stable_key, self.run_id, credential_factory=self.factory, transport=self.pulls, handoff_loader=self.loader)
+        lifecycle.create_or_reconcile_pr(self.root, self.repository, self.stable_key, self.run_id, credential_factory=self.factory, transport=self.pulls, handoff_loader=self.loader, check_runner=self.check_runner)
+        self.pulls.pr.update({'state': 'closed', 'merged_at': '2026-12-14T00:00:00Z', 'merge_commit_sha': None})
+        completed = lifecycle.pr_status(self.root, self.repository, self.stable_key, self.run_id, credential_factory=self.factory, transport=self.pulls, handoff_loader=self.loader)
+        self.assertEqual(completed['status'], 'complete')
+        self.assertEqual(completed['mergeCommit'], 'c' * 40)
 
     def test_review_fix_invalidates_previous_approval(self):
         self.link()

@@ -76,12 +76,13 @@ def read_write_token(path=None):
         raise PublicationError('Write token file is unavailable')
 
 
-def app_operation_credential(repository, operation, app_config=None):
+def app_operation_credential(repository, operation, app_config=None, repository_only=False):
     try:
         expected_app, expected_installation = council_github_app.configured_app_identity({'app': app_config})
+        options = {'repository_only': True} if repository_only else {}
         credential = council_github_app.issue_credential(
             repository, operation,
-            expected_app=expected_app, expected_installation=expected_installation,
+            expected_app=expected_app, expected_installation=expected_installation, **options,
         )
     except council_github_app.AppError as error:
         raise PublicationError(f'GitHub App {operation} credential is unavailable') from error
@@ -575,15 +576,6 @@ def publish_plan(root, apply=False, revision=None, repository=None, project_id=N
     write_path = os.environ.get('AI_COUNCIL_GITHUB_WRITE_TOKEN_FILE') or str(pathlib.Path.home() / '.config/ai-council/github-write-token')
     if pathlib.Path(read_path).resolve() == pathlib.Path(write_path).resolve():
         raise PublicationError('Read and write credential files must be separate')
-    if app_ready and read_token is None:
-        read_token = app_operation_credential(repository, 'publication-read', config.get('app'))
-    if app_ready and write_token is None:
-        write_token = app_operation_credential(repository, 'publication-write', config.get('app'))
-    if read_token is None:
-        read_token = read_token_file_value(read_path)
-    if write_token is None:
-        write_token = read_write_token(write_path)
-    ensure_distinct_credentials(read_token, write_token, read_path, write_path)
     project_read_token = project_write_token = None
     if (project_id and isinstance(config, dict) and (config.get('project') or {}).get('ownerType') == 'user'
             and (council_project_credentials.available('project-read') or council_project_credentials.available('project-write'))):
@@ -592,6 +584,16 @@ def publish_plan(root, apply=False, revision=None, repository=None, project_id=N
             project_write_token = council_project_credentials.load('project-write', config)['value']
         except (council_project_credentials.ProjectCredentialError, KeyError) as error:
             raise PublicationError('Project credentials are unavailable or invalid') from error
+    repository_only = project_read_token is not None
+    if app_ready and read_token is None:
+        read_token = app_operation_credential(repository, 'publication-read', config.get('app'), repository_only=repository_only)
+    if app_ready and write_token is None:
+        write_token = app_operation_credential(repository, 'publication-write', config.get('app'), repository_only=repository_only)
+    if read_token is None:
+        read_token = read_token_file_value(read_path)
+    if write_token is None:
+        write_token = read_write_token(write_path)
+    ensure_distinct_credentials(read_token, write_token, read_path, write_path)
 
     def call(method, path, payload=None, write=False):
         value = write_token if write else read_token

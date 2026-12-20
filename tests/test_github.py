@@ -85,6 +85,9 @@ class GitHubCollectorTests(unittest.TestCase):
         self.env = patch.dict(os.environ, {'AI_COUNCIL_GITHUB_TOKEN_FILE': str(self.token_path), 'GH_TOKEN': 'must-not-be-used'})
         self.env.start()
         self.addCleanup(self.env.stop)
+        self.project_credentials = patch('tools.council_project_credentials.available', return_value=False)
+        self.project_credentials.start()
+        self.addCleanup(self.project_credentials.stop)
 
     def assert_sanitized(self, error):
         self.assertNotIn(TOKEN_VALUE, str(error))
