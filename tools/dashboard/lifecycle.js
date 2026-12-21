@@ -14,6 +14,103 @@ function byId(id) {
   return document.getElementById(id);
 }
 
+const BOOTSTRAP_STAGE_LABELS = ['Discovery', 'Architecture', 'Independent review', 'Human approval', 'Planning'];
+const BOOTSTRAP_STAGE_IDS = ['discovery', 'architecture', 'review', 'approval', 'planning'];
+const BOOTSTRAP_STAGE_INDEX = {discovery: 0, architecture: 1, review: 2, synthesis: 2, 'awaiting-approval': 3, planning: 4};
+
+function latestBootstrapError(jobs) {
+  return [...(Array.isArray(jobs) ? jobs : [])]
+    .filter((job) => job?.type?.startsWith('bootstrap-') && ['failed', 'uncertain'].includes(job.status) && typeof job.error === 'string' && job.error)
+    .sort((left, right) => String(right.updatedAt || '').localeCompare(String(left.updatedAt || '')))[0]?.error || '';
+}
+
+export function deriveBootstrapPresentation(model, jobs = currentModel.jobs) {
+  const name = typeof model?.name === 'string' && model.name ? model.name : 'Product bootstrap';
+  const stage = typeof model?.stage === 'string' ? model.stage : 'unknown';
+  const status = typeof model?.status === 'string' ? model.status : 'unknown';
+  const unavailable = model?.unavailable === true;
+  const stale = unavailable && model?.stale === true;
+  const stageLabel = stage === 'not-started' ? 'Not started' : stage === 'complete' ? 'Complete'
+    : BOOTSTRAP_STAGE_LABELS[BOOTSTRAP_STAGE_INDEX[stage]] || 'Unknown stage';
+  const statusLabel = unavailable ? (stale ? 'Last valid evidence stale' : 'Unknown state') : {
+    'not-started': 'Not started', ready: 'Ready to start', running: 'Running',
+    'waiting-approval': 'Waiting for human approval', complete: 'Complete',
+    failed: 'Failed', uncertain: 'Outcome uncertain',
+  }[status] || 'Unknown state';
+  const failed = status === 'failed' || status === 'uncertain' || unavailable;
+  const modelError = typeof model?.error === 'string' ? model.error.trim() : '';
+  const diagnostic = (modelError || (failed ? latestBootstrapError(jobs) : '')).slice(0, 500);
+  let cause;
+  let nextAction;
+  if (status === 'not-started') {
+    cause = 'No product bootstrap has started.';
+    nextAction = 'Enter an application name and description, then select Start bootstrap.';
+  } else if (status === 'waiting-approval') {
+    cause = 'Architecture and independent review are complete. Planning cannot start until a person approves the exact evidence.';
+    nextAction = 'Open architecture review, inspect the exact findings, then use Approve architecture and generate plan.';
+  } else if (status === 'complete') {
+    cause = 'Discovery, architecture, independent review, approval, and planning are complete.';
+    nextAction = 'Open Plan to review the generated backlog and approve an exact revision.';
+  } else if (!failed) {
+    cause = `${stageLabel} is ${status === 'ready' ? 'ready' : 'in progress'}.`;
+    nextAction = 'Wait for the current stage or open Activity to inspect the exact agent. Do not start a duplicate run.';
+  } else if (stale) {
+    cause = 'Bootstrap status could not be refreshed. The displayed stage and evidence are last valid, not current.';
+    nextAction = 'Wait for the automatic retry and revalidate the refreshed state before approving, resuming, or reconciling.';
+  } else if (unavailable) {
+    cause = 'Bootstrap status is unavailable, so the current stage cannot be determined.';
+    nextAction = 'Wait for the automatic retry. Do not start, approve, resume, or reconcile until current status is available.';
+  } else if (diagnostic === 'Provider polling timed out') {
+    cause = 'The controller did not observe a final provider result in time. The agent may have finished later, so the outcome is not confirmed.';
+    nextAction = 'Select Resume bootstrap to check the exact provider run and accept valid late evidence without another prompt. Use Reconcile missing session only when the recorded session is gone and no vision artifact exists.';
+  } else if (/did not produce a bounded/i.test(diagnostic)) {
+    cause = 'The provider did not leave a readable required artifact within the allowed size.';
+    nextAction = 'Review the exact diagnostic and Activity, then select Resume bootstrap after the original agent has finished. Do not launch a duplicate run.';
+  } else if (/recorded discovery session is still active/i.test(diagnostic)) {
+    cause = 'The recorded discovery agent is still active, so a replacement would duplicate its work.';
+    nextAction = 'Open Activity and wait for the recorded agent to finish, then select Resume bootstrap. Do not reconcile an active session.';
+  } else if (/Existing discovery vision requires review/i.test(diagnostic)) {
+    cause = 'A discovery vision already exists and must be reviewed before it can be attributed to a provider run.';
+    nextAction = 'Inspect the vision and exact provider evidence, then select Resume bootstrap. Do not reconcile over existing work.';
+  } else {
+    cause = `${stageLabel} did not complete, but the available diagnostic does not identify a safe specific cause.`;
+    nextAction = 'Review the exact diagnostic and current Activity before choosing a recovery action. Existing evidence and drafts are preserved.';
+  }
+  const stageIndex = BOOTSTRAP_STAGE_INDEX[stage];
+  const stages = BOOTSTRAP_STAGE_LABELS.map((label, index) => {
+    let state = 'pending';
+    if (status === 'complete' || (stageIndex !== undefined && index < stageIndex)) state = 'completed';
+    if (stageIndex === index && status !== 'not-started') state = failed ? 'failed' : status === 'complete' ? 'completed' : 'current';
+    return {id: BOOTSTRAP_STAGE_IDS[index], label, state};
+  });
+  return {name, stage, stageLabel, status, statusLabel, cause, diagnostic, nextAction, stages, alert: failed};
+}
+
+function updateText(id, value) {
+  const node = byId(id);
+  if (node.textContent !== value) node.textContent = value;
+}
+
+export function renderBootstrapCurrentWork(model) {
+  const presentation = deriveBootstrapPresentation(model);
+  const container = byId('bootstrap-current-work');
+  updateText('bootstrap-current-stage', `Current stage: ${presentation.stageLabel} · ${presentation.statusLabel}`);
+  updateText('bootstrap-current-cause', presentation.cause);
+  updateText('bootstrap-next-action', `Next action: ${presentation.nextAction}`);
+  updateText('bootstrap-diagnostic', presentation.diagnostic);
+  byId('bootstrap-diagnostic-block').hidden = !presentation.diagnostic;
+  const role = presentation.alert ? 'alert' : 'status';
+  if (container.getAttribute('role') !== role) container.setAttribute('role', role);
+  for (const stage of presentation.stages) {
+    const item = byId('bootstrap-stage-list').querySelector(`[data-stage="${stage.id}"]`);
+    const stateLabel = {completed: 'Complete', current: 'Current', failed: 'Needs attention', pending: 'Pending'}[stage.state];
+    if (item.dataset.state !== stage.state) item.dataset.state = stage.state;
+    const text = `${stage.label}: ${stateLabel}`;
+    if (item.textContent !== text) item.textContent = text;
+  }
+  return presentation;
+}
+
 function idempotencyKey() {
   return globalThis.crypto?.randomUUID?.() || `job-${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
@@ -348,18 +445,25 @@ export function renderLifecycleJobs(model) {
   if (signature === jobsSignature) return currentModel;
   jobsSignature = signature;
   const jobs = [...currentModel.jobs].sort((left, right) => right.updatedAt.localeCompare(left.updatedAt)).slice(0, 5);
-  const container = byId('lifecycle-jobs');
+  const currentContainer = byId('current-lifecycle-job');
+  const recentContainer = byId('recent-lifecycle-jobs');
+  const recent = byId('recent-attempts');
+  byId('no-lifecycle-jobs').hidden = jobs.length > 0;
+  recent.hidden = jobs.length < 2;
+  const recentSummary = recent.querySelector('summary');
+  const recentSummaryText = `Recent attempts (${Math.max(0, jobs.length - 1)})`;
+  if (recentSummary.textContent !== recentSummaryText) recentSummary.textContent = recentSummaryText;
   if (currentModel.errors?.length) {
     byId('lifecycle-action-status').textContent = `${currentModel.errors.length} malformed lifecycle record(s) hidden; valid jobs remain available. Mutations require store reconciliation.`;
   }
   const focused = document.activeElement;
-  const restoreFocus = container.contains(focused);
+  const restoreFocus = byId('lifecycle-jobs').contains(focused);
   const cards = jobs.map((job) => {
     let card = jobCards.get(job.jobId);
     if (!card) {
       card = document.createElement('article');
       card.className = 'issue-card lifecycle-job';
-      const title = document.createElement('h4');
+      const title = document.createElement('h5');
       const details = document.createElement('p');
       const history = document.createElement('details');
       history.className = 'lifecycle-event-history';
@@ -369,7 +473,9 @@ export function renderLifecycleJobs(model) {
       card.append(title, details, history);
       jobCards.set(job.jobId, card);
     }
-    const title = card.querySelector('h4');
+    card.dataset.status = job.status;
+    card.dataset.currentAttempt = String(job === jobs[0]);
+    const title = card.querySelector('h5');
     const titleText = `${job.type} · ${job.status}`;
     if (title.textContent !== titleText) title.textContent = titleText;
     const details = card.querySelector('p');
@@ -396,11 +502,15 @@ export function renderLifecycleJobs(model) {
   for (const [jobId] of jobCards) {
     if (!jobs.some((job) => job.jobId === jobId)) jobCards.delete(jobId);
   }
-  cards.forEach((card, index) => {
-    const current = container.children[index];
-    if (current !== card) container.insertBefore(card, current || null);
-  });
-  while (container.children.length > cards.length) container.lastElementChild.remove();
+  function syncCards(container, expected) {
+    expected.forEach((card, index) => {
+      const current = container.children[index];
+      if (current !== card) container.insertBefore(card, current || null);
+    });
+    while (container.children.length > expected.length) container.lastElementChild.remove();
+  }
+  syncCards(currentContainer, cards.slice(0, 1));
+  syncCards(recentContainer, cards.slice(1));
   if (restoreFocus && focused.isConnected && document.activeElement !== focused) focused.focus({preventScroll: true});
   return currentModel;
 }

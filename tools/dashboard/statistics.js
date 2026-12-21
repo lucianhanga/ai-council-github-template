@@ -1,3 +1,5 @@
+import { renderOrientation } from './orientation.js';
+
 function element(tag, text = '', className = '') {
   const node = document.createElement(tag);
   node.textContent = text;
@@ -93,4 +95,12 @@ export function renderStatistics(model) {
   document.getElementById('usage-status').textContent = `Provider usage/cost: ${model?.usage?.status || 'unavailable'} · ${model?.usage?.reason || 'No verified evidence source'}`;
   const errors = Array.isArray(model?.errors) ? model.errors : [];
   document.getElementById('statistics-errors').replaceChildren(...errors.map((error) => element('li', error)));
+  renderOrientation(document.querySelector('#statistics-view [data-orientation-panel]'), {
+    purpose: 'Inspect exact-run statistics without agent rankings or invented zero values.',
+    state: `${current} current · ${past} past / not current`,
+    attention: errors.length ? `${errors.length} statistics diagnostic(s).`
+      : 'PR/CI and provider usage evidence are unavailable or unknown; missing evidence is not zero.',
+    nextAction: 'Inspect exact-run coverage below, or open Agents or Activity for current work.',
+    alert: errors.length > 0,
+  });
 }

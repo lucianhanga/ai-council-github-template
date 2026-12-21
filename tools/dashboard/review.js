@@ -1,3 +1,5 @@
+import { renderOrientation } from './orientation.js';
+
 const reviewNodes = new Map();
 
 function element(tag, text = '', className = '') {
@@ -239,4 +241,22 @@ export function renderReviews(model) {
   }
   const errors = Array.isArray(model?.errors) ? model.errors : [];
   document.getElementById('review-errors').replaceChildren(...errors.map((error) => element('li', error)));
+  const currentReviews = reviews.filter((review) => review.current);
+  const unresolved = currentReviews.some((review) => (
+    review.synthesis?.status !== 'complete'
+    || (review.reviewers || []).some((reviewer) => reviewer.status !== 'complete')
+    || (review.escalation?.required && !review.resolution)
+  ));
+  renderOrientation(document.querySelector('#review-view [data-orientation-panel]'), {
+    purpose: 'Inspect independent architecture evidence and explicit human resolution.',
+    state: reviews.length ? `${current} current · ${historical} historical / stale` : 'No architecture reviews',
+    attention: errors.length ? `${errors.length} review-record diagnostic(s).`
+      : !reviews.length ? 'No architecture review is recorded.'
+      : !currentReviews.length ? 'Only historical or stale reviews are available.'
+      : unresolved ? 'The current architecture review is incomplete or needs human resolution.'
+      : 'No unresolved review escalation is currently recorded.',
+    nextAction: currentReviews.length ? 'Expand the current review to inspect exact findings and resolution before approving in Workflow.'
+      : 'Return to Workflow to complete the architecture and independent review stages.',
+    alert: errors.length > 0,
+  });
 }

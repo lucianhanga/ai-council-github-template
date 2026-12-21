@@ -154,7 +154,7 @@ def make_statistics_observations(project):
 
 @unittest.skipUnless(shutil.which('node'), 'Node.js is required for browser regressions')
 class BrowserRegressionTests(unittest.TestCase):
-    def run_dashboard_script(self, script):
+    def run_dashboard_script(self, script, static_root=ROOT):
         chrome = next((path for path in (
             shutil.which('google-chrome'), shutil.which('chromium'),
             '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
@@ -198,7 +198,7 @@ class BrowserRegressionTests(unittest.TestCase):
             dashboard = DashboardServer(
                 host='127.0.0.1', port=0,
                 upstream_url=f'http://127.0.0.1:{upstream.server_port}',
-                dashboard_token='cao-admin', static_dir=ROOT / 'tools/dashboard',
+                dashboard_token='cao-admin', static_dir=static_root / 'tools/dashboard',
                 project_root=project, action_token='action-token',
             )
             original_handle_error = dashboard.httpd.handle_error
@@ -252,6 +252,38 @@ class BrowserRegressionTests(unittest.TestCase):
             'PASS statistics workspace', 'PASS statistics polling isolation',
         ):
             self.assertIn(marker, result.stdout)
+
+    def test_operator_orientation_in_real_chrome(self):
+        result = self.run_dashboard_script('browser_orientation.mjs')
+        for marker in (
+            'PASS shared operator orientation in real Chrome',
+            'PASS bootstrap current-work explanation in real Chrome',
+            'PASS current and recent lifecycle attempts preserve evidence and focus',
+            'PASS stale bootstrap orientation and recovery',
+        ):
+            self.assertIn(marker, result.stdout)
+
+    def test_initial_bootstrap_failure_orientation_in_real_chrome(self):
+        result = self.run_dashboard_script('browser_initial_bootstrap_failure.mjs')
+        self.assertIn('PASS initial bootstrap failure orientation', result.stdout)
+
+    def test_adopted_dashboard_loads_complete_module_graph_in_real_chrome(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            adopted = pathlib.Path(temporary) / 'adopted'
+            adopted.mkdir()
+            subprocess.run(['git', '-C', str(adopted), 'init', '-q'], check=True)
+            result = subprocess.run(
+                [sys.executable, str(ROOT / 'tools/adopt.py'), str(adopted), '--apply'],
+                cwd=ROOT, capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            imported = subprocess.run(
+                [sys.executable, '-c', 'import tools.council_dashboard'],
+                cwd=adopted, capture_output=True, text=True,
+            )
+            self.assertEqual(imported.returncode, 0, imported.stdout + imported.stderr)
+            browser = self.run_dashboard_script('browser_orientation.mjs', static_root=adopted)
+            self.assertIn('PASS stale bootstrap orientation and recovery', browser.stdout)
 
     def test_workflow_polling_survives_pending_cao_request(self):
         self.run_dashboard_script('browser_polling_regression.mjs')

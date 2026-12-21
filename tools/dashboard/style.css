@@ -42,6 +42,34 @@ summary:focus-visible, button:focus-visible, textarea:focus-visible, select:focu
 .section-heading { padding: 1rem 0 0.5rem; }
 .section-heading h2 { margin-bottom: 0; }
 .section-heading p { color: var(--muted); margin-top: 0.25rem; }
+.orientation-panel {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem;
+  padding: 1rem;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-block-start: 3px solid var(--mint);
+  border-radius: 14px;
+}
+.orientation-panel [data-orientation] {
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0.85rem 1rem;
+  background: #101b29;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+}
+.orientation-panel [data-orientation="purpose"] { color: var(--muted); }
+.orientation-panel [data-orientation="attention"] {
+  color: var(--amber);
+  border-inline-start: 4px solid var(--amber);
+}
+.orientation-panel [data-orientation="nextAction"] { border-inline-start: 4px solid var(--mint); }
+@media (max-width: 600px) {
+  .orientation-panel { grid-template-columns: 1fr; padding: 0.75rem; }
+}
 .terminal-list { display: grid; gap: 1rem; }
 .workflow-node summary { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
 .workflow-node-title { flex: 1; }
@@ -165,12 +193,48 @@ footer { color: var(--muted); padding: 2rem 0; font-size: 0.9rem; }
 #plan-preview-content { min-block-size: 4rem; }
 .bootstrap-card { margin-block: 1rem; }
 .bootstrap-card h3 { margin-block-start: 0; color: var(--mint); }
+.bootstrap-current-work {
+  display: grid;
+  gap: 0.75rem;
+  margin-block: 1rem;
+  padding: 1rem;
+  background: #101b29;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+.bootstrap-current-work h4, .bootstrap-current-work p { margin: 0; }
+.bootstrap-current-stage { font-size: 1.1rem; font-weight: 750; overflow-wrap: anywhere; }
+.bootstrap-current-work[role="alert"] .bootstrap-current-stage { color: var(--amber); }
+.bootstrap-next-action { color: var(--text); border-inline-start: 4px solid var(--mint); padding-inline-start: 0.75rem; overflow-wrap: anywhere; }
+.bootstrap-diagnostic { max-block-size: 14rem; user-select: text; }
+.bootstrap-stage-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.bootstrap-stage-list li { padding: 0.65rem; border: 1px solid var(--border); border-radius: 8px; color: var(--muted); overflow-wrap: anywhere; }
+.bootstrap-stage-list li[data-state="completed"] { border-block-start: 3px solid var(--mint); color: var(--text); }
+.bootstrap-stage-list li[data-state="current"] { border: 2px solid var(--mint); color: var(--mint); }
+.bootstrap-stage-list li[data-state="failed"] { border: 2px solid var(--amber); color: var(--amber); }
 #bootstrap-status, #bootstrap-details { overflow-wrap: anywhere; }
 #bootstrap-review-link { display: inline-flex; align-items: center; min-block-size: 2.75rem; font-weight: 650; }
 .lifecycle-controls { border-block-start: 1px solid var(--border); margin-block-start: 1rem; padding-block-start: 1rem; }
 .lifecycle-form { max-inline-size: 46rem; }
 .lifecycle-checkbox { display: flex; align-items: center; gap: 0.5rem; }
 .lifecycle-job { padding: 0.75rem; }
+.current-attempt { padding: 1rem; background: #101b29; border: 1px solid var(--mint); border-radius: 12px; }
+.current-attempt > h4 { margin-block: 0 0.75rem; color: var(--mint); }
+.lifecycle-job[data-current-attempt="true"] { border-inline-start: 4px solid var(--mint); }
+.lifecycle-job[data-status="failed"], .lifecycle-job[data-status="uncertain"] { border-inline-start-color: var(--amber); }
+.recent-attempts { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; }
+.recent-attempts > div { padding: 0 1rem 1rem; }
+@media (max-width: 600px) {
+  .current-attempt { padding: 0.75rem; }
+  .recent-attempts > div { padding: 0 0.75rem 0.75rem; }
+}
 @media (max-width: 800px) { .planning-layout { grid-template-columns: 1fr; } }
 .history-controls { display: flex; flex-wrap: wrap; gap: 0.75rem; }
 .history-controls label { min-inline-size: min(100%, 14rem); }

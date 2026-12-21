@@ -1,5 +1,6 @@
 """Offline tests for non-destructive overlays; run `python3 -m unittest discover -s tests -v`."""
 import hashlib
+import io
 import json
 import pathlib
 import shutil
@@ -7,6 +8,10 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
+from unittest import mock
+
+from tools import adopt as adopt_module
 
 TEMPLATE = pathlib.Path(__file__).resolve().parents[1]
 SCRIPT = TEMPLATE / 'tools/adopt.py'
@@ -24,11 +29,19 @@ class AdoptionTests(unittest.TestCase):
         (self.dest / '.gitignore').write_text('dist/\n')
         (self.dest / '.devcontainer').mkdir()
         (self.dest / '.devcontainer/devcontainer.json').write_text('{"name":"Legacy"}\n')
+        self.legacy_hashes = {}
 
-    def run_adopt(self, apply=False):
+    def run_adopt(self, apply=False, legacy_hashes=None):
         cmd = [sys.executable, str(SCRIPT), str(self.dest)]
         if apply:
             cmd.append('--apply')
+        if legacy_hashes is not None:
+            stdout = io.StringIO()
+            argv = [str(SCRIPT), str(self.dest)] + (['--apply'] if apply else [])
+            with mock.patch.object(adopt_module, 'LEGACY_MANAGED_HASHES', legacy_hashes), \
+                    mock.patch.object(sys, 'argv', argv), redirect_stdout(stdout):
+                returncode = adopt_module.main()
+            return subprocess.CompletedProcess(cmd, returncode, stdout.getvalue(), '')
         return subprocess.run(cmd, capture_output=True, text=True)
 
     def test_dry_run_makes_no_changes(self):
@@ -106,6 +119,7 @@ class AdoptionTests(unittest.TestCase):
             'tools/council_github.py',
             'tools/council_delivery.py',
             'tools/dashboard/delivery.js',
+            'tools/dashboard/orientation.js',
             'tests/test_dashboard.py',
             'tests/test_adopt.py',
             'tests/test_delivery.py',
@@ -116,6 +130,8 @@ class AdoptionTests(unittest.TestCase):
             'tests/browser_regressions.mjs',
             'tests/browser_cdp.mjs',
             'tests/browser_polling_regression.mjs',
+            'tests/browser_orientation.mjs',
+            'tests/browser_initial_bootstrap_failure.mjs',
             'tools/council_runs.py',
             'tools/council_review.py',
             'tools/council_planning.py',
@@ -130,6 +146,12 @@ class AdoptionTests(unittest.TestCase):
             'tests/test_bootstrap.py',
             'tests/test_statistics.py',
             'tools/dashboard/statistics.js',
+            'tools/dashboard/lifecycle.js',
+            'tools/dashboard/activity.js',
+            'tools/council_lifecycle.py',
+            'tools/council_jobs.py',
+            'tools/council_host_jobs.py',
+            'tools/council_project_credentials.py',
             'tests/test_publish.py',
             'tests/test_history.py',
             'tools/dashboard/history.js',
@@ -148,6 +170,48 @@ class AdoptionTests(unittest.TestCase):
         ):
             self.assertTrue((self.dest / relative).is_file(), relative)
             self.assertIn(relative, manifest['files'])
+
+    def test_adopted_dashboard_python_module_graph_imports(self):
+        (self.dest / '.devcontainer/devcontainer.json').unlink()
+        result = self.run_adopt(True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        imported = subprocess.run(
+            [sys.executable, '-c', 'import tools.council_dashboard'],
+            cwd=self.dest, capture_output=True, text=True,
+        )
+        self.assertEqual(imported.returncode, 0, imported.stdout + imported.stderr)
+
+    def write_legacy_dashboard_module(self, relative):
+        content = f'// recognized legacy fixture: {relative}\n'.encode()
+        self.legacy_hashes[relative] = hashlib.sha256(content).hexdigest()
+        path = self.dest / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+
+    def test_legacy_dashboard_modules_without_manifest_hashes_are_updated(self):
+        (self.dest / '.devcontainer/devcontainer.json').unlink()
+        for relative in ('tools/dashboard/lifecycle.js', 'tools/dashboard/activity.js'):
+            self.write_legacy_dashboard_module(relative)
+        manifest = self.dest / '.ai/council/template-manifest.json'
+        manifest.parent.mkdir(parents=True, exist_ok=True)
+        manifest.write_text(json.dumps({'schema': 1, 'source': str(TEMPLATE), 'files': {}}))
+        result = self.run_adopt(True, legacy_hashes=self.legacy_hashes)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('recognized legacy template version', result.stdout)
+        for relative in ('tools/dashboard/lifecycle.js', 'tools/dashboard/activity.js'):
+            self.assertEqual((self.dest / relative).read_bytes(), (TEMPLATE / relative).read_bytes())
+
+    def test_customized_legacy_dashboard_module_is_preserved(self):
+        (self.dest / '.devcontainer/devcontainer.json').unlink()
+        self.write_legacy_dashboard_module('tools/dashboard/lifecycle.js')
+        customized = self.dest / 'tools/dashboard/activity.js'
+        customized.parent.mkdir(parents=True, exist_ok=True)
+        customized.write_text('// project-customized activity\n')
+        result = self.run_adopt(True, legacy_hashes=self.legacy_hashes)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual((self.dest / 'tools/dashboard/lifecycle.js').read_bytes(), (TEMPLATE / 'tools/dashboard/lifecycle.js').read_bytes())
+        self.assertEqual(customized.read_text(), '// project-customized activity\n')
+        self.assertIn('CONFLICT (existing customization preserved)', result.stdout)
 
     def test_delivery_project_state_and_dirty_worktrees_are_preserved(self):
         (self.dest / '.devcontainer/devcontainer.json').unlink()

@@ -1417,7 +1417,7 @@ class DashboardTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which('node'), 'Node.js is required for JavaScript syntax validation')
     def test_javascript_is_syntactically_valid(self):
-        for name in ('app.js', 'delivery.js', 'agents.js', 'review.js', 'planning.js', 'history.js', 'statistics.js', 'lifecycle.js', 'activity.js'):
+        for name in ('app.js', 'delivery.js', 'agents.js', 'review.js', 'planning.js', 'history.js', 'statistics.js', 'lifecycle.js', 'activity.js', 'orientation.js'):
             with self.subTest(script=name):
                 script = pathlib.Path(__file__).resolve().parents[1] / 'tools' / 'dashboard' / name
                 result = subprocess.run(['node', '--check', str(script)], capture_output=True, text=True)
@@ -1451,12 +1451,104 @@ assert.equal(sanitizeTerminalText('x'.repeat(10000) + '\b'.repeat(10000) + 'ok')
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    @unittest.skipUnless(shutil.which('node'), 'Node.js is required for bootstrap presentation validation')
+    def test_bootstrap_presentation_maps_known_and_unknown_diagnostics(self):
+        script = r"""
+import assert from 'node:assert/strict';
+import { deriveBootstrapPresentation } from './tools/dashboard/lifecycle.js';
+const known = deriveBootstrapPresentation({
+  name: 'Post-It Wall', stage: 'discovery', status: 'uncertain', error: 'Provider polling timed out',
+}, []);
+assert.equal(known.stageLabel, 'Discovery');
+assert.equal(known.statusLabel, 'Outcome uncertain');
+assert.match(known.cause, /did not observe a final provider result/i);
+assert.equal(known.diagnostic, 'Provider polling timed out');
+assert.match(known.nextAction, /Resume bootstrap/);
+assert.match(known.nextAction, /Reconcile missing session/);
+assert.deepEqual(known.stages.map((stage) => stage.state), ['failed', 'pending', 'pending', 'pending', 'pending']);
+assert.equal(known.alert, true);
+const unknown = deriveBootstrapPresentation({
+  name: 'Post-It Wall', stage: 'architecture', status: 'failed', error: 'Unexpected disk condition X',
+}, []);
+assert.match(unknown.cause, /does not identify a safe specific cause/i);
+assert.equal(unknown.diagnostic, 'Unexpected disk condition X');
+assert.match(unknown.nextAction, /Review the exact diagnostic/);
+assert.doesNotMatch(unknown.nextAction, /Reconcile missing session/);
+assert.doesNotMatch(unknown.cause, /provider result/i);
+assert.deepEqual(unknown.stages.map((stage) => stage.state), ['completed', 'failed', 'pending', 'pending', 'pending']);
+const approval = deriveBootstrapPresentation({
+  name: 'Post-It Wall', stage: 'awaiting-approval', status: 'waiting-approval', error: null,
+}, []);
+assert.equal(approval.statusLabel, 'Waiting for human approval');
+assert.match(approval.nextAction, /Approve architecture and generate plan/);
+assert.deepEqual(approval.stages.map((stage) => stage.state), ['completed', 'completed', 'completed', 'current', 'pending']);
+const fromJob = deriveBootstrapPresentation({
+  name: 'Post-It Wall', stage: 'discovery', status: 'failed', error: null,
+}, [{jobId: 'older', type: 'bootstrap-run', status: 'failed', stage: 'discovery', error: 'older error', updatedAt: '2026-12-20T10:00:00Z'},
+    {jobId: 'latest', type: 'bootstrap-run', status: 'failed', stage: 'discovery', error: 'latest exact error', updatedAt: '2026-12-20T11:00:00Z'}]);
+assert.equal(fromJob.diagnostic, 'latest exact error');
+"""
+        result = subprocess.run(
+            ['node', '--input-type=module', '--eval', script],
+            cwd=pathlib.Path(__file__).resolve().parents[1], capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    @unittest.skipUnless(shutil.which('node'), 'Node.js is required for orientation rendering validation')
+    def test_orientation_renderer_updates_only_meaningful_changes(self):
+        script = r"""
+import assert from 'node:assert/strict';
+import { renderOrientation } from './tools/dashboard/orientation.js';
+function element(tag) {
+  return {
+    tagName: tag, children: [], attributes: {}, dataset: {}, textContent: '', mutations: 0,
+    append(...nodes) { this.children.push(...nodes); this.mutations += nodes.length; },
+    setAttribute(name, value) { this.attributes[name] = value; },
+    getAttribute(name) { return this.attributes[name]; },
+    querySelector(selector) {
+      const key = selector.match(/"(.+?)"/)[1];
+      return this.children.find((node) => node.dataset.orientation === key) || null;
+    },
+  };
+}
+const container = element('section');
+container.ownerDocument = {createElement: (tag) => element(tag)};
+renderOrientation(container, {
+  purpose: 'Post-it Wall', state: 'Discovery failed', attention: 'Vision is missing',
+  nextAction: 'Reconcile the missing discovery session', alert: true,
+});
+assert.equal(container.children.length, 4);
+assert.equal(container.getAttribute('role'), 'alert');
+assert.match(container.children.map((node) => node.textContent).join('\n'), /Post-it Wall/);
+assert.match(container.children.map((node) => node.textContent).join('\n'), /Discovery failed/);
+assert.match(container.children.map((node) => node.textContent).join('\n'), /Vision is missing/);
+assert.match(container.children.map((node) => node.textContent).join('\n'), /Reconcile/);
+const mutations = container.mutations;
+renderOrientation(container, {
+  purpose: 'Post-it Wall', state: 'Discovery failed', attention: 'Vision is missing',
+  nextAction: 'Reconcile the missing discovery session', alert: true,
+});
+assert.equal(container.mutations, mutations);
+renderOrientation(container, {purpose: 'Post-it Wall', state: 'Discovery running', attention: '', nextAction: 'Wait'});
+assert.equal(container.getAttribute('role'), 'status');
+"""
+        result = subprocess.run(
+            ['node', '--input-type=module', '--eval', script],
+            cwd=pathlib.Path(__file__).resolve().parents[1], capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_index_uses_native_collapsible_nodes(self):
         status, body = self.request('/')
         self.assertEqual(status, 200)
         html = body.decode()
         self.assertIn('<details', html)
         self.assertIn('<summary', html)
+
+    def test_orientation_script_is_served(self):
+        status, body = self.request('/orientation.js')
+        self.assertEqual(status, 200)
+        self.assertIn(b'export function renderOrientation', body)
 
     def test_delivery_script_is_served(self):
         status, body = self.request('/delivery.js')
