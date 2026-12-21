@@ -253,6 +253,11 @@ class BrowserRegressionTests(unittest.TestCase):
         ):
             self.assertIn(marker, result.stdout)
 
+    def test_operator_orientation_in_real_chrome(self):
+        result = self.run_dashboard_script('browser_orientation.mjs')
+        for marker in ('PASS shared operator orientation in real Chrome', 'PASS bootstrap current-work explanation in real Chrome', 'PASS current and recent lifecycle attempts preserve evidence and focus'):
+            self.assertIn(marker, result.stdout)
+
     def test_workflow_polling_survives_pending_cao_request(self):
         self.run_dashboard_script('browser_polling_regression.mjs')
 

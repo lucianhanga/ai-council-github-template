@@ -41,7 +41,7 @@ STAGES = ('discovery', 'architecture', 'review', 'synthesis', 'awaiting-approval
 STATUSES = ('ready', 'running', 'waiting-approval', 'complete', 'failed', 'uncertain')
 STATE_FIELDS = {
     'schema', 'name', 'description', 'stage', 'status', 'artifacts', 'sessions', 'runs', 'providerRuns',
-    'baseline', 'worktree', 'reviewId', 'error', 'createdAt', 'updatedAt',
+    'baseline', 'worktree', 'reviewId', 'error', 'replacements', 'createdAt', 'updatedAt',
 }
 PROVIDERS = {
     'discovery': ('developer', 'kimi_cli'), 'architecture': ('developer', 'kimi_cli'),
@@ -82,7 +82,7 @@ def new_state(name, description):
         'schema': 1, 'name': bounded(name, 'Application name', 100),
         'description': bounded(description, 'Application description', 4000),
         'stage': 'discovery', 'status': 'ready', 'artifacts': {}, 'sessions': {}, 'runs': {}, 'providerRuns': {},
-        'baseline': '', 'worktree': '', 'reviewId': None, 'error': None, 'createdAt': observed, 'updatedAt': observed,
+        'baseline': '', 'worktree': '', 'reviewId': None, 'error': None, 'replacements': {}, 'createdAt': observed, 'updatedAt': observed,
     }
 
 
@@ -97,7 +97,7 @@ def validate_state(state):
         raise BootstrapError('Bootstrap baseline is invalid')
     if not isinstance(state['worktree'], str) or len(state['worktree']) > 256 or (state['worktree'] and (state['worktree'].startswith('/') or '..' in pathlib.Path(state['worktree']).parts)):
         raise BootstrapError('Bootstrap worktree is invalid')
-    for field in ('artifacts', 'sessions', 'runs'):
+    for field in ('artifacts', 'sessions', 'runs', 'replacements'):
         if not isinstance(state[field], dict) or len(state[field]) > 20:
             raise BootstrapError('Bootstrap state maps are invalid')
         for key, value in state[field].items():
@@ -153,6 +153,7 @@ def load_state(root):
             state.setdefault('baseline', '')
             state.setdefault('worktree', '')
             state.setdefault('providerRuns', {})
+            state.setdefault('replacements', {})
         return validate_state(state)
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
         raise BootstrapError('Bootstrap state is unavailable or malformed') from error
@@ -586,6 +587,8 @@ def adopt_late_artifact(root, state, role, relative, path, provider_options, all
         return False
     provider_worktree = pathlib.Path(worktree).resolve() if worktree is not None else pathlib.Path(root).resolve()
     if not path.exists():
+        if state['replacements'].get(role) == existing_session:
+            return False
         raise BootstrapError(f'{role} late artifact {relative} is missing')
     terminal_lister = provider_options.get('terminal_lister') or read_session_terminals
     terminal_reader = provider_options.get('terminal_reader') or (lambda identity: read_current_terminal(
@@ -622,6 +625,7 @@ def adopt_late_artifact(root, state, role, relative, path, provider_options, all
         raise BootstrapError('Late artifact provider identity or working directory does not match')
     digest = stable_artifact_digest(root, path)
     state['artifacts'][relative] = digest
+    state['replacements'].pop(role, None)
     state['status'] = 'running'
     state['error'] = None
     write_state(root, state)
@@ -673,18 +677,20 @@ def reviewer_original_run(root, state, role, worktree, provider_options, statuse
     return recorded_provider_result(state, role), current
 
 
-def generate_artifact(root, state, role, session, relative, prompt, provider_options, allow_late=False):
+def generate_artifact(root, state, role, session, relative, prompt, provider_options, allow_late=False, force_new=False):
     path = safe_path(root, relative)
     if adopt_late_artifact(root, state, role, relative, path, provider_options, allow_late):
         return path
     expected = state['artifacts'].get(relative)
     if path.exists() and expected == artifact_digest(path):
+        if state['replacements'].pop(role, None) is not None:
+            write_state(root, state)
         return path
     if path.exists() and not expected:
         raise BootstrapError(f'{relative} already exists; explicit resume is required')
     if path.exists() and expected and expected != artifact_digest(path):
         raise BootstrapError(f'{relative} changed after its recorded stage')
-    existing_session = state['sessions'].get(role)
+    existing_session = None if force_new else state['sessions'].get(role)
     if existing_session:
         session = existing_session
     state['sessions'][role] = session if session.startswith('cao-') else f'cao-{session}'
@@ -696,6 +702,7 @@ def generate_artifact(root, state, role, session, relative, prompt, provider_opt
     if path.is_symlink() or not path.is_file() or path.stat().st_size > 1024 * 1024:
         raise BootstrapError(f'{role} did not produce a bounded {relative}')
     state['artifacts'][relative] = artifact_digest(path)
+    state['replacements'].pop(role, None)
     state['sessions'][role] = result['session']
     state['status'] = 'running'
     write_state(root, state)
@@ -703,7 +710,8 @@ def generate_artifact(root, state, role, session, relative, prompt, provider_opt
 
 
 def run_inception(root, name=None, description=None, runner=None, terminal_lister=None,
-                  terminal_reader=None, result_reader=None, reconcile=False, working_directory_reader=None):
+                  terminal_reader=None, result_reader=None, reconcile=False, working_directory_reader=None,
+                  recovery_session=None, active_session_lister=None):
     root = pathlib.Path(root).resolve()
     if bootstrap_path(root).exists():
         state = load_state(root)
@@ -724,13 +732,34 @@ def run_inception(root, name=None, description=None, runner=None, terminal_liste
         state = new_state(name, description)
         state['worktree'] = os.environ.get('COUNCIL_BOOTSTRAP_WORKTREE', '')
         write_state(root, state)
+    force_new_discovery = False
     if reconcile:
-        if state['stage'] != 'synthesis' or not state['reviewId']:
-            raise BootstrapError('Only unresolved failed or uncertain synthesis can be reconciled')
-        return complete_synthesis(
-            root, state['reviewId'], runner=runner, terminal_lister=terminal_lister,
-            terminal_reader=terminal_reader, result_reader=result_reader, reconcile=True,
-        )
+        if state['stage'] == 'synthesis' and state['reviewId']:
+            return complete_synthesis(
+                root, state['reviewId'], runner=runner, terminal_lister=terminal_lister,
+                terminal_reader=terminal_reader, result_reader=result_reader, reconcile=True,
+            )
+        if state['stage'] != 'discovery' or state['status'] not in ('failed', 'uncertain'):
+            raise BootstrapError('Only failed or uncertain discovery or unresolved synthesis can be reconciled')
+        recorded_session = state['sessions'].get('discovery')
+        if not recorded_session:
+            raise BootstrapError('Discovery reconciliation requires a recorded provider session')
+        vision = safe_path(root, 'docs/product/vision.md')
+        if vision.is_symlink() or vision.exists():
+            raise BootstrapError('Existing discovery vision requires review before reconciliation')
+        sessions = active_session_lister() if active_session_lister else list_active_sessions(runner)
+        recovery_session = recovery_session or f'bootstrap-discovery-recovery-{uuid.uuid4().hex[:12]}'
+        recovery_session = bounded(recovery_session, 'Recovery session', 95)
+        expected_recorded = recorded_session if recorded_session.startswith('cao-') else f'cao-{recorded_session}'
+        expected_recovery = recovery_session if recovery_session.startswith('cao-') else f'cao-{recovery_session}'
+        if expected_recorded in sessions:
+            raise BootstrapError('The recorded discovery session is still active')
+        if expected_recovery in sessions:
+            raise BootstrapError('The replacement discovery session is still active')
+        state['sessions']['discovery'] = expected_recovery
+        state['replacements']['discovery'] = expected_recovery
+        write_state(root, state)
+        force_new_discovery = True
     if state['stage'] == 'awaiting-approval' or state['stage'] == 'complete':
         return state
     if state['reviewId']:
@@ -744,7 +773,7 @@ def run_inception(root, name=None, description=None, runner=None, terminal_liste
                 root, existing_review['reviewId'], runner=runner, terminal_lister=terminal_lister,
                 terminal_reader=terminal_reader, result_reader=result_reader,
             )
-    late_recovery = state['status'] in ('failed', 'uncertain')
+    late_recovery = not force_new_discovery and state['status'] in ('failed', 'uncertain')
     provider_options = {
         'runner': runner, 'terminal_lister': terminal_lister,
         'terminal_reader': terminal_reader, 'result_reader': result_reader,
@@ -760,7 +789,8 @@ def run_inception(root, name=None, description=None, runner=None, terminal_liste
         "accessibility/responsive behavior, non-goals, measurable acceptance criteria, and assumptions. "
         "Do not write application code or modify workflow state."
     )
-    generate_artifact(root, state, 'discovery', 'bootstrap-discovery', 'docs/product/vision.md', vision_prompt, provider_options, allow_late=late_recovery)
+    discovery_session = recovery_session if force_new_discovery else state['sessions'].get('discovery', 'bootstrap-discovery')
+    generate_artifact(root, state, 'discovery', discovery_session, 'docs/product/vision.md', vision_prompt, provider_options, allow_late=late_recovery, force_new=force_new_discovery)
     set_workflow_stage(root, 'D1', 'in-progress', 'kimi', ['docs/product/vision.md'])
     state['stage'] = 'architecture'
     write_state(root, state)

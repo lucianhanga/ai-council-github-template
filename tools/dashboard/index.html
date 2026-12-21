@@ -32,9 +32,24 @@
         <h2 id="workflow-title">Workflow</h2>
         <p>Stages, decisions, quality evidence, and exact CAO terminal activity.</p>
       </div>
+      <div class="orientation-panel" data-orientation-panel></div>
       <p id="workflow-status" class="status-line" role="status" aria-live="polite"></p>
       <section id="bootstrap-card" class="delivery-panel bootstrap-card" aria-labelledby="bootstrap-title">
         <h3 id="bootstrap-title">Product bootstrap</h3>
+        <section id="bootstrap-current-work" class="bootstrap-current-work" aria-labelledby="bootstrap-current-work-title" role="status" aria-live="polite" aria-atomic="true">
+          <h4 id="bootstrap-current-work-title">Current work</h4>
+          <p id="bootstrap-current-stage" class="bootstrap-current-stage">Current stage: Not started</p>
+          <p id="bootstrap-current-cause">No product bootstrap has started.</p>
+          <pre id="bootstrap-diagnostic-block" class="bootstrap-diagnostic" role="region" aria-label="Exact bootstrap diagnostic" tabindex="0" hidden><code id="bootstrap-diagnostic"></code></pre>
+          <p id="bootstrap-next-action" class="bootstrap-next-action">Next action: Enter an application name and description, then select Start bootstrap.</p>
+          <ol id="bootstrap-stage-list" class="bootstrap-stage-list" aria-label="Bootstrap progress" role="list">
+            <li data-stage="discovery" data-state="pending">Discovery: Pending</li>
+            <li data-stage="architecture" data-state="pending">Architecture: Pending</li>
+            <li data-stage="review" data-state="pending">Independent review: Pending</li>
+            <li data-stage="approval" data-state="pending">Human approval: Pending</li>
+            <li data-stage="planning" data-state="pending">Planning: Pending</li>
+          </ol>
+        </section>
         <p id="bootstrap-status" role="status" aria-live="polite">Bootstrap status: not started.</p>
         <p id="bootstrap-details" class="status-line"></p>
         <a id="bootstrap-review-link" href="#review" hidden>Open architecture review</a>
@@ -60,7 +75,17 @@
             <button type="submit">Approve architecture and generate plan</button>
           </form>
           <p id="lifecycle-action-status" class="plan-form-status" role="status" aria-live="polite"></p>
-          <div id="lifecycle-jobs" class="run-list" aria-label="Recent lifecycle jobs"></div>
+          <div id="lifecycle-jobs" class="run-list" aria-label="Lifecycle attempts">
+            <section id="current-attempt" class="current-attempt" aria-labelledby="current-attempt-title">
+              <h4 id="current-attempt-title">Current attempt</h4>
+              <div id="current-lifecycle-job" class="run-list"></div>
+              <p id="no-lifecycle-jobs" class="empty-state">No lifecycle actions have been submitted.</p>
+            </section>
+            <details id="recent-attempts" class="recent-attempts" hidden>
+              <summary>Recent attempts (0)</summary>
+              <div id="recent-lifecycle-jobs" class="run-list"></div>
+            </details>
+          </div>
         </section>
       </section>
       <div id="workflow-stages" class="workflow-stages" hidden></div>
@@ -106,6 +131,7 @@
         <h2 id="plan-title">Plan</h2>
         <p>Create and edit a small-product backlog, approve an exact revision, and preview publication. Nothing is written to GitHub.</p>
       </div>
+      <div class="orientation-panel" data-orientation-panel></div>
       <p id="plan-status" class="status-line" role="status" aria-live="polite">Loading local plan…</p>
       <section class="delivery-panel" aria-labelledby="milestones-title">
         <h3 id="milestones-title">Milestones</h3>
@@ -221,6 +247,7 @@
         <h2 id="progress-title">Progress</h2>
         <p>Current issue counts and iteration context from the last complete host-run snapshot.</p>
       </div>
+      <div class="orientation-panel" data-orientation-panel></div>
       <p id="delivery-status" class="status-line" role="status" aria-live="polite">No delivery data loaded.</p>
       <div id="delivery-project" class="project-link"></div>
       <dl id="delivery-context" class="metadata-grid"></dl>
@@ -241,6 +268,7 @@
         <h2 id="history-title">History</h2>
         <p>Explicit complete snapshots, count-based progress, and corrections. Missing baselines and time gaps are not zero activity.</p>
       </div>
+      <div class="orientation-panel" data-orientation-panel></div>
       <div class="history-controls">
         <label for="history-iteration">Iteration<select id="history-iteration" name="history-iteration"><option value="all">All work</option></select></label>
         <label for="history-mode">Chart<select id="history-mode" name="history-mode"><option value="burndown">Burndown</option><option value="burnup">Burn-up</option></select></label>
@@ -279,6 +307,7 @@
         <h2 id="backlog-title">Backlog</h2>
         <p>Filter the current repository-scoped snapshot. GitHub remains the authority.</p>
       </div>
+      <div class="orientation-panel" data-orientation-panel></div>
       <search>
         <form id="backlog-filters" class="backlog-filters" action="#backlog" method="get">
           <div class="filter-field">
@@ -306,6 +335,7 @@
         <h2 id="agents-title">Agents</h2>
         <p>Linked issue and OpenSpec work, exact CAO identity, and current/past run metadata.</p>
       </div>
+      <div class="orientation-panel" data-orientation-panel></div>
       <p id="agents-status" class="status-line" role="status" aria-live="polite">No linked agent runs loaded.</p>
       <details class="stage informational">
         <summary>Link an exact run manually</summary>
@@ -335,6 +365,7 @@ python3 tools/council_runs.py link --terminal &lt;terminal-id&gt; --incarnation 
         <h2 id="activity-title">Activity</h2>
         <p>Incremental provider output and exact CAO identity/status. Output chunks are not token counts or a guaranteed complete transcript.</p>
       </div>
+      <div class="orientation-panel" data-orientation-panel></div>
       <p><a id="activity-workflow-link" href="#workflow">Open Workflow for lifecycle events and follow-up communication states</a></p>
       <p id="activity-status" class="status-line" role="status" aria-live="polite">No current agent activity loaded.</p>
       <p id="activity-empty" class="empty-state">Start or resume work to see current provider activity. Historical output is unavailable when CAO no longer retains the exact terminal.</p>
@@ -347,6 +378,7 @@ python3 tools/council_runs.py link --terminal &lt;terminal-id&gt; --incarnation 
         <h2 id="review-title">Review</h2>
         <p>Exact-revision Claude Code and Codex findings, Kimi synthesis, and explicit human resolution.</p>
       </div>
+      <div class="orientation-panel" data-orientation-panel></div>
       <p id="review-status" class="status-line" role="status" aria-live="polite">No architecture reviews loaded.</p>
       <details class="stage informational">
         <summary>How review evidence is recorded</summary>
@@ -368,6 +400,7 @@ python3 tools/council_runs.py link --terminal &lt;terminal-id&gt; --incarnation 
         <h2 id="statistics-title">Statistics</h2>
         <p>Provider/role/health, duration censoring, and observed parallelism. Missing evidence is unknown, never zero.</p>
       </div>
+      <div class="orientation-panel" data-orientation-panel></div>
       <p id="statistics-status" class="status-line" role="status" aria-live="polite">Loading exact-run statistics…</p>
       <div class="planning-layout">
         <section class="delivery-panel" aria-labelledby="provider-title"><h3 id="provider-title">Current providers</h3><table id="provider-table"><thead><tr><th scope="col">Provider</th><th scope="col">Runs</th></tr></thead><tbody></tbody></table></section>

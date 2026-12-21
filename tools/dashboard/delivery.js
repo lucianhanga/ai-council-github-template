@@ -1,3 +1,5 @@
+import { renderOrientation } from './orientation.js';
+
 const VIEW_NAMES = new Set(['workflow', 'plan', 'progress', 'history', 'backlog', 'agents', 'activity', 'review', 'statistics']);
 const GROUPS = [
   ['sprint', 'Selected sprint'],
@@ -269,6 +271,27 @@ export function renderDelivery(model, elements = {}) {
   if (focusedKey) {
     const replacement = [...document.querySelectorAll('[data-delivery-focus]')].find((node) => node.dataset.deliveryFocus === focusedKey);
     replacement?.focus();
+  }
+  const attentionItems = Array.isArray(model.attention) ? model.attention : [];
+  for (const view of ['progress', 'backlog']) {
+    const items = view === 'backlog' ? filteredItems(model) : [];
+    const eligible = view === 'backlog' ? items.length : model.counts?.total ?? coverage.eligible ?? 'unknown';
+    renderOrientation(document.querySelector(`#${view}-view [data-orientation-panel]`), {
+      purpose: view === 'progress'
+        ? 'Understand GitHub delivery progress from the latest complete host snapshot.'
+        : 'Filter eligible GitHub issues without changing GitHub.',
+      state: model.complete ? `${model.freshness || 'unknown'} snapshot · ${eligible} eligible issues` : 'No complete snapshot',
+      attention: messages.length ? `${messages.length} sync diagnostic(s); the snapshot may be incomplete or stale.`
+        : !model.complete ? 'No complete GitHub snapshot is available.'
+        : attentionItems.length ? `${attentionItems.length} issue(s) need status or dependency attention.`
+        : view === 'backlog' && !items.length ? 'No eligible issues match the current filter.'
+        : 'No current sync or issue attention.',
+      nextAction: messages.length || !model.complete ? 'Run the host delivery sync, then review the refreshed evidence. The browser does not write GitHub.'
+        : view === 'progress' ? 'Review the counts and Attention section, or open Backlog to filter eligible work.'
+        : items.length ? 'Select an issue to inspect it on GitHub, or open Plan to start eligible implementation.'
+        : 'Adjust the filters or open Plan to review the local backlog.',
+      alert: messages.length > 0,
+    });
   }
 }
 

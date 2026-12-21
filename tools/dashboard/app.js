@@ -4,8 +4,9 @@ import { renderReviews } from '/review.js';
 import { renderPlan } from '/planning.js';
 import { renderHistory } from '/history.js';
 import { renderStatistics } from '/statistics.js';
-import { initLifecycle, renderLifecycleJobs, renderNext, renderNextError, renderHostControls } from '/lifecycle.js';
+import { initLifecycle, renderLifecycleJobs, renderNext, renderNextError, renderHostControls, renderBootstrapCurrentWork } from '/lifecycle.js';
 import { initActivity, openActivityTerminal, renderActivity, setActivityError } from '/activity.js';
+import { renderOrientation } from './orientation.js';
 
 const state = {
   actionToken: '',
@@ -623,6 +624,15 @@ async function refreshStatistics() {
 }
 
 function renderBootstrap(model) {
+  const presentation = renderBootstrapCurrentWork(model);
+  renderOrientation(document.querySelector('#workflow-view [data-orientation-panel]'), {
+    purpose: `${presentation.name} product bootstrap and recovery.`,
+    state: `${presentation.stageLabel} · ${presentation.statusLabel}`,
+    attention: presentation.alert || presentation.status === 'waiting-approval'
+      ? presentation.cause : 'No immediate bootstrap attention is required.',
+    nextAction: presentation.nextAction,
+    alert: presentation.alert,
+  });
   const status = byId('bootstrap-status');
   const details = byId('bootstrap-details');
   const name = typeof model?.name === 'string' ? model.name : 'No application';
@@ -638,7 +648,6 @@ function renderBootstrap(model) {
   const information = [];
   if (typeof model?.reviewId === 'string') information.push(`Review ${model.reviewId.slice(0, 12)}`);
   if (current === 'waiting-approval') information.push('Human architecture approval required before planning.');
-  if (typeof model?.error === 'string' && model.error) information.push(`Diagnostic: ${model.error.slice(0, 500)}`);
   if (model?.sessions && typeof model.sessions === 'object') {
     const sessions = Object.entries(model.sessions).slice(0, 8).map(([role, session]) => `${role}: ${String(session).slice(0, 128)}`);
     if (sessions.length) information.push(`Sessions: ${sessions.join(', ')}`);

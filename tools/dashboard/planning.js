@@ -1,3 +1,5 @@
+import { renderOrientation } from './orientation.js';
+
 const cards = new Map();
 const milestoneCards = new Map();
 let fieldSequence = 0;
@@ -512,4 +514,17 @@ export function renderPlan(model, actionToken = planningToken, onModel = modelHa
   }
   const errors = Array.isArray(model?.errors) ? model.errors : [];
   document.getElementById('plan-errors').replaceChildren(...errors.map((error) => element('li', error)));
+  const noItems = items.length === 0;
+  renderOrientation(document.querySelector('#plan-view [data-orientation-panel]'), {
+    purpose: 'Edit the local backlog and control implementation, review, and publication.',
+    state: `${items.length} work items · ${milestones.length} milestones · ${approvalStatus}`,
+    attention: errors.length ? `${errors.length} plan diagnostic(s); existing drafts and evidence remain available.`
+      : noItems ? 'The local plan has no work items yet.'
+      : approvalStatus !== 'approved' ? 'The current plan revision is not approved.'
+      : 'No current plan diagnostics. Publication and implementation still require explicit actions.',
+    nextAction: noItems ? 'Create a work item or return to Workflow to generate a plan.'
+      : approvalStatus !== 'approved' ? 'Review the work items, then enter a human approver and select Approve current revision.'
+      : 'Preview publication, publish the approved plan, or choose an eligible issue for implementation.',
+    alert: errors.length > 0,
+  });
 }

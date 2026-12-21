@@ -849,6 +849,169 @@ class BootstrapStateTests(unittest.TestCase):
                 self.assertEqual(calls, [])
                 self.assertEqual(self.model.bootstrap_path(self.root).read_bytes(), before)
 
+    def failed_discovery(self, root):
+        root.mkdir(parents=True, exist_ok=True)
+        state = self.model.new_state('Post-it Wall', 'Small local notes')
+        state['status'] = 'failed'
+        state['error'] = 'Provider reported a failed result'
+        state['sessions']['discovery'] = 'cao-old-discovery'
+        state['providerRuns']['discovery'] = {
+            'terminalId': 'deadbeef', 'session': 'cao-old-discovery', 'incarnation': 'inc-old',
+            'provider': 'kimi_cli', 'worktree': str(root.resolve()),
+        }
+        self.model.write_state(root, state)
+        return state
+
+    def test_reconcile_discovery_launches_one_forced_new_session(self):
+        self.failed_discovery(self.root)
+        recovery = 'bootstrap-discovery-recovery-test'
+        with mock.patch.object(self.model, 'list_active_sessions', return_value=set()), \
+                mock.patch.object(self.model, 'generate_artifact', side_effect=RuntimeError('stop after launch')) as generate:
+            with self.assertRaisesRegex(RuntimeError, 'stop after launch'):
+                self.model.run_inception(self.root, reconcile=True, recovery_session=recovery)
+        self.assertEqual(generate.call_args.args[3], recovery)
+        self.assertTrue(generate.call_args.kwargs['force_new'])
+        self.assertFalse(generate.call_args.kwargs['allow_late'])
+        state = self.model.load_state(self.root)
+        self.assertEqual(state['sessions']['discovery'], f'cao-{recovery}')
+
+    def test_reconcile_discovery_refuses_artifact_active_or_unknown_sessions(self):
+        cases = ('existing-artifact', 'active-old', 'active-replacement', 'unknown', 'not-failed')
+        for case in cases:
+            with self.subTest(case=case):
+                root = self.root / case
+                state = self.failed_discovery(root)
+                if case == 'not-failed':
+                    state['status'] = 'ready'
+                    self.model.write_state(root, state)
+                vision = root / 'docs/product/vision.md'
+                if case == 'existing-artifact':
+                    vision.parent.mkdir(parents=True)
+                    vision.write_text('Existing vision')
+                sessions = {
+                    'active-old': {'cao-old-discovery'},
+                    'active-replacement': {'cao-bootstrap-discovery-recovery-test'},
+                }.get(case, set())
+                with mock.patch.object(self.model, 'list_active_sessions', side_effect=self.model.BootstrapError('unavailable') if case == 'unknown' else None, return_value=sessions), \
+                        mock.patch.object(self.model, 'generate_artifact') as generate:
+                    with self.assertRaises(self.model.BootstrapError):
+                        self.model.run_inception(root, reconcile=True, recovery_session='bootstrap-discovery-recovery-test')
+                generate.assert_not_called()
+
+    def test_uncertain_discovery_replacement_is_reused_by_ordinary_resume(self):
+        self.failed_discovery(self.root)
+        recovery = 'bootstrap-discovery-recovery-test'
+        with mock.patch.object(self.model, 'list_active_sessions', return_value=set()), \
+                mock.patch.object(self.model, 'run_provider', side_effect=self.model.BootstrapUncertain('lost launch', f'cao-{recovery}')):
+            with self.assertRaises(self.model.BootstrapUncertain):
+                self.model.run_inception(self.root, reconcile=True, recovery_session=recovery)
+        state = self.model.load_state(self.root)
+        self.assertEqual(state['sessions']['discovery'], f'cao-{recovery}')
+        state['status'] = 'uncertain'
+        self.model.write_state(self.root, state)
+        with mock.patch.object(self.model, 'generate_artifact', side_effect=RuntimeError('stop resume')) as generate:
+            with self.assertRaisesRegex(RuntimeError, 'stop resume'):
+                self.model.run_inception(self.root)
+        self.assertEqual(generate.call_args.args[3], f'cao-{recovery}')
+        self.assertFalse(generate.call_args.kwargs['force_new'])
+        self.assertTrue(generate.call_args.kwargs['allow_late'])
+
+    def test_uncertain_discovery_resume_observes_exact_replacement_without_relaunch(self):
+        self.failed_discovery(self.root)
+        session = 'cao-bootstrap-discovery-recovery-test'
+        state = self.model.load_state(self.root)
+        state['status'] = 'uncertain'
+        state['sessions']['discovery'] = session
+        state['providerRuns']['discovery'] = {
+            'terminalId': 'cafe1234', 'session': session, 'incarnation': 'inc-replacement',
+            'provider': 'kimi_cli', 'worktree': str(self.root.resolve()),
+        }
+        state['replacements']['discovery'] = session
+        self.model.write_state(self.root, state)
+        vision = self.root / 'docs/product/vision.md'
+        statuses = iter(['processing', 'completed'])
+        calls = []
+        def runner(arguments):
+            calls.append(arguments)
+            self.fail('ordinary resume must not launch or resend')
+        def read_terminal(terminal_id):
+            status = next(statuses)
+            current = {
+                'id': 'cafe1234', 'session_name': session, 'session_incarnation_id': 'inc-replacement',
+                'provider': 'kimi_cli', 'worktree': str(self.root.resolve()), 'status': status,
+                'output_generation': 5,
+            }
+            if status == 'completed':
+                vision.parent.mkdir(parents=True, exist_ok=True)
+                vision.write_text('# Vision\n\nReplacement output.\n')
+            return current
+        path = self.model.generate_artifact(
+            self.root, state, 'discovery', session, 'docs/product/vision.md', 'Create vision',
+            {
+                'runner': runner,
+                'terminal_lister': lambda name: [{'id': 'cafe1234'}],
+                'terminal_reader': read_terminal,
+            },
+            allow_late=True,
+        )
+        self.assertEqual(path.resolve(), vision.resolve())
+        self.assertEqual(calls, [])
+        self.assertEqual(state['artifacts']['docs/product/vision.md'], self.model.artifact_digest(vision))
+        self.assertEqual(state['providerRuns']['discovery']['session'], session)
+        missing = self.failed_discovery(self.root / 'missing-replacement')
+        missing['status'] = 'uncertain'
+        self.model.write_state(self.root / 'missing-replacement', missing)
+        with self.assertRaises(self.model.BootstrapError):
+            self.model.generate_artifact(
+                self.root / 'missing-replacement', missing, 'discovery', 'cao-missing-replacement',
+                'docs/product/vision.md', 'Create vision',
+                {'terminal_lister': lambda name: [], 'runner': runner}, allow_late=True,
+            )
+
+    def test_failed_discovery_missing_artifact_resumes_exact_session(self):
+        state = self.failed_discovery(self.root)
+        session = state['sessions']['discovery']
+        state['replacements']['discovery'] = session
+        self.model.write_state(self.root, state)
+        vision = self.root / 'docs/product/vision.md'
+        statuses = iter(['processing', 'completed'])
+        calls = []
+        def runner(arguments):
+            calls.append(arguments)
+            self.fail('failed resume must not launch or resend')
+        def read_terminal(terminal_id):
+            status = next(statuses)
+            if status == 'completed':
+                vision.parent.mkdir(parents=True, exist_ok=True)
+                vision.write_text('# Vision\n\nRecovered output.\n')
+            return {
+                'id': 'deadbeef', 'session_name': session, 'session_incarnation_id': 'inc-old',
+                'provider': 'kimi_cli', 'worktree': str(self.root.resolve()), 'status': status,
+                'output_generation': 5,
+            }
+        path = self.model.generate_artifact(
+            self.root, state, 'discovery', session, 'docs/product/vision.md', 'Create vision',
+            {
+                'runner': runner,
+                'terminal_lister': lambda name: [{'id': 'deadbeef'}],
+                'terminal_reader': read_terminal,
+            }, allow_late=True,
+        )
+        self.assertEqual(path.resolve(), vision.resolve())
+        self.assertEqual(calls, [])
+
+    def test_replacement_pending_resume_survives_transition_to_running(self):
+        state = self.failed_discovery(self.root)
+        session = state['sessions']['discovery']
+        state['status'] = 'running'
+        state['replacements']['discovery'] = session
+        self.model.write_state(self.root, state)
+        result = self.model.adopt_late_artifact(
+            self.root, state, 'discovery', 'docs/product/vision.md',
+            self.root / 'docs/product/vision.md', {}, True,
+        )
+        self.assertFalse(result)
+
     def test_run_inception_reconcile_fails_closed_when_active_sessions_are_unknown(self):
         review = self.prepare_stale_synthesis()
         calls = []

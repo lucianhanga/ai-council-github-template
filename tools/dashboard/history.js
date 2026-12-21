@@ -1,3 +1,5 @@
+import { renderOrientation } from './orientation.js';
+
 let latestModel = null;
 let chartMode = 'burndown';
 let iterationHandler = null;
@@ -126,6 +128,18 @@ export function renderHistory(model, onIteration = iterationHandler, iteration =
     : `Points unavailable: ${points.reason || 'numeric mapping or coverage is unavailable'}`;
   const errors = Array.isArray(model?.errors) ? model.errors : [];
   document.getElementById('history-errors').replaceChildren(...errors.map((error) => element('li', error)));
+  const incompleteCoverage = model?.baseline?.missing || (Array.isArray(model?.coverage?.gaps) && model.coverage.gaps.length > 0);
+  renderOrientation(document.querySelector('#history-view [data-orientation-panel]'), {
+    purpose: 'Understand delivery history from explicit complete observations.',
+    state: series.length ? `${series.length} complete observations · ${baseline}` : 'No complete observations',
+    attention: errors.length ? `${errors.length} history diagnostic(s).`
+      : !series.length ? 'No complete delivery history is available; zero activity is not inferred.'
+      : incompleteCoverage ? 'History has a missing baseline or time gaps; those intervals are not zero activity.'
+      : 'No current history diagnostics.',
+    nextAction: series.length ? 'Choose an iteration or chart, then inspect the observation table and scope corrections.'
+      : 'Capture a complete host snapshot before relying on throughput or velocity.',
+    alert: errors.length > 0,
+  });
 }
 
 document.getElementById('history-mode').addEventListener('change', (event) => setHistoryMode(event.target.value));

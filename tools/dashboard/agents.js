@@ -1,3 +1,5 @@
+import { renderOrientation } from './orientation.js';
+
 function element(tag, text = '', className = '') {
   const node = document.createElement(tag);
   node.textContent = text;
@@ -93,4 +95,15 @@ export function renderAgents(model, terminals, caoFresh = true) {
     const replacement = [...document.querySelectorAll('[data-agent-focus]')].find((node) => node.dataset.agentFocus === focusedKey);
     replacement?.focus();
   }
+  renderOrientation(document.querySelector('#agents-view [data-orientation-panel]'), {
+    purpose: 'Inspect exact agent runs and their verified current or historical identities.',
+    state: `${current.length} current · ${past.length} past / unavailable`,
+    attention: errors.length ? `${errors.length} run-record diagnostic(s).`
+      : !caoFresh ? 'CAO state is unavailable; current identities are unverified and cached output may be incomplete.'
+      : current.length ? 'Current agent identities are verified; inspect each status before sending follow-ups.'
+      : 'No verified current agent runs.',
+    nextAction: current.length ? 'Open live activity or Workflow to inspect the exact agent before communicating.'
+      : 'Open Workflow or Plan to start or resume work; historical identities remain available below.',
+    alert: errors.length > 0 || !caoFresh,
+  });
 }

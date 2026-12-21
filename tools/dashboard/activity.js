@@ -1,3 +1,5 @@
+import { renderOrientation } from './orientation.js';
+
 const terminals = new Map();
 const outputs = new Map();
 const nodes = new Map();
@@ -6,6 +8,7 @@ const MAX_OUTPUT_CHARACTERS = 1000000;
 const MAX_ACTIVITY_IDENTITIES = 20;
 let retentionNotice = false;
 let timer = null;
+let activityError = '';
 
 function byId(id) {
   return document.getElementById(id);
@@ -348,7 +351,22 @@ function createCard(terminal) {
   return details;
 }
 
+function renderActivityOrientation() {
+  const outputIssues = [...outputs.values()].filter((output) => output.error).length;
+  renderOrientation(document.querySelector('#activity-view [data-orientation-panel]'), {
+    purpose: 'Inspect cleaned live provider output and exact run state.',
+    state: `${terminals.size} current terminal${terminals.size === 1 ? '' : 's'} · ${Math.max(0, nodes.size - terminals.size)} cached / unavailable`,
+    attention: activityError || (outputIssues ? `${outputIssues} terminal output stream(s) are unavailable, truncated, or historical.`
+      : terminals.size ? 'No current activity diagnostics.' : 'No current terminal activity.'),
+    nextAction: activityError ? 'Restore the CAO connection; cached output remains historical and other views stay available.'
+      : terminals.size ? 'Expand an agent to inspect cleaned output, pause updates, or follow the latest text.'
+      : 'Start or resume work from Workflow or Plan to see current provider activity.',
+    alert: Boolean(activityError || outputIssues),
+  });
+}
+
 export function renderActivity(currentTerminals) {
+  activityError = '';
   terminals.clear();
   for (const terminal of currentTerminals || []) terminals.set(terminal.id, terminal);
   const container = byId('activity-agents');
@@ -389,6 +407,7 @@ export function renderActivity(currentTerminals) {
   byId('activity-empty').hidden = container.children.length > 0;
   const retention = retentionNotice ? ' Oldest activity was evicted at the global retention limit.' : '';
   setText(byId('activity-status'), `${terminals.size} current · output chunks are not token counts or a guaranteed complete transcript.${retention}`);
+  renderActivityOrientation();
 }
 
 export function openActivityTerminal(terminalId) {
@@ -399,7 +418,9 @@ export function openActivityTerminal(terminalId) {
 }
 
 export function setActivityError(message) {
+  activityError = message;
   setText(byId('activity-status'), message);
+  renderActivityOrientation();
 }
 
 export function initActivity() {

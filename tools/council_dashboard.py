@@ -139,7 +139,7 @@ class DashboardServer:
             def do_GET(self):
                 if not dashboard._valid_host(self):
                     return
-                if self.path in ('/', '/index.html', '/style.css', '/app.js', '/delivery.js', '/agents.js', '/review.js', '/planning.js', '/history.js', '/statistics.js', '/lifecycle.js', '/activity.js'):
+                if self.path in ('/', '/index.html', '/style.css', '/app.js', '/delivery.js', '/orientation.js', '/agents.js', '/review.js', '/planning.js', '/history.js', '/statistics.js', '/lifecycle.js', '/activity.js'):
                     dashboard._serve_static(self)
                 elif self.path == '/api/workflow':
                     dashboard._serve_workflow(self)
