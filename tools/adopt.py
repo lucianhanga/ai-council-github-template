@@ -58,6 +58,10 @@ MANAGED = (
     'tools/council_publish.py',
     'tools/council_history.py',
     'tools/council_statistics.py',
+    'tools/council_lifecycle.py',
+    'tools/council_jobs.py',
+    'tools/council_host_jobs.py',
+    'tools/council_project_credentials.py',
     'tools/council_automation.py',
     'tools/council_bootstrap.py',
     'tools/council_provision.py',
@@ -74,6 +78,8 @@ MANAGED = (
     'tools/dashboard/planning.js',
     'tools/dashboard/history.js',
     'tools/dashboard/statistics.js',
+    'tools/dashboard/lifecycle.js',
+    'tools/dashboard/activity.js',
     'docs/BOOTSTRAP.md',
     'tests/test_dashboard.py',
     'tests/test_adopt.py',
@@ -118,6 +124,10 @@ REMOVED_MANAGED = (
     '.ai/cezar/workflows/kimi-fast.yaml',
     '.ai/cezar/workflows/three-model-council.yaml',
 )
+LEGACY_MANAGED_HASHES = {
+    'tools/dashboard/lifecycle.js': {'5548ab8bcaf05be39b842a1b90e17e4bac68341d8799dbb9b8358fa4108aeea9'},
+    'tools/dashboard/activity.js': {'14c89915d92bb01c68dd5b8974dc7150ef77253be1082c52c583eac6f1c7191f'},
+}
 MANIFEST = '.ai/council/template-manifest.json'
 MARKERS = {
     'AGENTS.md': ('<!-- AI-COUNCIL-START -->', '<!-- AI-COUNCIL-END -->',
@@ -209,6 +219,12 @@ def main() -> int:
             state = 'ADD'
             if args.apply:
                 dp.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(sp, dp)
+                updated[rel] = source_hash
+            changes += 1
+        elif rel not in previous and current_hash in LEGACY_MANAGED_HASHES.get(rel, set()):
+            state = 'UPDATE (recognized legacy template version, unmodified locally)'
+            if args.apply:
                 shutil.copy2(sp, dp)
                 updated[rel] = source_hash
             changes += 1

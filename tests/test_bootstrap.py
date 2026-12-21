@@ -1000,6 +1000,38 @@ class BootstrapStateTests(unittest.TestCase):
         self.assertEqual(path.resolve(), vision.resolve())
         self.assertEqual(calls, [])
 
+    def test_replacement_pending_dangling_symlink_never_redispatches_provider(self):
+        for provider_status in ('processing', 'completed'):
+            with self.subTest(provider_status=provider_status):
+                root = self.root / f'dangling-{provider_status}'
+                state = self.failed_discovery(root)
+                session = state['sessions']['discovery']
+                state['replacements']['discovery'] = session
+                self.model.write_state(root, state)
+                vision = root / 'docs/product/vision.md'
+                vision.parent.mkdir(parents=True)
+                vision.symlink_to(root / 'missing-target.md')
+                before = self.model.bootstrap_path(root).read_bytes()
+                current = {
+                    'id': 'deadbeef', 'session_name': session, 'session_incarnation_id': 'inc-old',
+                    'provider': 'kimi_cli', 'worktree': str(root.resolve()), 'status': provider_status,
+                    'output_generation': 5,
+                }
+                with mock.patch.object(self.model, 'run_provider') as provider:
+                    with self.assertRaises((self.model.BootstrapError, ValueError)):
+                        self.model.generate_artifact(
+                            root, state, 'discovery', session, 'docs/product/vision.md', 'Create vision',
+                            {
+                                'runner': provider,
+                                'terminal_lister': lambda name: [{'id': 'deadbeef'}],
+                                'terminal_reader': lambda terminal_id: current,
+                            }, allow_late=True,
+                        )
+                provider.assert_not_called()
+                self.assertEqual(self.model.bootstrap_path(root).read_bytes(), before)
+                self.assertEqual(state['artifacts'], {})
+                self.assertEqual(state['replacements']['discovery'], session)
+
     def test_replacement_pending_resume_survives_transition_to_running(self):
         state = self.failed_discovery(self.root)
         session = state['sessions']['discovery']

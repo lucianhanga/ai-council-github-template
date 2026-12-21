@@ -132,6 +132,12 @@ class AdoptionTests(unittest.TestCase):
             'tests/test_bootstrap.py',
             'tests/test_statistics.py',
             'tools/dashboard/statistics.js',
+            'tools/dashboard/lifecycle.js',
+            'tools/dashboard/activity.js',
+            'tools/council_lifecycle.py',
+            'tools/council_jobs.py',
+            'tools/council_host_jobs.py',
+            'tools/council_project_credentials.py',
             'tests/test_publish.py',
             'tests/test_history.py',
             'tools/dashboard/history.js',
@@ -150,6 +156,51 @@ class AdoptionTests(unittest.TestCase):
         ):
             self.assertTrue((self.dest / relative).is_file(), relative)
             self.assertIn(relative, manifest['files'])
+
+    def test_adopted_dashboard_python_module_graph_imports(self):
+        (self.dest / '.devcontainer/devcontainer.json').unlink()
+        result = self.run_adopt(True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        imported = subprocess.run(
+            [sys.executable, '-c', 'import tools.council_dashboard'],
+            cwd=self.dest, capture_output=True, text=True,
+        )
+        self.assertEqual(imported.returncode, 0, imported.stdout + imported.stderr)
+
+    def write_legacy_dashboard_module(self, relative):
+        legacy = subprocess.run(
+            ['git', '-C', str(TEMPLATE), 'show', f'595859d84a8bc61491808aa192b1b206192db9cc:{relative}'],
+            capture_output=True,
+        )
+        self.assertEqual(legacy.returncode, 0, legacy.stderr.decode(errors='replace'))
+        path = self.dest / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(legacy.stdout)
+
+    def test_legacy_dashboard_modules_without_manifest_hashes_are_updated(self):
+        (self.dest / '.devcontainer/devcontainer.json').unlink()
+        for relative in ('tools/dashboard/lifecycle.js', 'tools/dashboard/activity.js'):
+            self.write_legacy_dashboard_module(relative)
+        manifest = self.dest / '.ai/council/template-manifest.json'
+        manifest.parent.mkdir(parents=True, exist_ok=True)
+        manifest.write_text(json.dumps({'schema': 1, 'source': str(TEMPLATE), 'files': {}}))
+        result = self.run_adopt(True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('recognized legacy template version', result.stdout)
+        for relative in ('tools/dashboard/lifecycle.js', 'tools/dashboard/activity.js'):
+            self.assertEqual((self.dest / relative).read_bytes(), (TEMPLATE / relative).read_bytes())
+
+    def test_customized_legacy_dashboard_module_is_preserved(self):
+        (self.dest / '.devcontainer/devcontainer.json').unlink()
+        self.write_legacy_dashboard_module('tools/dashboard/lifecycle.js')
+        customized = self.dest / 'tools/dashboard/activity.js'
+        customized.parent.mkdir(parents=True, exist_ok=True)
+        customized.write_text('// project-customized activity\n')
+        result = self.run_adopt(True)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual((self.dest / 'tools/dashboard/lifecycle.js').read_bytes(), (TEMPLATE / 'tools/dashboard/lifecycle.js').read_bytes())
+        self.assertEqual(customized.read_text(), '// project-customized activity\n')
+        self.assertIn('CONFLICT (existing customization preserved)', result.stdout)
 
     def test_delivery_project_state_and_dirty_worktrees_are_preserved(self):
         (self.dest / '.devcontainer/devcontainer.json').unlink()

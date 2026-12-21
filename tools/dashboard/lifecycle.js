@@ -28,14 +28,16 @@ export function deriveBootstrapPresentation(model, jobs = currentModel.jobs) {
   const name = typeof model?.name === 'string' && model.name ? model.name : 'Product bootstrap';
   const stage = typeof model?.stage === 'string' ? model.stage : 'unknown';
   const status = typeof model?.status === 'string' ? model.status : 'unknown';
+  const unavailable = model?.unavailable === true;
+  const stale = unavailable && model?.stale === true;
   const stageLabel = stage === 'not-started' ? 'Not started' : stage === 'complete' ? 'Complete'
     : BOOTSTRAP_STAGE_LABELS[BOOTSTRAP_STAGE_INDEX[stage]] || 'Unknown stage';
-  const statusLabel = {
+  const statusLabel = unavailable ? (stale ? 'Last valid evidence stale' : 'Unknown state') : {
     'not-started': 'Not started', ready: 'Ready to start', running: 'Running',
     'waiting-approval': 'Waiting for human approval', complete: 'Complete',
     failed: 'Failed', uncertain: 'Outcome uncertain',
   }[status] || 'Unknown state';
-  const failed = status === 'failed' || status === 'uncertain';
+  const failed = status === 'failed' || status === 'uncertain' || unavailable;
   const modelError = typeof model?.error === 'string' ? model.error.trim() : '';
   const diagnostic = (modelError || (failed ? latestBootstrapError(jobs) : '')).slice(0, 500);
   let cause;
@@ -52,6 +54,12 @@ export function deriveBootstrapPresentation(model, jobs = currentModel.jobs) {
   } else if (!failed) {
     cause = `${stageLabel} is ${status === 'ready' ? 'ready' : 'in progress'}.`;
     nextAction = 'Wait for the current stage or open Activity to inspect the exact agent. Do not start a duplicate run.';
+  } else if (stale) {
+    cause = 'Bootstrap status could not be refreshed. The displayed stage and evidence are last valid, not current.';
+    nextAction = 'Wait for the automatic retry and revalidate the refreshed state before approving, resuming, or reconciling.';
+  } else if (unavailable) {
+    cause = 'Bootstrap status is unavailable, so the current stage cannot be determined.';
+    nextAction = 'Wait for the automatic retry. Do not start, approve, resume, or reconcile until current status is available.';
   } else if (diagnostic === 'Provider polling timed out') {
     cause = 'The controller did not observe a final provider result in time. The agent may have finished later, so the outcome is not confirmed.';
     nextAction = 'Select Resume bootstrap to check the exact provider run and accept valid late evidence without another prompt. Use Reconcile missing session only when the recorded session is gone and no vision artifact exists.';

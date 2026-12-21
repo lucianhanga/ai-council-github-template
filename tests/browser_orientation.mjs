@@ -184,6 +184,58 @@ try {
   assert.deepEqual(preserved, {recentOpen: true, historyOpen: true, focus: true, eventCount: 2});
   await evaluate(`window.fetch = window.orientationOriginalFetch`);
   console.log('PASS current and recent lifecycle attempts preserve evidence and focus');
+
+  await evaluate(`(() => {
+    document.querySelector('.dashboard-nav a').focus();
+    window.bootstrapOutageOriginalFetch = window.fetch;
+    window.fetch = (input, options) => String(input) === '/api/bootstrap'
+      ? Promise.reject(new Error('forced bootstrap orientation outage'))
+      : window.bootstrapOutageOriginalFetch(input, options);
+  })()`);
+  await browser.waitFor(`document.querySelector('#workflow-view [data-orientation="state"]').textContent.includes('Last valid evidence stale')`, 'stale bootstrap orientation');
+  const stale = await evaluate(`({
+    state: document.querySelector('#workflow-view [data-orientation="state"]').textContent,
+    attention: document.querySelector('#workflow-view [data-orientation="attention"]').textContent,
+    action: document.querySelector('#workflow-view [data-orientation="nextAction"]').textContent,
+    currentStage: document.getElementById('bootstrap-current-stage').textContent,
+    role: document.querySelector('#workflow-view [data-orientation-panel]').getAttribute('role'),
+  })`);
+  assert.match(stale.state, /Last valid evidence stale/);
+  assert.match(stale.attention, /could not be refreshed|unavailable/i);
+  assert.match(stale.action, /revalidate|retry/i);
+  assert.match(stale.currentStage, /Last valid evidence stale/);
+  assert.equal(stale.role, 'alert');
+  await evaluate(`(() => {
+    window.staleOrientationMutations = 0;
+    window.staleOrientationObserver = new MutationObserver((records) => { window.staleOrientationMutations += records.length; });
+    window.staleOrientationObserver.observe(document.querySelector('#workflow-view [data-orientation-panel]'), {attributes: true, childList: true, characterData: true, subtree: true});
+  })()`);
+  await browser.sleep(3800);
+  assert.equal(await evaluate(`window.staleOrientationMutations`), 0);
+  assert.equal(await evaluate(`document.activeElement === document.querySelector('.dashboard-nav a')`), true);
+  await evaluate(`window.staleOrientationObserver.disconnect(); window.fetch = window.bootstrapOutageOriginalFetch`);
+  await browser.waitFor(`document.querySelector('#workflow-view [data-orientation="state"]').textContent.includes('Waiting for human approval')`, 'bootstrap orientation recovery');
+  assert.equal(await evaluate(`document.querySelector('#workflow-view [data-orientation-panel]').getAttribute('role')`), 'status');
+  console.log('PASS stale bootstrap orientation and recovery');
+
+  const {identifier} = await send('Page.addScriptToEvaluateOnNewDocument', {source: `
+    window.__originalBootstrapFetch = window.fetch;
+    window.fetch = (input, options) => String(input) === '/api/bootstrap'
+      ? Promise.reject(new Error('initial bootstrap read unavailable'))
+      : window.__originalBootstrapFetch(input, options);
+  `});
+  await navigate('index.html#workflow');
+  await browser.waitFor(`document.querySelector('#workflow-view [data-orientation="state"]')?.textContent.includes('Unknown state')`, 'initial bootstrap failure orientation');
+  const initialFailure = await evaluate(`({
+    purpose: document.querySelector('#workflow-view [data-orientation="purpose"]').textContent,
+    attention: document.querySelector('#workflow-view [data-orientation="attention"]').textContent,
+    action: document.querySelector('#workflow-view [data-orientation="nextAction"]').textContent,
+  })`);
+  assert.match(initialFailure.purpose, /Product bootstrap/);
+  assert.match(initialFailure.attention, /unavailable|cannot be determined/i);
+  assert.match(initialFailure.action, /retry|wait/i);
+  await send('Page.removeScriptToEvaluateOnNewDocument', {identifier});
+  console.log('PASS initial bootstrap failure orientation');
 } finally {
   await send('Emulation.clearDeviceMetricsOverride').catch(() => {});
   await browser.close();

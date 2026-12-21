@@ -663,8 +663,18 @@ async function refreshBootstrap() {
     renderBootstrap(state.bootstrapModel);
   } catch (error) {
     if (error.name === 'AbortError') return;
+    const previous = state.bootstrapModel;
+    renderBootstrap({
+      ...(previous || {name: 'Product bootstrap', stage: 'unknown'}),
+      status: previous ? 'uncertain' : 'unknown',
+      error: `Bootstrap status unavailable: ${error.message}`,
+      unavailable: true,
+      stale: Boolean(previous),
+    });
     byId('bootstrap-status').textContent = `Bootstrap status unavailable: ${error.message}`;
-    byId('bootstrap-details').textContent = 'Other dashboard views remain usable.';
+    byId('bootstrap-details').textContent = previous
+      ? 'Showing last valid evidence as stale; revalidate before acting. Other dashboard views remain usable.'
+      : 'Current bootstrap state is unknown. Other dashboard views remain usable.';
   } finally {
     state.bootstrapRequest = null;
   }
