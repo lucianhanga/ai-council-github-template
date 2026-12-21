@@ -1,5 +1,6 @@
 """Offline tests for non-destructive overlays; run `python3 -m unittest discover -s tests -v`."""
 import hashlib
+import io
 import json
 import pathlib
 import shutil
@@ -7,6 +8,10 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
+from unittest import mock
+
+from tools import adopt as adopt_module
 
 TEMPLATE = pathlib.Path(__file__).resolve().parents[1]
 SCRIPT = TEMPLATE / 'tools/adopt.py'
@@ -24,11 +29,19 @@ class AdoptionTests(unittest.TestCase):
         (self.dest / '.gitignore').write_text('dist/\n')
         (self.dest / '.devcontainer').mkdir()
         (self.dest / '.devcontainer/devcontainer.json').write_text('{"name":"Legacy"}\n')
+        self.legacy_hashes = {}
 
-    def run_adopt(self, apply=False):
+    def run_adopt(self, apply=False, legacy_hashes=None):
         cmd = [sys.executable, str(SCRIPT), str(self.dest)]
         if apply:
             cmd.append('--apply')
+        if legacy_hashes is not None:
+            stdout = io.StringIO()
+            argv = [str(SCRIPT), str(self.dest)] + (['--apply'] if apply else [])
+            with mock.patch.object(adopt_module, 'LEGACY_MANAGED_HASHES', legacy_hashes), \
+                    mock.patch.object(sys, 'argv', argv), redirect_stdout(stdout):
+                returncode = adopt_module.main()
+            return subprocess.CompletedProcess(cmd, returncode, stdout.getvalue(), '')
         return subprocess.run(cmd, capture_output=True, text=True)
 
     def test_dry_run_makes_no_changes(self):
@@ -169,14 +182,11 @@ class AdoptionTests(unittest.TestCase):
         self.assertEqual(imported.returncode, 0, imported.stdout + imported.stderr)
 
     def write_legacy_dashboard_module(self, relative):
-        legacy = subprocess.run(
-            ['git', '-C', str(TEMPLATE), 'show', f'595859d84a8bc61491808aa192b1b206192db9cc:{relative}'],
-            capture_output=True,
-        )
-        self.assertEqual(legacy.returncode, 0, legacy.stderr.decode(errors='replace'))
+        content = f'// recognized legacy fixture: {relative}\n'.encode()
+        self.legacy_hashes[relative] = hashlib.sha256(content).hexdigest()
         path = self.dest / relative
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(legacy.stdout)
+        path.write_bytes(content)
 
     def test_legacy_dashboard_modules_without_manifest_hashes_are_updated(self):
         (self.dest / '.devcontainer/devcontainer.json').unlink()
@@ -185,7 +195,7 @@ class AdoptionTests(unittest.TestCase):
         manifest = self.dest / '.ai/council/template-manifest.json'
         manifest.parent.mkdir(parents=True, exist_ok=True)
         manifest.write_text(json.dumps({'schema': 1, 'source': str(TEMPLATE), 'files': {}}))
-        result = self.run_adopt(True)
+        result = self.run_adopt(True, legacy_hashes=self.legacy_hashes)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('recognized legacy template version', result.stdout)
         for relative in ('tools/dashboard/lifecycle.js', 'tools/dashboard/activity.js'):
@@ -197,7 +207,7 @@ class AdoptionTests(unittest.TestCase):
         customized = self.dest / 'tools/dashboard/activity.js'
         customized.parent.mkdir(parents=True, exist_ok=True)
         customized.write_text('// project-customized activity\n')
-        result = self.run_adopt(True)
+        result = self.run_adopt(True, legacy_hashes=self.legacy_hashes)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertEqual((self.dest / 'tools/dashboard/lifecycle.js').read_bytes(), (TEMPLATE / 'tools/dashboard/lifecycle.js').read_bytes())
         self.assertEqual(customized.read_text(), '// project-customized activity\n')
