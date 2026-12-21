@@ -100,6 +100,7 @@ MANAGED = (
     'tests/browser_cdp.mjs',
     'tests/browser_polling_regression.mjs',
     'tests/browser_orientation.mjs',
+    'tests/browser_initial_bootstrap_failure.mjs',
     'tests/fixtures/github/valid.json',
     'tests/fixtures/github/no-iteration.json',
     'tests/fixtures/github/mixed-repository.json',

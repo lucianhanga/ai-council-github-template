@@ -260,9 +260,12 @@ class BrowserRegressionTests(unittest.TestCase):
             'PASS bootstrap current-work explanation in real Chrome',
             'PASS current and recent lifecycle attempts preserve evidence and focus',
             'PASS stale bootstrap orientation and recovery',
-            'PASS initial bootstrap failure orientation',
         ):
             self.assertIn(marker, result.stdout)
+
+    def test_initial_bootstrap_failure_orientation_in_real_chrome(self):
+        result = self.run_dashboard_script('browser_initial_bootstrap_failure.mjs')
+        self.assertIn('PASS initial bootstrap failure orientation', result.stdout)
 
     def test_adopted_dashboard_loads_complete_module_graph_in_real_chrome(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -280,7 +283,7 @@ class BrowserRegressionTests(unittest.TestCase):
             )
             self.assertEqual(imported.returncode, 0, imported.stdout + imported.stderr)
             browser = self.run_dashboard_script('browser_orientation.mjs', static_root=adopted)
-            self.assertIn('PASS initial bootstrap failure orientation', browser.stdout)
+            self.assertIn('PASS stale bootstrap orientation and recovery', browser.stdout)
 
     def test_workflow_polling_survives_pending_cao_request(self):
         self.run_dashboard_script('browser_polling_regression.mjs')

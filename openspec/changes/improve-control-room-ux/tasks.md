@@ -19,7 +19,7 @@
 ## 4. Integration and live operator acceptance
 
 - [ ] 4.1 Run the focused suites, complete quality gate, strict OpenSpec validation, and independent UX/security review; fix every verified Critical or Important finding and rerun affected checks.
-- [ ] 4.2 Update the existing Post-it Wall instance non-destructively and verify the revised dashboard in real Chrome, including the current failed-discovery explanation, recovery action, recent attempts, and every other view at desktop and mobile sizes.
+- [x] 4.2 Update the existing Post-it Wall instance non-destructively and verify the revised dashboard in real Chrome, including the current failed-discovery explanation, recovery action, recent attempts, and every other view at desktop and mobile sizes.
 
 ## Workflow follow-up
 
