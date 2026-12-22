@@ -480,6 +480,27 @@ class BootstrapStateTests(unittest.TestCase):
         self.assertNotIn('--yolo', arguments)
         self.assertLess(len(arguments[-1]), 16001)
 
+    def test_bootstrap_reviewers_receive_native_write_without_shell_or_unrestricted_access(self):
+        for role in ('claude', 'codex'):
+            with self.subTest(role=role):
+                calls = []
+                current = {
+                    'id': 'abc12345', 'session_name': f'cao-bootstrap-{role}',
+                    'session_incarnation_id': f'inc-{role}', 'provider': f'{role}_code' if role == 'claude' else 'codex',
+                    'status': 'completed', 'worktree': '/workspace',
+                }
+                self.model.run_provider(
+                    self.root, role, f'bootstrap-{role}', '/workspace', 'Write native findings JSON',
+                    runner=lambda args: calls.append(args), terminal_lister=lambda session: [{'id': 'abc12345'}],
+                    terminal_reader=lambda terminal_id: dict(current), read_result=False,
+                )
+                arguments = calls[0]
+                grants = [arguments[index + 1] for index, value in enumerate(arguments) if value == '--allowed-tools']
+                self.assertEqual(set(grants), {'@builtin', 'fs_read', 'fs_list', 'fs_write', '@cao-mcp-server'})
+                self.assertEqual(len(grants), 5)
+                self.assertNotIn('execute_bash', grants)
+                self.assertNotIn('--yolo', arguments)
+
     def test_resume_send_is_async_and_targets_the_exact_terminal(self):
         states = iter(['completed', 'processing', 'completed'])
         observed = []
