@@ -7,8 +7,8 @@
 
 ## 2. Review and live acceptance
 
-- [ ] 2.1 Run strict OpenSpec validation, focused suites, the complete quality gate, and independent security review; fix every verified Critical or Important finding and rerun affected checks.
-- [ ] 2.2 Update Post-it Wall non-destructively and verify a fresh Claude reviewer can write its native findings artifact, preserving existing review evidence and the human approval gate.
+- [x] 2.1 Run strict OpenSpec validation, focused suites, the complete quality gate, and independent security review; fix every verified Critical or Important finding and rerun affected checks.
+- [x] 2.2 Update Post-it Wall non-destructively and verify a fresh Claude reviewer can write its native findings artifact, preserving existing review evidence and the human approval gate.
 
 ## Workflow follow-up
 
