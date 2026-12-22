@@ -255,6 +255,7 @@ class AutomationSelectionTests(unittest.TestCase):
         self.assertIn('idempotency_key=council-m5-42-implementer-abcd1234', path)
         self.assertEqual(payload, {'initial_message': 'Implement the exact issue'})
         self.assertNotIn('allowed_tools', payload)
+        self.assertNotIn('allowed_tools=', path)
 
     def test_cao_launch_uses_fixed_safe_arguments_and_writes_exact_role_record(self):
         self.init_git()

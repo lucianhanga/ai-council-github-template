@@ -276,8 +276,12 @@ def run_provider(root, role, session, worktree, prompt, runner=None, terminal_li
             arguments = [
                 'cao', 'launch', '--agents', profile, '--provider', provider,
                 '--session-name', session, '--working-directory', worktree,
-                '--headless', '--async', '--auto-approve', prompt,
+                '--headless', '--async', '--auto-approve',
             ]
+            if role in ('claude', 'codex'):
+                for grant in ('@builtin', 'fs_read', 'fs_list', 'fs_write', '@cao-mcp-server'):
+                    arguments.extend(['--allowed-tools', grant])
+            arguments.append(prompt)
             runner(arguments)
     except OSError as error:
         raise BootstrapUncertain('Provider launch outcome is uncertain', expected_session) from error

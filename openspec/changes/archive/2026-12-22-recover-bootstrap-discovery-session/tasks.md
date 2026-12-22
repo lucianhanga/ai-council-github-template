@@ -8,7 +8,7 @@
 ## 2. Integration and supervised acceptance
 
 - [x] 2.1 Run the focused suites, complete quality gate, strict OpenSpec validation, and independent security/recovery review; fix every verified Critical or Important finding and rerun affected checks.
-- [ ] 2.2 Update the existing Post-it Wall instance non-destructively, reconcile its preserved failed discovery, and verify that one authenticated replacement produces `docs/product/vision.md` and advances beyond the previous missing-artifact failure without deleting existing runtime or worktree evidence.
+- [x] 2.2 Update the existing Post-it Wall instance non-destructively, reconcile its preserved failed discovery, and verify that one authenticated replacement produces `docs/product/vision.md` and advances beyond the previous missing-artifact failure without deleting existing runtime or worktree evidence.
 
 ## Workflow follow-up
 

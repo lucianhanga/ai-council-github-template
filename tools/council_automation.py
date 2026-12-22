@@ -289,10 +289,14 @@ def launch_arguments(arguments):
     profile = arguments[arguments.index('--agents') + 1]
     provider = arguments[arguments.index('--provider') + 1]
     worktree = arguments[arguments.index('--working-directory') + 1]
-    query = urllib.parse.urlencode({
+    fields = {
         'session_name': session, 'agent_profile': profile, 'provider': provider,
         'working_directory': worktree, 'idempotency_key': session,
-    })
+    }
+    grants = [arguments[index + 1] for index, value in enumerate(arguments) if value == '--allowed-tools']
+    if grants:
+        fields['allowed_tools'] = ','.join(grants)
+    query = urllib.parse.urlencode(fields)
     path = f'/sessions?{query}'
     return path, {'initial_message': arguments[-1]}
 

@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 import threading
 import unittest
+import urllib.parse
 from unittest import mock
 
 from tools import council_review, council_runs
@@ -479,6 +480,65 @@ class BootstrapStateTests(unittest.TestCase):
         self.assertIn('--auto-approve', arguments)
         self.assertNotIn('--yolo', arguments)
         self.assertLess(len(arguments[-1]), 16001)
+
+    def test_bootstrap_reviewers_receive_native_write_without_shell_or_unrestricted_access(self):
+        for role in ('claude', 'codex'):
+            with self.subTest(role=role):
+                calls = []
+                current = {
+                    'id': 'abc12345', 'session_name': f'cao-bootstrap-{role}',
+                    'session_incarnation_id': f'inc-{role}', 'provider': f'{role}_code' if role == 'claude' else 'codex',
+                    'status': 'completed', 'worktree': '/workspace',
+                }
+                self.model.run_provider(
+                    self.root, role, f'bootstrap-{role}', '/workspace', 'Write native findings JSON',
+                    runner=lambda args: calls.append(args), terminal_lister=lambda session: [{'id': 'abc12345'}],
+                    terminal_reader=lambda terminal_id: dict(current), read_result=False,
+                )
+                arguments = calls[0]
+                grants = [arguments[index + 1] for index, value in enumerate(arguments) if value == '--allowed-tools']
+                self.assertEqual(set(grants), {'@builtin', 'fs_read', 'fs_list', 'fs_write', '@cao-mcp-server'})
+                self.assertEqual(len(grants), 5)
+                self.assertNotIn('execute_bash', grants)
+                self.assertNotIn('--yolo', arguments)
+
+    def test_bootstrap_reviewer_grants_reach_cao_transport(self):
+        for role in ('claude', 'codex'):
+            with self.subTest(role=role):
+                current = {
+                    'id': 'abc12345', 'session_name': f'cao-bootstrap-{role}',
+                    'session_incarnation_id': f'inc-{role}', 'provider': f'{role}_code' if role == 'claude' else 'codex',
+                    'status': 'completed', 'worktree': '/workspace',
+                }
+                with mock.patch.object(self.model, 'cao_request', return_value={'id': 'abc12345'}) as request:
+                    self.model.run_provider(
+                        self.root, role, f'bootstrap-{role}', '/workspace', 'Write native findings JSON',
+                        runner=self.model.cao_runner, terminal_lister=lambda session: [{'id': 'abc12345'}],
+                        terminal_reader=lambda terminal_id: dict(current), read_result=False,
+                    )
+                method, path, payload = request.call_args.args
+                query = urllib.parse.parse_qs(urllib.parse.urlsplit(path).query)
+                self.assertEqual(method, 'POST')
+                self.assertEqual(query['allowed_tools'], ['@builtin,fs_read,fs_list,fs_write,@cao-mcp-server'])
+                self.assertEqual(payload, {'initial_message': 'Write native findings JSON'})
+                self.assertNotIn('execute_bash', query.get('allowed_tools', []))
+                self.assertNotIn('*', query.get('allowed_tools', []))
+
+        for role in ('discovery', 'architecture', 'planning', 'synthesis'):
+            with self.subTest(role=role):
+                current = {
+                    'id': 'abc12345', 'session_name': f'cao-bootstrap-{role}',
+                    'session_incarnation_id': f'inc-{role}', 'provider': 'kimi_cli',
+                    'status': 'completed', 'worktree': '/workspace',
+                }
+                with mock.patch.object(self.model, 'cao_request', return_value={'id': 'abc12345'}) as request:
+                    self.model.run_provider(
+                        self.root, role, f'bootstrap-{role}', '/workspace', 'Create exact artifact',
+                        runner=self.model.cao_runner, terminal_lister=lambda session: [{'id': 'abc12345'}],
+                        terminal_reader=lambda terminal_id: dict(current), read_result=False,
+                    )
+                query = urllib.parse.parse_qs(urllib.parse.urlsplit(request.call_args.args[1]).query)
+                self.assertNotIn('allowed_tools', query)
 
     def test_resume_send_is_async_and_targets_the_exact_terminal(self):
         states = iter(['completed', 'processing', 'completed'])
